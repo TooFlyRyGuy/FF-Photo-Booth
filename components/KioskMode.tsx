@@ -7,6 +7,7 @@ import { sendSms, sendEmail, saveGeneratedImage, saveEventPhotoRecord, updateEve
 import { uploadImageToDropbox } from '../services/dropboxService';
 import { uploadToSmugMug } from '../services/smugmugService';
 import { resolveOverlayForPrompt } from '../lib/overlayResolve';
+import { createOverlayCache, isRemoteImageUrl, type OverlayCache } from '../lib/overlayCache';
 import { applyOverlayToImage, convertImageUrlToBase64, keyOutStickerBackground, limitPngDataUrl } from '../services/imageUtils';
 import { checkCreditAvailability, consumeCredit, getTotalCredits, getEventCreditStatus, reserveEventCredits, finishEventCreditReservation } from '../services/creditService';
 import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution } from '../lib/eventCredits';
@@ -118,6 +119,32 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     return eventLanguages[0] || 'en-US';
   })();
   const [kioskLanguage, setKioskLanguage] = useState<LanguageCode>(initialKioskLanguage);
+
+  // Event images are Storage URLs now. Warm the browser cache for the start screen and logo, and hold the
+  // overlays in memory, so nothing about photo time depends on the network.
+  const overlayCacheRef = useRef<OverlayCache | null>(null);
+  if (!overlayCacheRef.current) {
+    overlayCacheRef.current = createOverlayCache({
+      fetchBlob: async (url) => {
+        const response = await fetch(url, { mode: 'cors' });
+        if (!response.ok) throw new Error(`Overlay fetch failed: ${response.status}`);
+        return response.blob();
+      },
+      createObjectUrl: (blob) => URL.createObjectURL(blob),
+      revokeObjectUrl: (url) => URL.revokeObjectURL(url),
+    });
+  }
+  const preloadedImagesRef = useRef<HTMLImageElement[]>([]);
+  useEffect(() => {
+    void overlayCacheRef.current?.preload([
+      event.overlayImageUrl,
+      ...(event.prompts || []).map((p) => p.eventOverlayUrl),
+    ]);
+    preloadedImagesRef.current = [event.backgroundImageUrl, event.logoUrl]
+      .filter(isRemoteImageUrl)
+      .map((src) => { const img = new Image(); img.src = src; return img; });
+  }, [event.id, event.overlayImageUrl, event.backgroundImageUrl, event.logoUrl, event.prompts]);
+  useEffect(() => () => overlayCacheRef.current?.dispose(), []);
   const [promptTranslationsMap, setPromptTranslationsMap] = useState<Record<string, { name: string; description: string }>>({});
   const [kioskTextOverrides, setKioskTextOverrides] = useState<Record<string, string>>({});
   const [view, setView] = useState<KioskState>('attract');
@@ -632,12 +659,21 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       const promptOverlayUrl = resolveOverlayForPrompt(event, selectedPrompt, isStickerMode);
       let compositedHttpsUrl: string | null = null;
       if (promptOverlayUrl) {
-        try {
-          setUploadProgress('Applying finishing touches...');
-          genImage = await applyOverlayToImage(genImage, promptOverlayUrl);
-        } catch (overlayErr) {
-          console.error('Failed to apply overlay:', overlayErr);
+        setUploadProgress('Applying finishing touches...');
+        // The overlay comes from memory (loaded at kiosk start). Try a few times before giving up so a
+        // network blip can't turn into a photo without its overlay.
+        let overlayApplied = false;
+        for (let attempt = 1; attempt <= 3 && !overlayApplied; attempt += 1) {
+          try {
+            const overlaySrc = await overlayCacheRef.current!.ensure(promptOverlayUrl);
+            genImage = await applyOverlayToImage(genImage, overlaySrc);
+            overlayApplied = true;
+          } catch (overlayErr) {
+            console.error(`Failed to apply overlay (attempt ${attempt}/3):`, overlayErr);
+            if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+          }
         }
+        if (!overlayApplied) console.error('Overlay could not be applied after 3 attempts; continuing without it.');
       }
 
       // In private sharing mode, upload the overlaid version to storage and use it for sharing

@@ -2,11 +2,14 @@ import React, { useState, useEffect } from 'react';
 import LoadingButton from './LoadingButton';
 import { parseCreditLimitInput } from '../lib/eventCredits';
 import { PRINT_PAPER_SIZES, cutForPaperSize, parsePrintEventLimit, parsePrintMaxCopies } from '../lib/printStation';
-import { getUserProfile, getUserSettings, getUserCredits, updateUserSettings, updateGlobalSettings, getGlobalSettings, getEvents, getEventById, getPrompts, getPromptById, saveEvent, savePrompt, updatePrompt, deletePrompt, deleteEvent, duplicateEvent, grantEventAccess, revokeEventAccess, getEventAccessList, transferEventOwnership, getDashboardStats, getDashboardChartData, DashboardStats, ChartDataPoint, clearPromptsCache, clearGlobalSettingsCache, getAllUsers, getAllEvents, getAllPrompts, getAdminStats, getRevenueStats, getGenerationsByDateAndEvent, EventGenerationBreakdown, validateEventTimeRestrictions, syncSmugMugGallery, createSmugMugGalleryForEvent, updateSmugMugGalleryUrl, getConcurrentEventLimit, hasActivatedEventPass, completeOnboarding, getEventDeviceUsage, resetDeviceUsage, DeviceUsageEntry, generateAccessCodes, getEventAccessCodes, deleteAccessCode, deleteAllAccessCodes, getDisclaimerAcknowledgmentCount, uploadEventPromptOverlay, resetEventCreditsUsed, sendEmail, getEventEmailTestSample } from '../services/backendService';
+import { getUserProfile, getUserSettings, getUserCredits, updateUserSettings, updateGlobalSettings, getGlobalSettings, getEvents, getEventById, getEventLogoUrl, getPrompts, getPromptById, saveEvent, savePrompt, updatePrompt, deletePrompt, deleteEvent, duplicateEvent, grantEventAccess, revokeEventAccess, getEventAccessList, transferEventOwnership, getDashboardStats, getDashboardChartData, DashboardStats, ChartDataPoint, clearPromptsCache, clearGlobalSettingsCache, getAllUsers, getAllEvents, getAllPrompts, getAdminStats, getRevenueStats, getGenerationsByDateAndEvent, EventGenerationBreakdown, validateEventTimeRestrictions, syncSmugMugGallery, createSmugMugGalleryForEvent, updateSmugMugGalleryUrl, getConcurrentEventLimit, hasActivatedEventPass, completeOnboarding, getEventDeviceUsage, resetDeviceUsage, DeviceUsageEntry, generateAccessCodes, getEventAccessCodes, deleteAccessCode, deleteAllAccessCodes, getDisclaimerAcknowledgmentCount, uploadEventPromptOverlay, resetEventCreditsUsed, sendEmail, getEventEmailTestSample } from '../services/backendService';
 import { DEFAULT_SHARING_TIMEOUT_SECONDS, MAX_SHARING_TIMEOUT_SECONDS, MIN_SHARING_TIMEOUT_SECONDS, hasSharingTimeout, normalizeSharingTimeoutInput, sharingTimeoutSeconds } from '../lib/sharingScreen';
 import { normalizeOverlayMode, PromptOverlayMode } from '../lib/overlayResolve';
+import { EVENT_IMAGE_FIELDS, EventImageKey, generateEventId } from '../lib/eventAssets';
+import { mergeSavedEventIntoList } from '../lib/eventList';
+import { uploadEventImageFile } from '../services/eventAssets';
 import { UserProfile, UserSettings, GlobalSettings, UserCredits, Event, Prompt, ConcurrentEventLimit, EventAccessCode } from '../types';
-import { LayoutDashboard, Calendar, Settings as SettingsIcon, LogOut, Zap, Camera, MessageSquare, Plus, Save, Send, X, Image as ImageIcon, Upload, Check, Link2, ExternalLink, ChartBar as BarChart3, Trash2, Pencil, CreditCard, Menu, ChevronLeft, ChevronRight, BookImage, GripVertical, RefreshCw, Images, Users, DollarSign, Search, User as UserIcon, Package, Printer, CircleUser as UserCircle, Copy, Crown, Ticket, Circle as HelpCircle, Smartphone, RotateCcw, QrCode, Download, Clock, MonitorPlay, AlertCircle, FileText } from 'lucide-react';
+import { Loader2, LayoutDashboard, Calendar, Settings as SettingsIcon, LogOut, Zap, Camera, MessageSquare, Plus, Save, Send, X, Image as ImageIcon, Upload, Check, Link2, ExternalLink, ChartBar as BarChart3, Trash2, Pencil, CreditCard, Menu, ChevronLeft, ChevronRight, BookImage, GripVertical, RefreshCw, Images, Users, DollarSign, Search, User as UserIcon, Package, Printer, CircleUser as UserCircle, Copy, Crown, Ticket, Circle as HelpCircle, Smartphone, RotateCcw, QrCode, Download, Clock, MonitorPlay, AlertCircle, FileText } from 'lucide-react';
 import Settings from './Settings';
 import EventAnalytics from './EventAnalytics';
 import SubscriptionManager from './SubscriptionManager';
@@ -109,6 +112,11 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
   const [testEmailAddress, setTestEmailAddress] = useState('');
   const [testEmailStatus, setTestEmailStatus] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle');
   const [uploadingOverlayPromptId, setUploadingOverlayPromptId] = useState<string | null>(null);
+  // Event images (background, logo, overlay) upload to Storage as soon as they are picked.
+  const [uploadingEventImages, setUploadingEventImages] = useState<Partial<Record<EventImageKey, boolean>>>({});
+  const anyEventImageUploading = Object.values(uploadingEventImages).some(Boolean);
+  // A new event has no id yet; its images upload under this one and saveEvent inserts the row with it.
+  const draftEventIdRef = React.useRef<string>('');
 
   // Analytics State
   const [analyticsEvent, setAnalyticsEvent] = useState<Event | null>(null);
@@ -352,9 +360,19 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
     }
   };
 
-  const printQRCode = (event: Event) => {
+  const printQRCode = async (event: Event) => {
     const url = `${window.location.origin}/?kiosk=${event.passcode}`;
+    // Open the window first (inside the click) so pop-up blockers allow it, then fetch the logo:
+    // the events list no longer carries logos.
     const printWindow = window.open('', '_blank', 'width=800,height=600');
+    let logoUrl = event.logoUrl || null;
+    if (!logoUrl && !event.hideLogo) {
+      try {
+        logoUrl = await getEventLogoUrl(event.id);
+      } catch (error) {
+        console.error('Failed to load event logo for QR print:', error);
+      }
+    }
     const logoStyles = getPrintLogoStyles(event.logoSize);
     const qrSize = 280;
 
@@ -424,7 +442,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
           </head>
           <body>
             <div class="container">
-              ${(event.logoUrl && !event.hideLogo) ? `<img src="${event.logoUrl}" alt="Event Logo" class="logo" onerror="this.style.display='none'" />` : ''}
+              ${(logoUrl && !event.hideLogo) ? `<img src="${logoUrl}" alt="Event Logo" class="logo" onerror="this.style.display='none'" />` : ''}
               ${!event.hideEventName ? `<h2>${event.name}</h2>` : ''}
               <h1>SCAN HERE TO USE OUR<br>AI PHOTO BOOTH!</h1>
               <div class="qr-container">
@@ -708,6 +726,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       sharingScreenTimeout: 30,
       hideSkipStartOver: false,
     });
+    draftEventIdRef.current = generateEventId();
     setEmailTestBaseline({ name: '', subject: '', body: '' });
     setTestEmailAddress(user?.email || '');
     setTestEmailStatus('idle');
@@ -745,14 +764,24 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
     setActiveTab('analytics');
   };
 
-  const handleEventImageUpload = (e: React.ChangeEvent<HTMLInputElement>, field: 'backgroundImageUrl' | 'logoUrl' | 'overlayImageUrl') => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setEditingEvent({ ...editingEvent, [field]: reader.result as string });
-      };
-      reader.readAsDataURL(file);
+  const handleEventImageUpload = async (e: React.ChangeEvent<HTMLInputElement>, field: EventImageKey) => {
+    const input = e.target;
+    const file = input.files?.[0];
+    if (!file) return;
+    if (!editingEvent.id && !draftEventIdRef.current) draftEventIdRef.current = generateEventId();
+    const eventId = editingEvent.id || draftEventIdRef.current;
+    setUploadingEventImages((prev) => ({ ...prev, [field]: true }));
+    try {
+      // Goes straight to the event-assets bucket and stores the URL. If that fails (bucket not there yet,
+      // offline) it comes back as an inline image, like before, and saveEvent tries again on save.
+      const { value } = await uploadEventImageFile(file, eventId, EVENT_IMAGE_FIELDS[field]);
+      setEditingEvent((prev) => ({ ...prev, [field]: value }));
+    } catch (error) {
+      console.error('Failed to read image:', error);
+      alert('Could not read that image. Please try another file.');
+    } finally {
+      setUploadingEventImages((prev) => ({ ...prev, [field]: false }));
+      input.value = '';
     }
   };
 
@@ -794,8 +823,19 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
         return;
       }
 
-      await saveEvent(editingEvent as Event);
-      await loadData();
+      const isNewEvent = !editingEvent.id;
+      const saved = await saveEvent(editingEvent as Event, isNewEvent ? { newEventId: draftEventIdRef.current || undefined } : {});
+      // Update this one event in the list instead of reloading the profile, settings, credits and every event.
+      setEvents((prev) => mergeSavedEventIntoList(prev, saved, {
+        userId: userProfile?.id,
+        userName: userProfile?.fullName || '',
+        userEmail: userProfile?.email || '',
+        createdByEmail: userProfile?.email || '',
+      } as Partial<Event>));
+      if (isNewEvent) {
+        draftEventIdRef.current = '';
+        getUserCredits().then(setUserCredits).catch((err) => console.error('Failed to refresh credits:', err));
+      }
       await loadConcurrentEventLimit();
       setActiveTab('events');
     } catch (error: any) {
@@ -2179,12 +2219,22 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     ) : (
                       <label className="cursor-pointer block">
                         <div className="w-full h-32 border-2 border-dashed border-slate-300 rounded-lg flex flex-col items-center justify-center hover:border-green-700 hover:bg-green-50 transition-colors">
-                          <Upload size={32} className="text-slate-400 mb-2" />
-                          <span className="text-sm text-slate-600">Click to Upload</span>
+                          {uploadingEventImages.overlayImageUrl ? (
+                            <>
+                              <Loader2 size={32} className="text-green-700 mb-2 animate-spin" />
+                              <span className="text-sm text-slate-600">Uploading…</span>
+                            </>
+                          ) : (
+                            <>
+                              <Upload size={32} className="text-slate-400 mb-2" />
+                              <span className="text-sm text-slate-600">Click to Upload</span>
+                            </>
+                          )}
                         </div>
                         <input
                           type="file"
                           accept="image/*"
+                          disabled={Boolean(uploadingEventImages.overlayImageUrl)}
                           onChange={(e) => handleEventImageUpload(e, 'overlayImageUrl')}
                           className="hidden"
                         />
@@ -2230,12 +2280,22 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     ) : (
                       <label className="cursor-pointer block">
                         <div className="w-full h-32 border-2 border-dashed border-slate-300 rounded-lg flex flex-col items-center justify-center hover:border-green-700 hover:bg-green-50 transition-colors">
-                          <Upload size={32} className="text-slate-400 mb-2" />
-                          <span className="text-sm text-slate-600">Click to Upload</span>
+                          {uploadingEventImages.backgroundImageUrl ? (
+                            <>
+                              <Loader2 size={32} className="text-green-700 mb-2 animate-spin" />
+                              <span className="text-sm text-slate-600">Uploading…</span>
+                            </>
+                          ) : (
+                            <>
+                              <Upload size={32} className="text-slate-400 mb-2" />
+                              <span className="text-sm text-slate-600">Click to Upload</span>
+                            </>
+                          )}
                         </div>
                         <input
                           type="file"
                           accept="image/*"
+                          disabled={Boolean(uploadingEventImages.backgroundImageUrl)}
                           onChange={(e) => handleEventImageUpload(e, 'backgroundImageUrl')}
                           className="hidden"
                         />
@@ -2273,12 +2333,22 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     ) : (
                       <label className="cursor-pointer block">
                         <div className="w-full h-32 border-2 border-dashed border-slate-300 rounded-lg flex flex-col items-center justify-center hover:border-green-700 hover:bg-green-50 transition-colors">
-                          <Upload size={32} className="text-slate-400 mb-2" />
-                          <span className="text-sm text-slate-600">Click to Upload</span>
+                          {uploadingEventImages.logoUrl ? (
+                            <>
+                              <Loader2 size={32} className="text-green-700 mb-2 animate-spin" />
+                              <span className="text-sm text-slate-600">Uploading…</span>
+                            </>
+                          ) : (
+                            <>
+                              <Upload size={32} className="text-slate-400 mb-2" />
+                              <span className="text-sm text-slate-600">Click to Upload</span>
+                            </>
+                          )}
                         </div>
                         <input
                           type="file"
                           accept="image/*"
+                          disabled={Boolean(uploadingEventImages.logoUrl)}
                           onChange={(e) => handleEventImageUpload(e, 'logoUrl')}
                           className="hidden"
                         />
@@ -3562,6 +3632,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
               <div className="flex justify-end">
                  <LoadingButton
                   onClick={handleSaveEvent} loadingText="Saving…"
+                  disabled={anyEventImageUploading}
                   className="bg-green-700 hover:bg-green-800 text-white px-8 py-3 rounded-lg font-bold flex items-center gap-2 shadow-lg"
                  >
                    <Save size={20} /> Save Event
