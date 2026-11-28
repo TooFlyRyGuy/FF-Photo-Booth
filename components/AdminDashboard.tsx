@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { parseCreditLimitInput } from '../lib/eventCredits';
 import { PRINT_PAPER_SIZES, cutForPaperSize, parsePrintEventLimit, parsePrintMaxCopies } from '../lib/printStation';
 import { getUserProfile, getUserSettings, getUserCredits, updateUserSettings, updateGlobalSettings, getGlobalSettings, getEvents, getEventById, getPrompts, getPromptById, saveEvent, savePrompt, updatePrompt, deletePrompt, deleteEvent, duplicateEvent, grantEventAccess, revokeEventAccess, getEventAccessList, transferEventOwnership, getDashboardStats, getDashboardChartData, DashboardStats, ChartDataPoint, clearPromptsCache, clearGlobalSettingsCache, getAllUsers, getAllEvents, getAllPrompts, getAdminStats, getRevenueStats, getGenerationsByDateAndEvent, EventGenerationBreakdown, validateEventTimeRestrictions, syncSmugMugGallery, createSmugMugGalleryForEvent, updateSmugMugGalleryUrl, getConcurrentEventLimit, hasActivatedEventPass, completeOnboarding, getEventDeviceUsage, resetDeviceUsage, DeviceUsageEntry, generateAccessCodes, getEventAccessCodes, deleteAccessCode, deleteAllAccessCodes, getDisclaimerAcknowledgmentCount, uploadEventPromptOverlay, resetEventCreditsUsed, sendEmail, getEventEmailTestSample } from '../services/backendService';
+import { DEFAULT_SHARING_TIMEOUT_SECONDS, MAX_SHARING_TIMEOUT_SECONDS, MIN_SHARING_TIMEOUT_SECONDS, hasSharingTimeout, normalizeSharingTimeoutInput, sharingTimeoutSeconds } from '../lib/sharingScreen';
 import { normalizeOverlayMode, PromptOverlayMode } from '../lib/overlayResolve';
 import { UserProfile, UserSettings, GlobalSettings, UserCredits, Event, Prompt, ConcurrentEventLimit, EventAccessCode } from '../types';
 import { LayoutDashboard, Calendar, Settings as SettingsIcon, LogOut, Zap, Camera, MessageSquare, Plus, Save, Send, X, Image as ImageIcon, Upload, Check, Link2, ExternalLink, ChartBar as BarChart3, Trash2, Pencil, CreditCard, Menu, ChevronLeft, ChevronRight, BookImage, GripVertical, RefreshCw, Images, Users, DollarSign, Search, User as UserIcon, Package, Printer, CircleUser as UserCircle, Copy, Crown, Ticket, Circle as HelpCircle, Smartphone, RotateCcw, QrCode, Download, Clock, MonitorPlay, AlertCircle, FileText } from 'lucide-react';
@@ -2729,30 +2730,50 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                       <span className="text-black">Hide "Start Over" links on sharing screen</span>
                     </label>
                     <p className="text-xs text-slate-500 ml-8">
-                      When enabled, all "Start Over" and "Skip & Start Over" buttons are removed from the sharing screen. The kiosk will still auto-reset after the timeout — guests just won't see a manual restart link.
+                      When enabled, all "Start Over" and "Skip & Start Over" buttons are removed from the sharing screen. The kiosk will still auto-reset after the timeout — guests just won't see a manual restart link. If the timeout is set to No timeout, the Start Over links always stay visible.
                     </p>
                   </div>
 
                   <div className="pt-4 border-t border-slate-200">
                     <label className="block text-sm font-medium text-slate-700 mb-1">Sharing screen timeout</label>
                     <p className="text-xs text-slate-500 mb-2">
-                      How long the sharing/delivery screen stays visible before the kiosk automatically returns to the start screen. Set between 5 and 120 seconds.
+                      How long the sharing/delivery screen stays visible before the kiosk automatically returns to the start screen. Set between 5 and 120 seconds, or choose No timeout.
                     </p>
-                    <input
-                      type="number"
-                      min={5}
-                      max={120}
-                      value={editingEvent.sharingScreenTimeout ?? 30}
-                      onChange={(e) => {
-                        const val = parseInt(e.target.value, 10);
-                        setEditingEvent({
+                    <label className="flex items-center gap-3 cursor-pointer mb-2">
+                      <input
+                        type="checkbox"
+                        checked={!hasSharingTimeout(editingEvent.sharingScreenTimeout)}
+                        onChange={(e) => setEditingEvent({
                           ...editingEvent,
-                          sharingScreenTimeout: isNaN(val) ? 30 : Math.min(120, Math.max(5, val)),
-                        });
-                      }}
-                      className="w-24 bg-slate-50 border-2 border-slate-300 rounded-lg px-4 py-2 text-black focus:ring-2 focus:ring-green-700 focus:outline-none text-sm"
-                    />
-                    <span className="text-sm text-slate-500 ml-2">seconds</span>
+                          sharingScreenTimeout: e.target.checked ? 0 : DEFAULT_SHARING_TIMEOUT_SECONDS,
+                        })}
+                        className="w-5 h-5 rounded border-slate-300 bg-slate-50 text-green-700 focus:ring-2 focus:ring-green-700"
+                      />
+                      <span className="text-black">No timeout (stay on the sharing screen until the guest taps Start Over)</span>
+                    </label>
+                    {hasSharingTimeout(editingEvent.sharingScreenTimeout) ? (
+                      <>
+                        <input
+                          type="number"
+                          min={MIN_SHARING_TIMEOUT_SECONDS}
+                          max={MAX_SHARING_TIMEOUT_SECONDS}
+                          value={sharingTimeoutSeconds(editingEvent.sharingScreenTimeout)}
+                          onChange={(e) => {
+                            const val = normalizeSharingTimeoutInput(e.target.value);
+                            setEditingEvent({
+                              ...editingEvent,
+                              sharingScreenTimeout: val === 0 ? MIN_SHARING_TIMEOUT_SECONDS : val,
+                            });
+                          }}
+                          className="w-24 bg-slate-50 border-2 border-slate-300 rounded-lg px-4 py-2 text-black focus:ring-2 focus:ring-green-700 focus:outline-none text-sm"
+                        />
+                        <span className="text-sm text-slate-500 ml-2">seconds</span>
+                      </>
+                    ) : (
+                      <p className="text-xs text-slate-500 ml-8">
+                        The countdown is hidden. "Start Over" and "Skip &amp; Start Over" stay visible even if they are hidden above, so the kiosk can't get stuck.
+                      </p>
+                    )}
                   </div>
 
                   <div className="pt-4 border-t border-slate-200">

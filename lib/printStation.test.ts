@@ -189,12 +189,19 @@ test('printing controls live in Sharing Settings, behind Enable printing', () =>
 
 test('after SMS, Send to Another sits under Sent and above the print controls', () => {
   const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
-  const delivery = between(kiosk, "view === 'delivery'", "kiosk.getYourPhoto");
-  const sent = delivery.indexOf("t('kiosk.sent')");
-  const sendAnother = delivery.indexOf("t('kiosk.sendToAnother')");
-  const print = delivery.indexOf('{renderPrintControls()}');
-  assert.ok(sent >= 0 && sendAnother > sent, 'Send to Another stays under the Sent confirmation');
-  assert.ok(print > sendAnother, 'print controls stay below Send to Another');
+  // Print now lives in the share icon row (tap opens the print sheet), on both layouts.
+  assert.match(kiosk, /if \(view === 'result' \|\| view === 'delivery'\) \{\s+if \(printAvailable\) shareIcons\.push\(printIcon\);/);
+  const desktopDelivery = between(kiosk, ") : view === 'delivery' ? (", "kiosk.getYourPhoto");
+  const touchStart = kiosk.indexOf('// TOUCH LAYOUT');
+  assert.ok(touchStart >= 0, 'touch layout exists');
+  const touch = kiosk.slice(touchStart, kiosk.indexOf('// DESKTOP LAYOUT', touchStart));
+  for (const [name, section] of [['desktop', desktopDelivery], ['touch', touch]] as const) {
+    const sent = section.indexOf("t('kiosk.sent')");
+    const sendAnother = section.indexOf("t('kiosk.sendToAnother')");
+    const icons = section.indexOf('{renderIconRow()}');
+    assert.ok(sent >= 0 && sendAnother > sent, `${name}: Send to Another stays under the Sent confirmation`);
+    assert.ok(icons > sendAnother, `${name}: print (icon row) stays below Send to Another`);
+  }
 });
 
 test('the kiosk print button is gated on printing and calls enqueue_print_job', () => {

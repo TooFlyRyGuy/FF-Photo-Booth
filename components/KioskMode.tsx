@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { RefreshCw, Smartphone, Send, Download, Check, ArrowRight, SwitchCamera, Maximize, Minimize, Images, MessageCircle, Mail, Lock, X, Printer } from 'lucide-react';
+import { RefreshCw, Smartphone, Send, Download, Check, ArrowRight, SwitchCamera, Maximize, Minimize, Images, MessageCircle, Mail, Lock, X, Printer, QrCode } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Event, Prompt, GeneratedImage, UserSettings, GlobalSettings, PromptCustomField } from '../types';
 import { generateBoothImage, substitutePromptVariables, resolveCustomFields } from '../services/geminiService';
@@ -19,6 +19,7 @@ import { smugmugDirectImageUrl } from '../lib/smugmugImage';
 import { isValidGuestEmail, queuedSendChannels } from '../lib/kioskSend';
 import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStationService';
 import { getTimezoneAbbreviation } from '../services/timezoneService';
+import { canGuestPrintMore, pickSharingLayout, sharingTimeoutSeconds, showStartOverControls, type SharingLayout } from '../lib/sharingScreen';
 
 interface KioskProps {
   event: Event;
@@ -32,6 +33,75 @@ function maskPhoneNumber(phone: string): string {
   const digits = phone.replace(/\D/g, '');
   if (digits.length <= 4) return phone;
   return `${'•'.repeat(Math.max(digits.length - 4, 3))}${digits.slice(-4)}`;
+}
+
+type SharingSheet = 'sms' | 'email' | 'whatsapp' | 'print' | 'qr';
+
+function readSharingLayout(): { layout: SharingLayout; shortLandscape: boolean } {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return { layout: 'desktop', shortLandscape: false };
+  }
+  const mq = (query: string) => window.matchMedia(query).matches;
+  let override: string | null = null;
+  try {
+    override = new URLSearchParams(window.location.search).get('sharingLayout');
+  } catch {
+    override = null;
+  }
+  return {
+    layout: pickSharingLayout({
+      coarsePointer: mq('(pointer: coarse)'),
+      anyFinePointer: mq('(any-pointer: fine)'),
+      canHover: mq('(hover: hover)'),
+      maxTouchPoints: typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0,
+      wide: mq('(min-width: 1024px)'),
+      override,
+    }),
+    shortLandscape: mq('(orientation: landscape) and (max-height: 560px)'),
+  };
+}
+
+/** Touch vs desktop sharing layout, kept current through resizes and rotation. */
+function useSharingLayout() {
+  const [state, setState] = useState(readSharingLayout);
+  useEffect(() => {
+    const update = () => setState((prev) => {
+      const next = readSharingLayout();
+      return prev.layout === next.layout && prev.shortLandscape === next.shortLandscape ? prev : next;
+    });
+    const queries = ['(pointer: coarse)', '(any-pointer: fine)', '(hover: hover)', '(min-width: 1024px)', '(orientation: landscape) and (max-height: 560px)']
+      .map((q) => window.matchMedia(q));
+    queries.forEach((m) => m.addEventListener?.('change', update));
+    window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
+    return () => {
+      queries.forEach((m) => m.removeEventListener?.('change', update));
+      window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
+    };
+  }, []);
+  return state;
+}
+
+/** Height of the on-screen keyboard, so a bottom sheet with a phone/email field stays above it. */
+function useKeyboardInset(active: boolean): number {
+  const [inset, setInset] = useState(0);
+  useEffect(() => {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!active || !vv) {
+      setInset(0);
+      return;
+    }
+    const update = () => setInset(Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)));
+    update();
+    vv.addEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    return () => {
+      vv.removeEventListener('resize', update);
+      vv.removeEventListener('scroll', update);
+    };
+  }, [active]);
+  return inset;
 }
 
 const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
@@ -69,7 +139,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [userSettings, setUserSettings] = useState<UserSettings | null>(null);
   const [globalSettings, setGlobalSettings] = useState<GlobalSettings | null>(null);
   const [eventTimeStatus, setEventTimeStatus] = useState<'before' | 'active' | 'after'>('active');
-  const [deliveryCountdown, setDeliveryCountdown] = useState<number>(event.sharingScreenTimeout ?? 30);
+  const [deliveryCountdown, setDeliveryCountdown] = useState<number>(sharingTimeoutSeconds(event.sharingScreenTimeout));
   const [uploadProgress, setUploadProgress] = useState<string>('');
   const [deviceLimitRemaining, setDeviceLimitRemaining] = useState<number | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -97,6 +167,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [printFeedbackText, setPrintFeedbackText] = useState('');
   const copiesSentRef = useRef(0);
   const handlePrintRef = useRef<(copies: number, imageId?: string) => Promise<void>>(async () => {});
+  const [activeSheet, setActiveSheet] = useState<SharingSheet | null>(null);
+  const sharingLayout = useSharingLayout();
+  const keyboardInset = useKeyboardInset(activeSheet !== null);
+  const sharingTimeout = sharingTimeoutSeconds(event.sharingScreenTimeout);
+  const sharingHasTimeout = sharingTimeout > 0;
+  // With no timeout, Start Over is always shown (even if the event hides it) so the kiosk can't get stuck.
+  const startOverVisible = showStartOverControls(event);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -832,7 +909,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       }
       setSmsSent(true);
       setSmsSentTo(phone);
-      setDeliveryCountdown(event.sharingScreenTimeout ?? 30);
+      setDeliveryCountdown(sharingTimeout);
       setView('delivery');
     } catch (error) {
       console.error('SMS send failed:', error);
@@ -853,7 +930,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       .replace(/\{event_name\}/g, event.name)
       .replace(/\{image_url\}/g, shareUrl);
     window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
-    setDeliveryCountdown(event.sharingScreenTimeout ?? 30);
+    setDeliveryCountdown(sharingTimeout);
     setView('delivery');
   };
 
@@ -879,7 +956,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       }
       setEmailSent(true);
       setEmailSentTo(email);
-      setDeliveryCountdown(event.sharingScreenTimeout ?? 30);
+      setDeliveryCountdown(sharingTimeout);
       setView('delivery');
     } catch (error) {
       console.error('Email send failed:', error);
@@ -1054,27 +1131,32 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     if (view === 'camera') startCamera();
   }, [view, facingMode, startCamera]);
 
-  // Handle delivery countdown
+  // Handle delivery countdown (a 0 timeout means "no timeout": the SENT screen waits for Start Over)
   useEffect(() => {
-    if (view === 'delivery') {
-      const interval = setInterval(() => {
-        setDeliveryCountdown((prev) => {
-          if (prev <= 1) {
-            clearInterval(interval);
-            if (event.hideSkipStartOver === true) {
-              setView('thank-you');
-            } else {
-              resetKiosk();
-            }
-            return event.sharingScreenTimeout ?? 30;
+    if (view !== 'delivery') return;
+    if (!sharingHasTimeout) return;
+    const interval = setInterval(() => {
+      setDeliveryCountdown((prev) => {
+        if (prev <= 1) {
+          clearInterval(interval);
+          if (event.hideSkipStartOver === true) {
+            setView('thank-you');
+          } else {
+            resetKiosk();
           }
-          return prev - 1;
-        });
-      }, 1000);
+          return sharingTimeout;
+        }
+        return prev - 1;
+      });
+    }, 1000);
 
-      return () => clearInterval(interval);
-    }
-  }, [view, event.sharingScreenTimeout, event.hideSkipStartOver]);
+    return () => clearInterval(interval);
+  }, [view, sharingTimeout, sharingHasTimeout, event.hideSkipStartOver]);
+
+  // Close any open share sheet when the screen changes (send finished, Send to Another, reset).
+  useEffect(() => {
+    setActiveSheet(null);
+  }, [view]);
 
   // Preload prompt images for faster display
   useEffect(() => {
@@ -1248,13 +1330,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       else if (anySuccess) setErrorMsg('');
 
       if (anySuccess) {
-        setDeliveryCountdown(event.sharingScreenTimeout ?? 30);
+        setDeliveryCountdown(sharingTimeout);
         setView('delivery');
       } else {
         setView((current) => (current === 'processing' ? 'result' : current));
       }
     });
-  }, [smsQueued, emailQueued, shareUrl, generatedImageId, phoneNumber, emailAddress, view, event.id, event.smsEnabled, event.emailEnabled, event.sharingScreenTimeout, t]);
+  }, [smsQueued, emailQueued, shareUrl, generatedImageId, phoneNumber, emailAddress, view, event.id, event.smsEnabled, event.emailEnabled, sharingTimeout, t]);
 
   const handlePrint = async (copies: number, imageId?: string) => {
     const settings = readEventPrintSettings(event);
@@ -1311,7 +1393,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     const settings = readEventPrintSettings(event);
     if (!settings.printEnabled) return null;
     const showButton = showGuestPrintButton(settings);
-    const guestBlocked = copiesSent >= settings.printMaxCopies;
+    // Auto-print events: once the first copy is sent, guests can still print more up to the per-photo cap.
+    const autoPrintDone = shouldAutoPrint(settings) && copiesSent > 0;
+    const allowGuestPrint = showButton || autoPrintDone;
+    const guestBlocked = !canGuestPrintMore({ printEnabled: settings.printEnabled, printMaxCopies: settings.printMaxCopies, copiesSent });
+    const remaining = Math.max(1, settings.printMaxCopies - copiesSent);
+    const copiesToPrint = Math.min(Math.max(1, printCopies), remaining);
     return (
       <div className="space-y-2">
         {printFeedback === 'sent' && (
@@ -1324,24 +1411,27 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             {printFeedbackText}
           </div>
         )}
-        {showButton && !guestBlocked && (
+        {allowGuestPrint && guestBlocked && printFeedback !== 'sending' && (
+          <p className="text-center text-xs md:text-sm text-slate-600">{t('kiosk.printGuestLimit')}</p>
+        )}
+        {allowGuestPrint && !guestBlocked && (
           <>
-            {settings.printMaxCopies > 1 && (
+            {remaining > 1 && (
               <div className="flex items-center justify-center gap-3">
                 <button
                   type="button"
-                  onClick={() => setPrintCopies((n) => Math.max(1, n - 1))}
+                  onClick={() => setPrintCopies((n) => Math.max(1, Math.min(n, remaining) - 1))}
                   className="h-11 w-11 rounded-full border-2 border-slate-300 text-slate-900 font-bold"
                   aria-label={t('kiosk.printFewer')}
                 >
                   −
                 </button>
                 <span className="text-sm md:text-base font-bold text-slate-800">
-                  {t('kiosk.printCopies', { count: printCopies })}
+                  {t('kiosk.printCopies', { count: copiesToPrint })}
                 </span>
                 <button
                   type="button"
-                  onClick={() => setPrintCopies((n) => Math.min(settings.printMaxCopies, n + 1))}
+                  onClick={() => setPrintCopies((n) => Math.min(remaining, n + 1))}
                   className="h-11 w-11 rounded-full border-2 border-slate-300 text-slate-900 font-bold"
                   aria-label={t('kiosk.printMore')}
                 >
@@ -1351,16 +1441,16 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             )}
             <button
               type="button"
-              onClick={() => { void handlePrint(settings.printMaxCopies > 1 ? printCopies : 1); }}
+              onClick={() => { void handlePrint(copiesToPrint); }}
               disabled={printFeedback === 'sending' || !generatedImageId}
               className="w-full bg-slate-900 text-white font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:bg-slate-800 transition-colors flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
             >
               <Printer size={18} className="md:w-6 md:h-6" />
-              {printFeedback === 'sending' ? t('kiosk.printing') : t('kiosk.print')}
+              {printFeedback === 'sending' ? t('kiosk.printing') : copiesSent > 0 ? t('kiosk.printMoreCopies') : t('kiosk.print')}
             </button>
           </>
         )}
-        {!showButton && printFeedback === 'error' && (
+        {!allowGuestPrint && printFeedback === 'error' && (
           <button
             type="button"
             onClick={() => { void handlePrint(1); }}
@@ -1369,6 +1459,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           >
             <Printer size={18} className="md:w-6 md:h-6" /> {t('kiosk.printAgain')}
           </button>
+        )}
+        {!allowGuestPrint && printFeedback === 'sending' && (
+          <p className="text-center text-xs md:text-sm text-slate-600">{t('kiosk.printing')}</p>
         )}
       </div>
     );
@@ -2331,27 +2424,433 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   }
 
   // 7. RESULT, DELIVERY & THANK-YOU
+  // Touch screens (phones, tablets, the booth iPad, the native kiosk app) get the big-photo
+  // layout with an icon row at every size. A mouse at 1024px+ keeps the desktop split view.
   if (view === 'result' || view === 'delivery' || view === 'thank-you') {
     const colors = getBrandingColors();
+    const isTouch = sharingLayout.layout === 'touch';
+    const shortLandscape = isTouch && sharingLayout.shortLandscape;
+    const printSettings = readEventPrintSettings(event);
+    const galleryAvailable = !!(event.galleryEnabled && !event.privateSharingMode && event.smugmugGalleryUrl);
+    const openGallery = () => window.open(event.smugmugGalleryUrl!, '_blank', 'noopener,noreferrer');
+    const stickerBackground: React.CSSProperties | undefined = isStickerMode ? {
+      backgroundColor: '#ffffff',
+      backgroundImage: 'linear-gradient(45deg, #d4d4d8 25%, transparent 25%), linear-gradient(-45deg, #d4d4d8 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #d4d4d8 75%), linear-gradient(-45deg, transparent 75%, #d4d4d8 75%)',
+      backgroundSize: '24px 24px',
+      backgroundPosition: '0 0, 0 12px, 12px -12px, -12px 0',
+    } : undefined;
+
+    const renderSmsForm = () => (
+      <div className="space-y-1.5 md:space-y-4">
+        <label className="text-xs font-bold text-slate-600 uppercase tracking-wider flex items-center gap-2">
+          <Smartphone size={14} /> {t('kiosk.sms')}
+        </label>
+        <input
+            type="tel"
+            inputMode="tel"
+            autoComplete="tel"
+            value={phoneNumber}
+            onChange={(e) => setPhoneNumber(e.target.value)}
+            placeholder="(555) 123-4567"
+            className="w-full bg-white border-2 border-slate-300 rounded-xl px-3 md:px-6 py-2.5 md:py-4 text-base md:text-xl lg:text-2xl text-slate-900 focus:outline-none placeholder-slate-400 font-mono min-h-[44px]"
+            style={{
+              borderColor: phoneNumber ? colors.accent : undefined,
+            }}
+            onFocus={(e) => e.currentTarget.style.borderColor = colors.accent}
+            onBlur={(e) => {
+              if (!phoneNumber) e.currentTarget.style.borderColor = '';
+            }}
+        />
+        {smsSent && (smsSentTo || phoneNumber) && (
+          <p className="text-sm font-semibold text-green-700">
+            ✓ {t('kiosk.sentTo', { value: maskPhoneNumber(smsSentTo || phoneNumber) })}
+          </p>
+        )}
+        <button
+            type="button"
+            onClick={handleSendSms}
+            disabled={smsSending || phoneNumber.length < 10 || !shareUrl}
+            className="w-full bg-slate-900 text-white font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:bg-slate-800 active:bg-slate-800 transition-colors flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
+        >
+            {!shareUrl ? t('kiosk.preparingLink') : smsSending ? t('kiosk.sending') : <><Send size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendSms')}</>}
+        </button>
+      </div>
+    );
+
+    const renderWhatsAppForm = () => (
+      <div className="space-y-1.5 md:space-y-4">
+        <button
+            type="button"
+            onClick={handleSendWhatsApp}
+            disabled={!shareUrl}
+            className="w-full bg-green-600 text-white font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:bg-green-700 active:bg-green-700 transition-colors flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
+        >
+            {!shareUrl ? t('kiosk.preparingLink') : <><MessageCircle size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendViaWhatsApp')}</>}
+        </button>
+        <p className="text-xs text-slate-500 text-center px-2">
+          {t('kiosk.whatsappConsent')}
+        </p>
+      </div>
+    );
+
+    const renderEmailForm = () => (
+      <div className="space-y-1.5 md:space-y-4">
+        <label className="text-xs font-bold text-slate-600 uppercase tracking-wider flex items-center gap-2">
+          <Mail size={14} /> {t('kiosk.email')}
+        </label>
+        <input
+            type="email"
+            inputMode="email"
+            autoComplete="email"
+            value={emailAddress}
+            onChange={(e) => setEmailAddress(e.target.value)}
+            placeholder="your@email.com"
+            className="w-full bg-white border-2 border-slate-300 rounded-xl px-3 md:px-6 py-2.5 md:py-4 text-base md:text-xl lg:text-2xl text-slate-900 focus:outline-none placeholder-slate-400 min-h-[44px]"
+            style={{
+              borderColor: emailAddress ? colors.accent : undefined,
+            }}
+            onFocus={(e) => e.currentTarget.style.borderColor = colors.accent}
+            onBlur={(e) => {
+              if (!emailAddress) e.currentTarget.style.borderColor = '';
+            }}
+        />
+        {emailAddress.trim().length > 0 && !isValidGuestEmail(emailAddress) && (
+          <p className="text-xs font-medium text-red-600">{t('kiosk.invalidEmail')}</p>
+        )}
+        {emailSent && (emailSentTo || emailAddress) && (
+          <p className="text-sm font-semibold text-green-700">
+            ✓ {t('kiosk.sentTo', { value: emailSentTo || emailAddress.trim() })}
+          </p>
+        )}
+        <button
+            type="button"
+            onClick={handleSendEmail}
+            disabled={emailSending || !isValidGuestEmail(emailAddress) || !shareUrl}
+            className="w-full bg-blue-600 text-white font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:bg-blue-700 active:bg-blue-700 transition-colors flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
+        >
+            {!shareUrl ? t('kiosk.preparingLink') : emailSending ? t('kiosk.sending') : <><Mail size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendViaEmail')}</>}
+        </button>
+      </div>
+    );
+
+    const qrAvailable = !!(shareUrl && shareUrl.length < 500 && event.qrSharingEnabled !== false);
+    const smsAvailable = !!shareUrl && event.smsEnabled !== false;
+    const emailAvailable = !!shareUrl && !!event.emailEnabled;
+    const whatsappAvailable = !!shareUrl && !!event.whatsappEnabled;
+    const downloadAvailable = event.downloadEnabled !== false;
+    const printAvailable = printSettings.printEnabled;
+
+    const renderQrSheet = () => (
+      <div className="flex flex-col items-center text-center gap-3 md:gap-4">
+        <div className="bg-white rounded-2xl border-2 border-slate-300 p-4 md:p-6">
+          <QRCodeSVG
+            value={shareUrl || ''}
+            size={320}
+            level="M"
+            includeMargin={false}
+            className="w-[min(68vw,320px)] h-auto"
+          />
+        </div>
+        <p className="text-slate-900 font-bold text-lg md:text-2xl">{t('kiosk.scanForInstantAccess')}</p>
+        <p className="text-slate-600 text-sm md:text-base">{t('kiosk.noPhoneRequired')}</p>
+      </div>
+    );
+
+    type ShareIcon = {
+      id: string;
+      label: string;
+      icon: React.ReactNode;
+      onClick: () => void;
+      done?: boolean;
+      busy?: boolean;
+      error?: boolean;
+    };
+    const iconClass = isTouch ? 'w-7 h-7 md:w-9 md:h-9' : 'w-6 h-6';
+    const printIcon: ShareIcon = {
+      id: 'print',
+      label: printFeedback === 'sending' ? t('kiosk.printingShort') : printFeedback === 'sent' ? t('kiosk.printSent') : t('kiosk.print'),
+      icon: <Printer className={iconClass} />,
+      onClick: () => setActiveSheet('print'),
+      done: printFeedback === 'sent',
+      busy: printFeedback === 'sending',
+      error: printFeedback === 'error',
+    };
+    const downloadIcon: ShareIcon = { id: 'download', label: t('kiosk.shareDownload'), icon: <Download className={iconClass} />, onClick: () => { void handleDownload(); } };
+    const qrIcon: ShareIcon = { id: 'qr', label: t('kiosk.shareQr'), icon: <QrCode className={iconClass} />, onClick: () => setActiveSheet('qr') };
+    const galleryIcon: ShareIcon = { id: 'gallery', label: t('kiosk.shareGallery'), icon: <Images className={iconClass} />, onClick: openGallery };
+    const whatsappIcon: ShareIcon = { id: 'whatsapp', label: t('kiosk.shareWhatsApp'), icon: <MessageCircle className={iconClass} />, onClick: () => setActiveSheet('whatsapp') };
+    const smsIcon: ShareIcon = { id: 'sms', label: t('kiosk.sms'), icon: <Smartphone className={iconClass} />, onClick: () => setActiveSheet('sms'), done: smsSent, busy: smsSending };
+    const emailIcon: ShareIcon = { id: 'email', label: t('kiosk.email'), icon: <Mail className={iconClass} />, onClick: () => setActiveSheet('email'), done: emailSent, busy: emailSending };
+
+    // Which icons show. On desktop, SMS and email stay inline as fields, so they are not icons.
+    const shareIcons: ShareIcon[] = [];
+    if (view === 'result') {
+      if (isTouch && smsAvailable) shareIcons.push(smsIcon);
+      if (isTouch && emailAvailable) shareIcons.push(emailIcon);
+      if (whatsappAvailable) shareIcons.push(whatsappIcon);
+    }
+    if (view === 'result' || view === 'delivery') {
+      if (printAvailable) shareIcons.push(printIcon);
+      if (downloadAvailable) shareIcons.push(downloadIcon);
+      if (qrAvailable) shareIcons.push(qrIcon);
+    }
+    if (galleryAvailable) shareIcons.push(galleryIcon);
+
+    const renderShareIcon = (item: ShareIcon) => (
+      <button
+        key={item.id}
+        type="button"
+        onClick={item.onClick}
+        aria-label={item.label}
+        className={`relative flex flex-col items-center justify-center gap-1 rounded-2xl border-2 bg-white text-slate-900 font-bold transition-all active:scale-95 hover:bg-slate-50 ${
+          shortLandscape ? 'w-full h-[72px]'
+            : isTouch ? 'flex-1 min-w-[56px] max-w-[96px] h-[68px] md:max-w-[120px] md:h-[104px]'
+            : 'w-[88px] h-[80px] flex-shrink-0'
+        } ${item.done ? 'border-green-500' : item.error ? 'border-red-400' : 'border-slate-300'}`}
+      >
+        <span style={{ color: item.done ? '#15803d' : colors.primary }}>{item.icon}</span>
+        <span className={`leading-tight text-center px-1 ${isTouch ? 'text-[11px] md:text-sm' : 'text-xs'}`}>{item.label}</span>
+        {item.done && (
+          <span className="absolute -top-2 -right-2 h-6 w-6 md:h-7 md:w-7 rounded-full bg-green-600 text-white flex items-center justify-center shadow" aria-hidden="true">
+            <Check size={14} />
+          </span>
+        )}
+        {item.busy && !item.done && (
+          <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-amber-500 animate-pulse" aria-hidden="true" />
+        )}
+        {item.error && !item.done && (
+          <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-red-500" aria-hidden="true" />
+        )}
+      </button>
+    );
+
+    const renderIconRow = () => shareIcons.length === 0 ? null : (
+      <div className={shortLandscape ? '' : 'overflow-x-auto no-scrollbar -mx-1 px-1 py-2'}>
+        <div
+          className={shortLandscape
+            ? 'grid grid-cols-3 gap-2 py-2'
+            : `flex w-full ${isTouch ? 'gap-1.5 md:gap-4' : 'gap-3 flex-wrap'}`}
+          style={shortLandscape ? undefined : { justifyContent: 'safe center' }}
+        >
+          {shareIcons.map(renderShareIcon)}
+        </div>
+      </div>
+    );
+
+    const renderCountdown = (className: string) => (view === 'delivery' && sharingHasTimeout) ? (
+      <p className={className}>{t('kiosk.startingOverIn', { seconds: deliveryCountdown })}</p>
+    ) : null;
+
+    const sheetTitle = activeSheet === 'sms' ? t('kiosk.sms')
+      : activeSheet === 'email' ? t('kiosk.email')
+      : activeSheet === 'whatsapp' ? t('kiosk.shareWhatsApp')
+      : activeSheet === 'print' ? t('kiosk.print')
+      : activeSheet === 'qr' ? t('kiosk.shareQr')
+      : '';
+    const renderSheet = () => {
+      if (!activeSheet) return null;
+      const body = activeSheet === 'sms' ? (smsAvailable ? renderSmsForm() : null)
+        : activeSheet === 'email' ? (emailAvailable ? renderEmailForm() : null)
+        : activeSheet === 'whatsapp' ? (whatsappAvailable ? renderWhatsAppForm() : null)
+        : activeSheet === 'print' ? renderPrintControls()
+        : activeSheet === 'qr' ? (qrAvailable ? renderQrSheet() : null)
+        : null;
+      return (
+        <div
+          className={`fixed inset-0 z-[150] flex justify-center bg-slate-900/60 backdrop-blur-sm ${isTouch ? 'items-end' : 'items-center p-4'}`}
+          style={isTouch ? { paddingBottom: keyboardInset } : undefined}
+          onClick={() => setActiveSheet(null)}
+          role="presentation"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={sheetTitle}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full bg-white shadow-2xl border-slate-300 overflow-y-auto overscroll-contain ${
+              isTouch ? 'max-w-xl rounded-t-3xl border-t-2 px-5 md:px-8 pt-3' : 'max-w-md rounded-3xl border-2 p-6'
+            }`}
+            style={isTouch ? {
+              maxHeight: `calc(100dvh - ${keyboardInset}px - env(safe-area-inset-top) - 1rem)`,
+              paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom))',
+              paddingLeft: 'max(1.25rem, env(safe-area-inset-left))',
+              paddingRight: 'max(1.25rem, env(safe-area-inset-right))',
+            } : { maxHeight: '90dvh' }}
+          >
+            {isTouch && <div className="mx-auto mb-3 h-1.5 w-12 rounded-full bg-slate-300" aria-hidden="true" />}
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg md:text-2xl font-bold text-slate-900">{sheetTitle}</h3>
+              <button
+                type="button"
+                onClick={() => setActiveSheet(null)}
+                aria-label={t('kiosk.close')}
+                className="h-11 w-11 rounded-full border-2 border-slate-300 flex items-center justify-center text-slate-600 hover:text-slate-900"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            {errorMsg && (activeSheet === 'sms' || activeSheet === 'email') && (
+              <div className="mb-3 w-full p-2 md:p-3 bg-red-100 border-2 border-red-300 rounded-lg text-red-800 text-center text-xs md:text-sm">
+                {errorMsg}
+              </div>
+            )}
+            {body}
+            {renderCountdown('mt-4 text-center text-xs md:text-sm text-slate-500')}
+          </div>
+        </div>
+      );
+    };
+
+    const renderPromo = (compact: boolean) => event.showAccountPromo === false ? null : compact ? (
+      <p className="text-[11px] md:text-sm text-slate-600 text-center">
+        {t('kiosk.wantToCreate')}{' '}
+        <a href="/" className="font-bold underline text-slate-900">{t('kiosk.getYourOwnAccount')}</a>
+      </p>
+    ) : (
+      <div className="mt-3 pt-3 md:mt-4 md:pt-4 border-t border-slate-300">
+        <p className="text-xs md:text-sm text-slate-600 mb-3">{t('kiosk.wantToCreate')}</p>
+        <a
+          href="/"
+          className="inline-block bg-slate-900 hover:bg-slate-800 text-white text-xs md:text-sm font-bold px-4 py-2 rounded-lg transition-all"
+        >
+          {t('kiosk.getYourOwnAccount')}
+        </a>
+      </div>
+    );
+
+    const sentBadge = (
+      <div
+        className="h-12 w-12 md:h-24 md:w-24 rounded-full flex items-center justify-center mx-auto mb-3 md:mb-6 shadow-lg"
+        style={{
+          backgroundColor: colors.primary,
+          boxShadow: `0 10px 30px ${colors.primary}50`,
+        }}
+      >
+          <Check size={24} className="md:w-12 md:h-12 text-white" />
+      </div>
+    );
+
+    const finalImageEl = (imgClass: string) => (
+      <img
+        src={finalImage || ''}
+        className={imgClass}
+        alt="Final AI"
+        style={{ WebkitUserSelect: 'auto', userSelect: 'auto', WebkitTouchCallout: 'default' }}
+        onContextMenu={(e) => e.stopPropagation()}
+      />
+    );
+
+    if (isTouch) {
+      // TOUCH LAYOUT: photo fills every pixel left after the header and the icon bar.
+      return (
+        <div
+          className={`h-[100dvh] w-full min-h-0 bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 flex overflow-hidden ${shortLandscape ? 'flex-row' : 'flex-col'}`}
+          style={{
+            paddingTop: 'env(safe-area-inset-top)',
+            paddingLeft: 'env(safe-area-inset-left)',
+            paddingRight: 'env(safe-area-inset-right)',
+          }}
+        >
+          {!shortLandscape && view === 'delivery' && (
+            <div className="flex-shrink-0 text-center pt-4 md:pt-8 px-4 bg-white">
+              {sentBadge}
+              <h2 className="text-xl md:text-4xl text-slate-900 font-bold">{t('kiosk.sent')}</h2>
+              <p className="text-sm md:text-base text-slate-600 pb-2 md:pb-4">{t('kiosk.checkYourPhone')}</p>
+            </div>
+          )}
+          {!shortLandscape && view === 'thank-you' && (
+            <div className="flex-shrink-0 text-center pt-4 md:pt-8 px-4 bg-white">
+              {sentBadge}
+              <h2 className="text-2xl md:text-5xl text-slate-900 font-bold">{t('kiosk.thankYouExcl')}</h2>
+              <p className="text-base md:text-xl text-slate-600 pb-2 md:pb-4">{t('kiosk.enjoyedExperience')}</p>
+            </div>
+          )}
+          {!shortLandscape && view === 'result' && (
+            <div className="flex-shrink-0 text-center pt-3 md:pt-5 px-4">
+              <h2 className="text-lg md:text-3xl text-slate-900 font-display font-bold">{t('kiosk.getYourPhoto')}</h2>
+              <p className="text-xs md:text-base text-slate-600">
+                {!shareUrl ? t('kiosk.downloadNow') : t('kiosk.tapToShare')}
+              </p>
+            </div>
+          )}
+
+          {/* Photo: as large as the viewport allows */}
+          <div
+            className={`flex-1 min-h-0 min-w-0 p-2 md:p-4 flex items-center justify-center relative`}
+            style={stickerBackground}
+          >
+            {finalImageEl('max-h-full max-w-full object-contain rounded-lg md:rounded-2xl shadow-2xl border-2 border-slate-300 touch-auto select-auto')}
+            <div className="absolute top-3 left-3 bg-slate-900/80 backdrop-blur-sm text-white text-xs px-2 py-1 rounded-md pointer-events-none md:hidden">
+              {t('kiosk.longPressToSave')}
+            </div>
+          </div>
+
+          {/* Actions: icon row + compact footer, above the home indicator */}
+          <div
+            className={`flex-shrink-0 bg-white border-slate-300 px-3 md:px-6 space-y-2 md:space-y-3 ${
+              shortLandscape ? 'w-[300px] border-l-2 overflow-y-auto pt-3 flex flex-col justify-center' : 'border-t-2 pt-2 md:pt-4'
+            }`}
+            style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))' }}
+          >
+            {shortLandscape && view === 'delivery' && (
+              <div className="text-center">
+                <div className="h-12 w-12 rounded-full flex items-center justify-center mx-auto mb-2 shadow-lg" style={{ backgroundColor: colors.primary }}>
+                  <Check size={24} className="text-white" />
+                </div>
+                <h2 className="text-xl text-slate-900 font-bold">{t('kiosk.sent')}</h2>
+                <p className="text-xs text-slate-600">{t('kiosk.checkYourPhone')}</p>
+              </div>
+            )}
+            {shortLandscape && view === 'thank-you' && (
+              <h2 className="text-xl text-center text-slate-900 font-bold">{t('kiosk.thankYouExcl')}</h2>
+            )}
+            {shortLandscape && view === 'result' && (
+              <h2 className="text-lg text-center text-slate-900 font-display font-bold">{t('kiosk.getYourPhoto')}</h2>
+            )}
+
+            {errorMsg && !activeSheet && (
+              <div className="w-full p-2 bg-red-100 border-2 border-red-300 rounded-lg text-red-800 text-center text-xs md:text-sm">
+                {errorMsg}
+              </div>
+            )}
+
+            {view === 'delivery' && (
+              <button
+                onClick={() => setView('result')}
+                className="w-full max-w-md mx-auto bg-slate-900 text-white font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl hover:bg-slate-800 transition-colors flex items-center justify-center gap-2 min-h-[44px]"
+              >
+                <RefreshCw size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendToAnother')}
+              </button>
+            )}
+
+            {renderIconRow()}
+
+            {view !== 'thank-you' && (
+              <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+                {renderCountdown('text-xs md:text-sm text-slate-500')}
+                {startOverVisible && (
+                  <button onClick={resetKiosk} className="text-xs md:text-base text-slate-600 hover:text-slate-900 active:text-slate-900 py-2 underline underline-offset-2">
+                    {view === 'delivery' ? t('kiosk.startOverNow') : t('kiosk.skipStartOver')}
+                  </button>
+                )}
+              </div>
+            )}
+            {view !== 'thank-you' && renderPromo(true)}
+          </div>
+          {renderSheet()}
+        </div>
+      );
+    }
+
+    // DESKTOP LAYOUT (mouse, 1024px+): today's split view, image sizing unchanged.
     return (
       <div className="h-[100dvh] w-full min-h-0 bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 flex flex-col lg:flex-row overflow-hidden">
         {/* Image Side */}
         <div
           className={`lg:w-3/5 h-[35vh] lg:h-full p-2 md:p-6 lg:p-8 flex items-center justify-center relative flex-shrink-0 ${isStickerMode ? '' : 'bg-white'}`}
-          style={isStickerMode ? {
-            backgroundColor: '#ffffff',
-            backgroundImage: 'linear-gradient(45deg, #d4d4d8 25%, transparent 25%), linear-gradient(-45deg, #d4d4d8 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #d4d4d8 75%), linear-gradient(-45deg, transparent 75%, #d4d4d8 75%)',
-            backgroundSize: '24px 24px',
-            backgroundPosition: '0 0, 0 12px, 12px -12px, -12px 0',
-          } : undefined}
+          style={stickerBackground}
         >
-          <img
-            src={finalImage || ''}
-            className="max-h-full max-w-full rounded-lg md:rounded-xl shadow-2xl border-2 border-slate-300 touch-auto select-auto"
-            alt="Final AI"
-            style={{ WebkitUserSelect: 'auto', userSelect: 'auto', WebkitTouchCallout: 'default' }}
-            onContextMenu={(e) => e.stopPropagation()}
-          />
+          {finalImageEl('max-h-full max-w-full rounded-lg md:rounded-xl shadow-2xl border-2 border-slate-300 touch-auto select-auto')}
           <div className="absolute top-2 left-2 md:top-4 md:left-4 bg-slate-900/80 backdrop-blur-sm text-white text-xs px-2 py-1 rounded-md pointer-events-none lg:hidden">
             {t('kiosk.longPressToSave')}
           </div>
@@ -2362,21 +2861,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
            {view === 'thank-you' ? (
              <div className="text-center space-y-2 md:space-y-4 pb-2 flex flex-col justify-center min-h-full">
-                <div
-                  className="h-12 w-12 md:h-24 md:w-24 rounded-full flex items-center justify-center mx-auto mb-3 md:mb-6 shadow-lg"
-                  style={{
-                    backgroundColor: colors.primary,
-                    boxShadow: `0 10px 30px ${colors.primary}50`,
-                  }}
-                >
-                    <Check size={24} className="md:w-12 md:h-12 text-white" />
-                </div>
+                {sentBadge}
                 <h2 className="text-2xl md:text-5xl text-slate-900 font-bold">{t('kiosk.thankYouExcl')}</h2>
                 <p className="text-base md:text-xl text-slate-600">{t('kiosk.enjoyedExperience')}</p>
 
-                {event.galleryEnabled && !event.privateSharingMode && event.smugmugGalleryUrl && (
+                {galleryAvailable && (
                   <button
-                    onClick={() => window.open(event.smugmugGalleryUrl!, '_blank', 'noopener,noreferrer')}
+                    onClick={openGallery}
                     className="w-full bg-slate-100 hover:bg-slate-200 text-slate-900 font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl transition-colors flex items-center justify-center gap-2 min-h-[44px] border-2 border-slate-300 mt-4"
                   >
                     <Images size={18} className="md:w-6 md:h-6" /> {t('kiosk.viewEventGallery')}
@@ -2385,15 +2876,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
              </div>
            ) : view === 'delivery' ? (
              <div className="text-center space-y-2 md:space-y-4 pb-2">
-                <div
-                  className="h-12 w-12 md:h-24 md:w-24 rounded-full flex items-center justify-center mx-auto mb-3 md:mb-6 shadow-lg"
-                  style={{
-                    backgroundColor: colors.primary,
-                    boxShadow: `0 10px 30px ${colors.primary}50`,
-                  }}
-                >
-                    <Check size={24} className="md:w-12 md:h-12 text-white" />
-                </div>
+                {sentBadge}
                 <h2 className="text-xl md:text-4xl text-slate-900 font-bold">{t('kiosk.sent')}</h2>
                 <p className="text-sm md:text-base text-slate-600">{t('kiosk.checkYourPhone')}</p>
                 {errorMsg && (
@@ -2409,84 +2892,18 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   >
                     <RefreshCw size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendToAnother')}
                   </button>
-
-                  {event.downloadEnabled !== false && (
-                  <button
-                    onClick={handleDownload}
-                    className="w-full text-white font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl transition-all flex items-center justify-center gap-2 min-h-[44px]"
-                    style={{
-                      backgroundColor: colors.primary,
-                      boxShadow: `0 10px 25px ${colors.primary}50`,
-                    }}
-                    onMouseEnter={(e) => e.currentTarget.style.opacity = '0.9'}
-                    onMouseLeave={(e) => e.currentTarget.style.opacity = '1'}
-                  >
-                    <Download size={18} className="md:w-6 md:h-6" /> {t('kiosk.downloadPhoto')}
-                  </button>
-                  )}
-
-                  {renderPrintControls()}
                 </div>
 
-                {shareUrl && shareUrl.length < 500 && event.qrSharingEnabled !== false && (
-                  (() => {
-                    const otherMethodsEnabled = event.downloadEnabled !== false || event.smsEnabled !== false || event.whatsappEnabled || event.emailEnabled;
-                    const qrIsPrimary = !otherMethodsEnabled;
-                    return (
-                      <div className={`border-t border-slate-300 ${qrIsPrimary ? 'pt-3 md:pt-5' : 'pt-2 md:pt-4'}`}>
-                          <div className={`bg-slate-50 rounded-xl border-2 border-slate-300 ${
-                            qrIsPrimary
-                              ? 'flex flex-col items-center text-center p-4 md:p-8 gap-3 md:gap-4'
-                              : 'flex items-center gap-2 md:gap-4 p-2 md:p-4'
-                          }`}>
-                              <div className={`bg-white rounded-lg flex-shrink-0 border border-slate-300 ${
-                                qrIsPrimary ? 'p-3 md:p-4' : 'p-1 md:p-2'
-                              }`}>
-                                  <QRCodeSVG
-                                    value={shareUrl}
-                                    size={qrIsPrimary ? 180 : 50}
-                                    level="M"
-                                    includeMargin={false}
-                                    className={qrIsPrimary ? '' : 'md:w-20 md:h-20'}
-                                  />
-                              </div>
-                              <div className={qrIsPrimary ? 'text-center' : ''}>
-                                  <p className={`text-slate-900 font-bold ${qrIsPrimary ? 'text-lg md:text-2xl' : 'text-xs md:text-base'}`}>{t('kiosk.scanForInstantAccess')}</p>
-                                  <p className={`text-slate-600 ${qrIsPrimary ? 'text-sm md:text-base mt-1' : 'text-xs'}`}>{t('kiosk.noPhoneRequired')}</p>
-                              </div>
-                          </div>
-                      </div>
-                    );
-                  })()
-                )}
+                {renderIconRow()}
 
-                {event.galleryEnabled && !event.privateSharingMode && event.smugmugGalleryUrl && (
-                  <button
-                    onClick={() => window.open(event.smugmugGalleryUrl!, '_blank', 'noopener,noreferrer')}
-                    className="w-full bg-slate-100 hover:bg-slate-200 text-slate-900 font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl transition-colors flex items-center justify-center gap-2 min-h-[44px] border-2 border-slate-300"
-                  >
-                    <Images size={18} className="md:w-6 md:h-6" /> {t('kiosk.viewEventGallery')}
-                  </button>
-                )}
-
-                <p className="text-xs md:text-sm text-slate-500 mt-2 md:mt-4">{t('kiosk.startingOverIn', { seconds: deliveryCountdown })}</p>
-                {event.hideSkipStartOver !== true && (
+                {renderCountdown('text-xs md:text-sm text-slate-500 mt-2 md:mt-4')}
+                {startOverVisible && (
                   <button onClick={resetKiosk} className="text-xs md:text-sm text-slate-600 hover:text-slate-900 py-2">
                     {t('kiosk.startOverNow')}
                   </button>
                 )}
 
-                {event.showAccountPromo !== false && (
-                  <div className="mt-3 pt-3 md:mt-4 md:pt-4 border-t border-slate-300">
-                    <p className="text-xs md:text-sm text-slate-600 mb-3">{t('kiosk.wantToCreate')}</p>
-                    <a
-                      href="/"
-                      className="inline-block bg-slate-900 hover:bg-slate-800 text-white text-xs md:text-sm font-bold px-4 py-2 rounded-lg transition-all"
-                    >
-                      {t('kiosk.getYourOwnAccount')}
-                    </a>
-                  </div>
-                )}
+                {renderPromo(false)}
              </div>
            ) : (
              <>
@@ -2503,187 +2920,40 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   </div>
                 )}
 
-                {event.downloadEnabled !== false && (
-                <button
-                    onClick={handleDownload}
-                    className="w-full text-white font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl transition-all flex items-center justify-center gap-2 md:gap-3 min-h-[44px]"
-                    style={{
-                      backgroundColor: colors.primary,
-                      boxShadow: `0 10px 25px ${colors.primary}50`,
-                    }}
-                    onMouseEnter={(e) => e.currentTarget.style.opacity = '0.9'}
-                    onMouseLeave={(e) => e.currentTarget.style.opacity = '1'}
-                >
-                    <Download size={18} className="md:w-6 md:h-6" /> {t('kiosk.downloadNowBtn')}
-                </button>
-                )}
+                {smsAvailable && renderSmsForm()}
+                {emailAvailable && renderEmailForm()}
 
-                {renderPrintControls()}
-
-                {shareUrl && (event.smsEnabled !== false || event.whatsappEnabled || event.emailEnabled) && (
-                  <div className="relative py-1">
-                    <div className="absolute inset-0 flex items-center">
-                        <div className="w-full border-t border-slate-300"></div>
-                    </div>
-                    <div className="relative flex justify-center text-xs">
-                        <span className="px-2 md:px-4 bg-white text-slate-500">{t('kiosk.orGetItSent')}</span>
-                    </div>
-                  </div>
-                )}
-
-                {shareUrl && event.smsEnabled !== false && (
-                  <div className="space-y-1.5 md:space-y-4">
-                    <label className="text-xs font-bold text-slate-600 uppercase tracking-wider flex items-center gap-2">
-                      <Smartphone size={14} /> {t('kiosk.sms')}
-                    </label>
-                    <input
-                        type="tel"
-                        value={phoneNumber}
-                        onChange={(e) => setPhoneNumber(e.target.value)}
-                        placeholder="(555) 123-4567"
-                        className="w-full bg-white border-2 border-slate-300 rounded-xl px-3 md:px-6 py-2.5 md:py-4 text-base md:text-xl lg:text-2xl text-slate-900 focus:outline-none placeholder-slate-400 font-mono min-h-[44px]"
-                        style={{
-                          borderColor: phoneNumber ? colors.accent : undefined,
-                        }}
-                        onFocus={(e) => e.currentTarget.style.borderColor = colors.accent}
-                        onBlur={(e) => {
-                          if (!phoneNumber) e.currentTarget.style.borderColor = '';
-                        }}
-                    />
-                    {smsSent && (smsSentTo || phoneNumber) && (
-                      <p className="text-sm font-semibold text-green-700">
-                        ✓ {t('kiosk.sentTo', { value: maskPhoneNumber(smsSentTo || phoneNumber) })}
-                      </p>
-                    )}
-                    <button
-                        type="button"
-                        onClick={handleSendSms}
-                        disabled={smsSending || phoneNumber.length < 10 || !shareUrl}
-                        className="w-full bg-slate-900 text-white font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:bg-slate-800 active:bg-slate-800 transition-colors flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
-                    >
-                        {!shareUrl ? t('kiosk.preparingLink') : smsSending ? t('kiosk.sending') : <><Send size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendSms')}</>}
-                    </button>
-                  </div>
-                )}
-
-                {shareUrl && event.whatsappEnabled && (
-                  <div className="space-y-1.5 md:space-y-4">
-                    <button
-                        type="button"
-                        onClick={handleSendWhatsApp}
-                        disabled={!shareUrl}
-                        className="w-full bg-green-600 text-white font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:bg-green-700 active:bg-green-700 transition-colors flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
-                    >
-                        {!shareUrl ? t('kiosk.preparingLink') : <><MessageCircle size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendViaWhatsApp')}</>}
-                    </button>
-                    <p className="text-xs text-slate-500 text-center px-2">
-                      {t('kiosk.whatsappConsent')}
-                    </p>
-                  </div>
-                )}
-
-                {shareUrl && event.emailEnabled && (
-                  <div className="space-y-1.5 md:space-y-4">
-                    <label className="text-xs font-bold text-slate-600 uppercase tracking-wider flex items-center gap-2">
-                      <Mail size={14} /> {t('kiosk.email')}
-                    </label>
-                    <input
-                        type="email"
-                        value={emailAddress}
-                        onChange={(e) => setEmailAddress(e.target.value)}
-                        placeholder="your@email.com"
-                        className="w-full bg-white border-2 border-slate-300 rounded-xl px-3 md:px-6 py-2.5 md:py-4 text-base md:text-xl lg:text-2xl text-slate-900 focus:outline-none placeholder-slate-400 min-h-[44px]"
-                        style={{
-                          borderColor: emailAddress ? colors.accent : undefined,
-                        }}
-                        onFocus={(e) => e.currentTarget.style.borderColor = colors.accent}
-                        onBlur={(e) => {
-                          if (!emailAddress) e.currentTarget.style.borderColor = '';
-                        }}
-                    />
-                    {emailAddress.trim().length > 0 && !isValidGuestEmail(emailAddress) && (
-                      <p className="text-xs font-medium text-red-600">{t('kiosk.invalidEmail')}</p>
-                    )}
-                    {emailSent && (emailSentTo || emailAddress) && (
-                      <p className="text-sm font-semibold text-green-700">
-                        ✓ {t('kiosk.sentTo', { value: emailSentTo || emailAddress.trim() })}
-                      </p>
-                    )}
-                    <button
-                        type="button"
-                        onClick={handleSendEmail}
-                        disabled={emailSending || !isValidGuestEmail(emailAddress) || !shareUrl}
-                        className="w-full bg-blue-600 text-white font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:bg-blue-700 active:bg-blue-700 transition-colors flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
-                    >
-                        {!shareUrl ? t('kiosk.preparingLink') : emailSending ? t('kiosk.sending') : <><Mail size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendViaEmail')}</>}
-                    </button>
-                  </div>
-                )}
-
-                {shareUrl && shareUrl.length < 500 && event.qrSharingEnabled !== false && (
-                  (() => {
-                    const otherMethodsEnabled = event.downloadEnabled !== false || event.smsEnabled !== false || event.whatsappEnabled || event.emailEnabled;
-                    const qrIsPrimary = !otherMethodsEnabled;
-                    return (
-                      <div className={`border-t border-slate-300 ${qrIsPrimary ? 'pt-3 md:pt-5' : 'pt-2 md:pt-4'}`}>
-                          <div className={`bg-slate-50 rounded-xl border-2 border-slate-300 ${
-                            qrIsPrimary
-                              ? 'flex flex-col items-center text-center p-4 md:p-8 gap-3 md:gap-4'
-                              : 'flex items-center gap-2 md:gap-4 p-2 md:p-4'
-                          }`}>
-                              <div className={`bg-white rounded-lg flex-shrink-0 border border-slate-300 ${
-                                qrIsPrimary ? 'p-3 md:p-4' : 'p-1 md:p-2'
-                              }`}>
-                                  <QRCodeSVG
-                                    value={shareUrl}
-                                    size={qrIsPrimary ? 180 : 50}
-                                    level="M"
-                                    includeMargin={false}
-                                    className={qrIsPrimary ? '' : 'md:w-20 md:h-20'}
-                                  />
-                              </div>
-                              <div className={qrIsPrimary ? 'text-center' : ''}>
-                                  <p className={`text-slate-900 font-bold ${qrIsPrimary ? 'text-lg md:text-2xl' : 'text-xs md:text-base'}`}>{t('kiosk.scanForInstantAccess')}</p>
-                                  <p className={`text-slate-600 ${qrIsPrimary ? 'text-sm md:text-base mt-1' : 'text-xs'}`}>{t('kiosk.noPhoneRequired')}</p>
-                              </div>
-                          </div>
+                {shareIcons.length > 0 && (
+                  <div className="space-y-2">
+                    {(smsAvailable || emailAvailable) && (
+                      <div className="relative py-1">
+                        <div className="absolute inset-0 flex items-center">
+                            <div className="w-full border-t border-slate-300"></div>
+                        </div>
+                        <div className="relative flex justify-center text-xs">
+                            <span className="px-2 md:px-4 bg-white text-slate-500">{t('kiosk.moreWaysToShare')}</span>
+                        </div>
                       </div>
-                    );
-                  })()
+                    )}
+                    {renderIconRow()}
+                  </div>
                 )}
 
-                {event.galleryEnabled && !event.privateSharingMode && event.smugmugGalleryUrl && (
-                  <button
-                    onClick={() => window.open(event.smugmugGalleryUrl!, '_blank', 'noopener,noreferrer')}
-                    className="w-full bg-slate-100 hover:bg-slate-200 text-slate-900 font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl transition-colors flex items-center justify-center gap-2 min-h-[44px] border-2 border-slate-300"
-                  >
-                    <Images size={18} className="md:w-6 md:h-6" /> {t('kiosk.viewEventGallery')}
-                  </button>
-                )}
-
-                {event.hideSkipStartOver !== true && (
+                {startOverVisible && (
                   <button onClick={resetKiosk} className="text-center text-xs md:text-base text-slate-600 hover:text-slate-900 active:text-slate-900 py-2">
                       {t('kiosk.skipStartOver')}
                   </button>
                 )}
 
-                {event.showAccountPromo !== false && (
-                  <div className="mt-3 pt-3 md:mt-4 md:pt-4 border-t border-slate-300">
-                    <p className="text-xs md:text-sm text-slate-600 mb-3">{t('kiosk.wantToCreate')}</p>
-                    <a
-                      href="/"
-                      className="inline-block bg-slate-900 hover:bg-slate-800 text-white text-xs md:text-sm font-bold px-4 py-2 rounded-lg transition-all"
-                    >
-                      {t('kiosk.getYourOwnAccount')}
-                    </a>
-                  </div>
-                )}
+                {renderPromo(false)}
              </>
            )}
         </div>
+        {renderSheet()}
       </div>
     );
   }
+
 
   return <div>{t('kiosk.loading')}</div>;
   };
