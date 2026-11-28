@@ -176,7 +176,8 @@ export interface GlobalSettings {
   smtpEnabled?: boolean;
 }
 
-export type CustomFieldType = 'text' | 'textarea' | 'number' | 'select' | 'color' | 'checkbox';
+/** 'random' = Random Selection: hidden from guests, one of `options` is picked per generation. */
+export type CustomFieldType = 'text' | 'textarea' | 'number' | 'select' | 'color' | 'checkbox' | 'random';
 
 export interface PromptCustomField {
   id: string;

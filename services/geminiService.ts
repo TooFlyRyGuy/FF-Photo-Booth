@@ -1,6 +1,7 @@
 import { AspectRatio, PromptCustomField, ReferenceImage } from '../types';
 import { supabase } from '../lib/supabase';
 import { buildBoothImageRequest } from '../lib/stickerKey';
+import { resolveRandomFields, substitutePromptVariables } from '../lib/promptVariables';
 
 export const generateBoothImage = async (
   imageUrlOrBase64: string,
@@ -74,22 +75,21 @@ export const generateCustomFieldText = async (
   return data.generatedText || '';
 };
 
-export const substitutePromptVariables = (
-  promptText: string,
-  values: Record<string, string>
-): string => {
-  let result = promptText;
-  for (const key in values) {
-    result = result.replace(new RegExp(`\\{${key}\\}`, 'g'), values[key]);
-  }
-  return result;
-};
+export { substitutePromptVariables };
 
 export const resolveCustomFields = async (
   fields: PromptCustomField[],
   guestAnswers: Record<string, string>
 ): Promise<Record<string, string>> => {
   const resolved: Record<string, string> = { ...guestAnswers };
+
+  // Random Selection fields: a fresh uniform pick every generation (retakes included).
+  // Guest answers are never overwritten. Picked before AI fields so they can use {reward} etc.
+  const { values: randomValues, picks } = resolveRandomFields(fields, resolved);
+  Object.assign(resolved, randomValues);
+  if (picks.length > 0) {
+    console.log('🎲 Random selections for this generation:', Object.fromEntries(picks.map(p => [p.placeholder, p.value])));
+  }
 
   for (const field of fields) {
     if (field.aiGenerated && field.aiPrompt) {

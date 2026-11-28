@@ -1,6 +1,8 @@
+import { isGuestVisibleField } from './promptVariables.ts';
+
 export interface KioskPromptChoice {
   mode?: string;
-  customFields?: Array<{ aiGenerated?: boolean | null }> | null;
+  customFields?: Array<{ aiGenerated?: boolean | null; type?: string | null }> | null;
 }
 
 export type PromptFlowView = 'mode-select' | 'prompt-select' | 'prompt-customize' | 'camera';
@@ -20,7 +22,7 @@ export function promptsForMode<T extends KioskPromptChoice>(
 
 /** Guest-visible fields use the same rule as the style-card click handler. */
 export function promptNeedsGuestInput(prompt: KioskPromptChoice | null | undefined): boolean {
-  return !!prompt?.customFields?.some(field => !field.aiGenerated);
+  return !!prompt?.customFields?.some(field => isGuestVisibleField(field));
 }
 
 export function routeAfterModeSelected<T extends KioskPromptChoice>(input: {
