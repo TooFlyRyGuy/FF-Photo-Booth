@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
-import { Plus, Trash2, ChevronUp, ChevronDown, Sparkles, Variable } from 'lucide-react';
+import { Plus, Trash2, ChevronUp, ChevronDown, Sparkles, Variable, Dices, AlertTriangle } from 'lucide-react';
 import type { PromptCustomField, CustomFieldType } from '../types';
+import { cleanOptions, duplicatePlaceholders } from '../lib/promptVariables';
 
 interface PromptVariableBuilderProps {
   fields: PromptCustomField[];
@@ -16,6 +17,7 @@ const FIELD_TYPES: { value: CustomFieldType; label: string }[] = [
   { value: 'select', label: 'Dropdown' },
   { value: 'color', label: 'Color Picker' },
   { value: 'checkbox', label: 'Checkbox (Yes/No)' },
+  { value: 'random', label: 'Random Selection (hidden from guests)' },
 ];
 
 const genId = () => `f_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -76,14 +78,17 @@ const PromptVariableBuilder: React.FC<PromptVariableBuilderProps> = ({
     }
   };
 
+  // Chips for every field a prompt can reference. Random Selection fields are included
+  // (guests never see them, but the author still needs to insert {variable}).
   const visibleFields = fields.filter(f => !f.aiGenerated);
+  const duplicateNames = duplicatePlaceholders(fields);
 
   return (
     <div className="border-2 border-slate-200 rounded-xl bg-slate-50 p-4 space-y-4">
       <div className="flex items-center justify-between">
         <h4 className="text-sm font-bold text-slate-700 flex items-center gap-1.5">
           <Variable size={15} className="text-slate-500" />
-          Guest Input Fields
+          Guest Input & Random Fields
         </h4>
         <button
           type="button"
@@ -97,7 +102,7 @@ const PromptVariableBuilder: React.FC<PromptVariableBuilderProps> = ({
 
       {fields.length === 0 && (
         <p className="text-xs text-slate-400 italic">
-          No guest input fields. Add one to collect information from guests (like a name or jersey number) before their photo is taken.
+          No fields yet. Add a guest input field to collect information (like a name or jersey number) before the photo is taken, or a Random Selection to pick one option from a list at random for every photo.
         </p>
       )}
 
@@ -123,7 +128,7 @@ const PromptVariableBuilder: React.FC<PromptVariableBuilderProps> = ({
 
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="text-[11px] font-semibold text-slate-500 block mb-0.5">Label (guest sees)</label>
+              <label className="text-[11px] font-semibold text-slate-500 block mb-0.5">{field.type === 'random' ? 'Label (for you only)' : 'Label (guest sees)'}</label>
               <input
                 type="text"
                 value={field.label}
@@ -147,6 +152,12 @@ const PromptVariableBuilder: React.FC<PromptVariableBuilderProps> = ({
                 placeholder="e.g. name"
                 className="w-full px-2 py-1.5 text-sm border border-slate-200 rounded-md font-mono text-xs focus:outline-none focus:border-green-700"
               />
+              {field.placeholder && duplicateNames.has(field.placeholder) && (
+                <p className="text-[10px] text-amber-700 mt-0.5 flex items-start gap-1">
+                  <AlertTriangle size={11} className="mt-px flex-shrink-0" />
+                  <span>Another field already uses this variable name. Guest answers win over a random pick. Use a unique name.</span>
+                </p>
+              )}
             </div>
           </div>
 
@@ -154,7 +165,13 @@ const PromptVariableBuilder: React.FC<PromptVariableBuilderProps> = ({
             <label className="text-[11px] font-semibold text-slate-500 block mb-0.5">Field type</label>
             <select
               value={field.type}
-              onChange={e => updateField(field.id, { type: e.target.value as CustomFieldType })}
+              onChange={e => {
+                const type = e.target.value as CustomFieldType;
+                // Random Selection is resolved behind the scenes: never required, never AI-generated.
+                updateField(field.id, type === 'random'
+                  ? { type, required: false, aiGenerated: false, aiPrompt: undefined }
+                  : { type });
+              }}
               className="w-full px-2 py-1.5 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-green-700"
             >
               {FIELD_TYPES.map(t => (
@@ -163,16 +180,26 @@ const PromptVariableBuilder: React.FC<PromptVariableBuilderProps> = ({
             </select>
           </div>
 
-          {field.type === 'select' && (
+          {(field.type === 'select' || field.type === 'random') && (
             <div>
               <label className="text-[11px] font-semibold text-slate-500 block mb-0.5">Options (one per line)</label>
               <textarea
                 value={(field.options || []).join('\n')}
                 onChange={e => updateField(field.id, { options: e.target.value.split('\n') })}
-                placeholder={'Forward\nDefense\nGoalie'}
-                rows={3}
+                placeholder={field.type === 'random' ? '$10\n$100\n$500\n$2,500' : 'Forward\nDefense\nGoalie'}
+                rows={field.type === 'random' ? 6 : 3}
                 className="w-full px-2 py-1.5 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-green-700"
               />
+              {field.type === 'random' && (
+                <p className="text-[10px] text-slate-500 mt-0.5 flex items-start gap-1">
+                  <Dices size={11} className="mt-px flex-shrink-0 text-indigo-500" />
+                  <span>
+                    {cleanOptions(field.options).length > 0
+                      ? `${cleanOptions(field.options).length} option${cleanOptions(field.options).length === 1 ? '' : 's'}. One is picked at random, with equal odds, every time a photo is generated. Guests never see this field.`
+                      : 'Add at least one option. With no options, the {variable} is left in the prompt as written.'}
+                  </span>
+                </p>
+              )}
             </div>
           )}
 
@@ -201,6 +228,7 @@ const PromptVariableBuilder: React.FC<PromptVariableBuilderProps> = ({
             </div>
           )}
 
+          {field.type !== 'random' && (
           <div className="flex items-center gap-4 pt-1">
             <label className="flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
               <input
@@ -222,6 +250,7 @@ const PromptVariableBuilder: React.FC<PromptVariableBuilderProps> = ({
               AI-generated
             </label>
           </div>
+          )}
 
           {field.aiGenerated && (
             <div>
@@ -253,8 +282,10 @@ const PromptVariableBuilder: React.FC<PromptVariableBuilderProps> = ({
                 type="button"
                 onClick={() => insertVariable(f.placeholder)}
                 disabled={!f.placeholder}
-                className="px-2 py-1 text-xs font-mono bg-green-100 text-green-800 rounded-md hover:bg-green-200 disabled:opacity-40 transition-colors"
+                className={`px-2 py-1 text-xs font-mono rounded-md disabled:opacity-40 transition-colors ${f.type === 'random' ? 'bg-indigo-100 text-indigo-800 hover:bg-indigo-200' : 'bg-green-100 text-green-800 hover:bg-green-200'}`}
+                title={f.type === 'random' ? 'Random Selection: one option is picked per photo' : undefined}
               >
+                {f.type === 'random' && <Dices size={11} className="inline mr-1 -mt-0.5" />}
                 {`{${f.placeholder || '?'}}`}
               </button>
             ))}

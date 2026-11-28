@@ -13,7 +13,8 @@ import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution } from '
 import { uploadImageWithRetry, uploadGeneratedPhoto } from '../services/storageService';
 import { compressForUpload } from '../services/imageCompression';
 import { LanguageCode, SUPPORTED_LANGUAGES, translateText } from '../lib/i18n';
-import { routeAfterGuestContinues, routeAfterModeSelected, routeBackFromPromptStep } from '../lib/kioskPromptFlow';
+import { promptNeedsGuestInput, routeAfterGuestContinues, routeAfterModeSelected, routeBackFromPromptStep } from '../lib/kioskPromptFlow';
+import { isGuestVisibleField } from '../lib/promptVariables';
 import { cutForPaperSize, printEnqueueDecision, readEventPrintSettings, shouldAutoPrint, showGuestPrintButton } from '../lib/printStation';
 import { smugmugDirectImageUrl } from '../lib/smugmugImage';
 import { isValidGuestEmail, queuedSendChannels } from '../lib/kioskSend';
@@ -1964,11 +1965,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                 key={prompt.id}
                 onClick={() => {
                   setSelectedPrompt(prompt);
-                  if (prompt.customFields && prompt.customFields.some(f => !f.aiGenerated)) {
-                    setGuestAnswers({});
-                    setCustomizeErrors({});
+                  setGuestAnswers({});
+                  setCustomizeErrors({});
+                  if (promptNeedsGuestInput(prompt)) {
                     setView('prompt-customize');
                   } else {
+                    // Only random / AI-generated fields: nothing for the guest to fill in.
                     setView('camera');
                   }
                 }}
@@ -2004,7 +2006,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
   // 3b. PROMPT CUSTOMIZE (Guest Input Form)
   if (view === 'prompt-customize' && selectedPrompt) {
-    const visibleFields = (selectedPrompt.customFields || []).filter(f => !f.aiGenerated);
+    const visibleFields = (selectedPrompt.customFields || []).filter(isGuestVisibleField);
 
     const handleCustomizeContinue = () => {
       const errors: Record<string, boolean> = {};
