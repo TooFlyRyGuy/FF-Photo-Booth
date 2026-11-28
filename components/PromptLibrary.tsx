@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import LoadingButton from './LoadingButton';
 import { supabase } from '../lib/supabase';
 import { Plus, CreditCard as Edit2, Trash2, Tag, X, Save, Image as ImageIcon, Search, Upload, Check, Globe, Lock, Sparkles, TriangleAlert as AlertTriangle, ChevronDown, ChevronUp, Languages, EyeOff } from 'lucide-react';
 import { generateBoothImage } from '../services/geminiService';
@@ -1241,14 +1242,14 @@ const PromptLibrary: React.FC<PromptLibraryProps> = ({ userId, onClose, eventId,
             )}
 
             <div className="flex flex-col sm:flex-row gap-3 pt-4">
-              <button
-                onClick={handleSave}
+              <LoadingButton
+                onClick={handleSave} loadingText="Saving…"
                 disabled={!editingPrompt.name || !editingPrompt.promptText || !editingPrompt.previewImage}
                 className="flex-1 py-3 bg-green-700 hover:bg-green-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-lg font-bold flex items-center justify-center gap-2"
               >
                 <Save size={18} />
                 {isCreating ? 'Create Prompt' : 'Update Prompt'}
-              </button>
+              </LoadingButton>
               <button
                 onClick={() => { setEditingPrompt(null); setIsCreating(false); setCategoryIsNew(false); }}
                 className="sm:px-8 py-3 bg-slate-200 hover:bg-slate-300 text-slate-900 rounded-lg font-bold"
@@ -1552,13 +1553,13 @@ const PromptLibrary: React.FC<PromptLibraryProps> = ({ userId, onClose, eventId,
                         })()
                       ) : (
                         <>
-                          <button
-                            onClick={() => handleEdit(prompt)}
+                          <LoadingButton
+                            onClick={() => handleEdit(prompt)} loadingText={<span className="hidden sm:inline">Loading…</span>}
                             className="flex-1 min-w-[100px] py-2 bg-slate-200 hover:bg-slate-300 text-slate-900 rounded-lg font-medium text-sm flex items-center justify-center gap-1"
                           >
                             <Edit2 size={14} />
                             <span className="hidden sm:inline">Edit</span>
-                          </button>
+                          </LoadingButton>
                           <button
                             onClick={() => handleTestPrompt(prompt)}
                             className="px-3 py-2 bg-green-100 hover:bg-green-200 text-green-800 rounded-lg font-medium text-sm flex items-center gap-1"
@@ -1567,13 +1568,13 @@ const PromptLibrary: React.FC<PromptLibraryProps> = ({ userId, onClose, eventId,
                             <Sparkles size={14} />
                             <span className="hidden md:inline text-xs">Test</span>
                           </button>
-                          <button
-                            onClick={() => handleDelete(prompt.id)}
+                          <LoadingButton
+                            onClick={() => handleDelete(prompt.id)} loadingText={<span className="sr-only">Deleting…</span>}
                             className="px-3 py-2 bg-red-100 hover:bg-red-200 text-red-800 rounded-lg font-medium text-sm"
                             title="Delete prompt"
                           >
                             <Trash2 size={14} />
-                          </button>
+                          </LoadingButton>
                         </>
                       )}
                     </div>

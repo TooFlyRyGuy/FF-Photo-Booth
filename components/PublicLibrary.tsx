@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import LoadingButton from './LoadingButton';
 import { Search, ShoppingCart, X, Tag, ChevronDown, ChevronUp, Check, ListFilter as Filter, Loader, Pencil, ShieldCheck, Globe, Lock, Plus, Save, Image as ImageIcon, Upload, Info, CircleAlert as AlertCircle, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { Prompt } from '../types';
@@ -365,14 +366,14 @@ const EditPromptModal: React.FC<EditPromptModalProps> = ({ prompt, allCategories
           )}
 
           <div className="flex flex-col sm:flex-row gap-3 pt-4">
-            <button
-              onClick={handleSave}
+            <LoadingButton
+              onClick={handleSave} loading={saving} loadingText="Saving…"
               disabled={saving || !editingPrompt.name || !editingPrompt.previewImage}
               className="flex-1 py-3 bg-green-700 hover:bg-green-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-lg font-bold flex items-center justify-center gap-2"
             >
               <Save size={18} />
               {saving ? 'Saving…' : isCreating ? 'Create Prompt' : 'Update Prompt'}
-            </button>
+            </LoadingButton>
             <button
               onClick={onClose}
               className="sm:px-8 py-3 bg-slate-200 hover:bg-slate-300 text-slate-900 rounded-lg font-bold"
@@ -1412,13 +1413,13 @@ const PublicLibrary: React.FC<PublicLibraryProps> = ({ isAdmin = false }) => {
                   >
                     Back
                   </button>
-                  <button
-                    onClick={handleSubmit}
+                  <LoadingButton
+                    onClick={handleSubmit} loading={submitting} loadingText="Submitting…"
                     disabled={submitting}
                     className="flex-1 py-3 bg-green-700 hover:bg-green-800 text-white rounded-xl font-semibold text-sm transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     {submitting ? 'Submitting...' : 'Submit Request'}
-                  </button>
+                  </LoadingButton>
                 </div>
               </div>
             )}
@@ -1474,12 +1475,12 @@ const PublicLibrary: React.FC<PublicLibraryProps> = ({ isAdmin = false }) => {
               >
                 Cancel
               </button>
-              <button
-                onClick={() => handleDeletePrompt(deletingPrompt)}
+              <LoadingButton
+                onClick={() => handleDeletePrompt(deletingPrompt)} loadingText="Deleting…"
                 className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold text-sm transition-colors"
               >
                 Delete
-              </button>
+              </LoadingButton>
             </div>
           </div>
         </div>

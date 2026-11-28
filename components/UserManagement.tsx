@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import LoadingButton from './LoadingButton';
 import { supabase } from '../lib/supabase';
 import { User, Mail, Search, CreditCard as Edit, Save, X, Calendar, CreditCard, Shield, UserX, UserPlus, RotateCcw } from 'lucide-react';
 
@@ -609,13 +610,13 @@ const UserManagement: React.FC = () => {
               </div>
 
               <div className="flex gap-3 pt-4">
-                <button
-                  onClick={handleSaveUser}
+                <LoadingButton
+                  onClick={handleSaveUser} loadingText="Saving…"
                   className="flex-1 py-3 bg-green-700 hover:bg-green-800 text-white rounded-lg font-bold flex items-center justify-center gap-2"
                 >
                   <Save size={18} />
                   Save Changes
-                </button>
+                </LoadingButton>
                 <button
                   onClick={() => setEditingUser(null)}
                   className="px-6 py-3 bg-slate-200 hover:bg-slate-300 text-slate-900 rounded-lg font-bold"

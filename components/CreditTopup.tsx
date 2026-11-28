@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import LoadingButton from './LoadingButton';
 import { supabase } from '../lib/supabase';
 import { DollarSign, Zap, X, AlertCircle, CheckCircle } from 'lucide-react';
 
@@ -183,13 +184,13 @@ const CreditTopup: React.FC<CreditTopupProps> = ({ onClose }) => {
                     )}
                   </div>
 
-                  <button
-                    onClick={() => handlePurchase(product)}
+                  <LoadingButton
+                    onClick={() => handlePurchase(product)} loading={purchasing} loadingText="Processing…"
                     disabled={purchasing || !product.stripe_price_id}
                     className="w-full py-3 bg-green-700 hover:bg-green-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-lg font-bold transition-colors"
                   >
                     {purchasing ? 'Processing...' : 'Purchase'}
-                  </button>
+                  </LoadingButton>
                 </div>
               ))}
             </div>

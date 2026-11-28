@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import LoadingButton from './LoadingButton';
 import { UserSettings, GlobalSettings, UserProfile } from '../types';
 import { Save, Eye, EyeOff, Check, Sparkles, Globe } from 'lucide-react';
 import { supabase } from '../lib/supabase';
@@ -503,12 +504,12 @@ const Settings: React.FC<SettingsProps> = ({
                   <p className="text-sm text-slate-600">Your photos will be automatically backed up</p>
                 </div>
               </div>
-              <button
-                onClick={handleDisconnectDropbox}
+              <LoadingButton
+                onClick={handleDisconnectDropbox} loadingText="Disconnecting…"
                 className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white rounded-lg text-sm font-medium transition-colors"
               >
                 Disconnect
-              </button>
+              </LoadingButton>
             </div>
           ) : (
             <>
@@ -838,12 +839,12 @@ const Settings: React.FC<SettingsProps> = ({
                     >
                       Reauthorize
                     </button>
-                    <button
-                      onClick={handleDisconnectSmugMug}
+                    <LoadingButton
+                      onClick={handleDisconnectSmugMug} loadingText="Disconnecting…"
                       className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg text-sm font-medium transition-colors"
                     >
                       Disconnect
-                    </button>
+                    </LoadingButton>
                   </div>
                 </div>
               ) : (

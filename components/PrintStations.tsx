@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Copy, Pause, Play, Printer, RefreshCw, Search, X } from 'lucide-react';
 import { Event } from '../types';
+import LoadingButton from './LoadingButton';
 import { formatLastSeen, stationPresence, STATION_QUIET_MS } from '../lib/printStation';
 import {
   PairingTicket,
@@ -217,40 +218,43 @@ const PrintStations: React.FC<PrintStationsProps> = ({ events }) => {
 
   const renderStationActions = (station: PrintStationRecord) => (
     <div className="flex flex-wrap gap-2">
-      <button
+      <LoadingButton
         type="button"
+        loadingText="Working…"
         disabled={busy === station.id}
         onClick={() => {
-          void run(station.id, async () => {
+          return run(station.id, async () => {
             setTicket(await refreshStationPairing(station.id));
           });
         }}
         className="px-3 py-2 text-sm border-2 border-slate-300 rounded-lg text-slate-800"
       >
         New code
-      </button>
-      <button
+      </LoadingButton>
+      <LoadingButton
         type="button"
+        loadingText="Working…"
         disabled={busy === station.id}
         onClick={() => {
-          void run(station.id, () => setStationPausedByOwner(station.id, !station.paused));
+          return run(station.id, () => setStationPausedByOwner(station.id, !station.paused));
         }}
         className="px-3 py-2 text-sm border-2 border-slate-300 rounded-lg text-slate-800 inline-flex items-center gap-1"
       >
         {station.paused ? <Play size={14} /> : <Pause size={14} />}
         {station.paused ? 'Resume' : 'Pause'}
-      </button>
-      <button
+      </LoadingButton>
+      <LoadingButton
         type="button"
+        loadingText="Unpairing…"
         disabled={busy === station.id}
         onClick={() => {
           if (!window.confirm(`Unpair ${station.name}? The PC will stop seeing jobs until it is paired again.`)) return;
-          void run(station.id, () => unpairStation(station.id));
+          return run(station.id, () => unpairStation(station.id));
         }}
         className="px-3 py-2 text-sm border-2 border-red-200 rounded-lg text-red-700"
       >
         Unpair
-      </button>
+      </LoadingButton>
     </div>
   );
 
@@ -294,11 +298,12 @@ const PrintStations: React.FC<PrintStationsProps> = ({ events }) => {
             />
           </label>
         </div>
-        <button
+        <LoadingButton
           type="button"
+          loadingText="Creating…"
           disabled={unavailable || busy === 'create' || name.trim() === ''}
           onClick={() => {
-            void run('create', async () => {
+            return run('create', async () => {
               const created = await createStationPairing(name, location);
               setTicket(created);
               setName('');
@@ -308,7 +313,7 @@ const PrintStations: React.FC<PrintStationsProps> = ({ events }) => {
           className="bg-green-700 hover:bg-green-800 disabled:opacity-50 text-white px-4 py-2 rounded-md font-medium text-sm"
         >
           {busy === 'create' ? 'Creating...' : 'Generate pairing code'}
-        </button>
+        </LoadingButton>
         {ticket && (
           <div className="border-2 border-green-700 bg-green-50 rounded-lg p-4">
             <p className="text-sm font-medium text-green-900">Give this code to the print station. It will not be shown again.</p>
@@ -494,40 +499,43 @@ const PrintStations: React.FC<PrintStationsProps> = ({ events }) => {
                         </td>
                         <td className="py-2 px-3">
                           <div className="flex flex-wrap gap-1.5">
-                            <button
+                            <LoadingButton
                               type="button"
+                              loadingText="Working…"
                               disabled={busy === station.id}
                               onClick={() => {
-                                void run(station.id, async () => {
+                                return run(station.id, async () => {
                                   setTicket(await refreshStationPairing(station.id));
                                 });
                               }}
                               className="px-2 py-1 text-xs border border-slate-300 rounded text-slate-800"
                             >
                               New code
-                            </button>
-                            <button
+                            </LoadingButton>
+                            <LoadingButton
                               type="button"
+                              loadingText="Working…"
                               disabled={busy === station.id}
                               onClick={() => {
-                                void run(station.id, () => setStationPausedByOwner(station.id, !station.paused));
+                                return run(station.id, () => setStationPausedByOwner(station.id, !station.paused));
                               }}
                               className="px-2 py-1 text-xs border border-slate-300 rounded text-slate-800 inline-flex items-center gap-1"
                             >
                               {station.paused ? <Play size={12} /> : <Pause size={12} />}
                               {station.paused ? 'Resume' : 'Pause'}
-                            </button>
-                            <button
+                            </LoadingButton>
+                            <LoadingButton
                               type="button"
+                              loadingText="Unpairing…"
                               disabled={busy === station.id}
                               onClick={() => {
                                 if (!window.confirm(`Unpair ${station.name}? The PC will stop seeing jobs until it is paired again.`)) return;
-                                void run(station.id, () => unpairStation(station.id));
+                                return run(station.id, () => unpairStation(station.id));
                               }}
                               className="px-2 py-1 text-xs border border-red-200 rounded text-red-700"
                             >
                               Unpair
-                            </button>
+                            </LoadingButton>
                           </div>
                         </td>
                       </tr>
@@ -680,24 +688,26 @@ const PrintStations: React.FC<PrintStationsProps> = ({ events }) => {
                       </td>
                       <td className="py-2 text-right whitespace-nowrap">
                         {job.status === 'failed' && (
-                          <button
+                          <LoadingButton
                             type="button"
+                            loadingText="Retrying…"
                             disabled={busy === job.id}
-                            onClick={() => { void run(job.id, () => retryPrintJob(job.id)); }}
+                            onClick={() => { return run(job.id, () => retryPrintJob(job.id)); }}
                             className="mr-2 text-green-800 font-medium"
                           >
                             Retry
-                          </button>
+                          </LoadingButton>
                         )}
                         {(job.status === 'failed' || job.status === 'queued') && (
-                          <button
+                          <LoadingButton
                             type="button"
+                            loadingText="Cancelling…"
                             disabled={busy === job.id}
-                            onClick={() => { void run(job.id, () => cancelPrintJob(job.id)); }}
+                            onClick={() => { return run(job.id, () => cancelPrintJob(job.id)); }}
                             className="text-red-700 font-medium"
                           >
                             Cancel
-                          </button>
+                          </LoadingButton>
                         )}
                       </td>
                     </tr>
