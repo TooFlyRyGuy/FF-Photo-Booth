@@ -66,3 +66,66 @@ export function canGuestPrintMore(input: { printEnabled: boolean; printMaxCopies
   if (!input.printEnabled) return false;
   return input.copiesSent < Math.max(1, input.printMaxCopies);
 }
+
+// ---------------------------------------------------------------------------
+// Event palette for the sharing buttons
+// ---------------------------------------------------------------------------
+
+/** Today's sharing button green, used when an event has no usable palette. */
+export const SHARE_BUTTON_FALLBACK_BG = '#15803d';
+
+const DARK_TEXT = '#0f172a';
+const LIGHT_TEXT = '#ffffff';
+
+function parseHex(input: string | null | undefined): [number, number, number] | null {
+  if (!input) return null;
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(input.trim());
+  if (!m) return null;
+  let hex = m[1];
+  if (hex.length === 3) hex = hex.split('').map((c) => c + c).join('');
+  return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
+}
+
+/** WCAG relative luminance, 0 (black) to 1 (white). Returns null for an invalid colour. */
+export function relativeLuminance(hex: string | null | undefined): number | null {
+  const rgb = parseHex(hex);
+  if (!rgb) return null;
+  const [r, g, b] = rgb.map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(l1: number, l2: number): number {
+  const [hi, lo] = l1 >= l2 ? [l1, l2] : [l2, l1];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** White or near-black, whichever reads better on the given background. */
+export function readableTextColor(bg: string): string {
+  const l = relativeLuminance(bg);
+  if (l === null) return LIGHT_TEXT;
+  return contrastRatio(l, relativeLuminance(DARK_TEXT)!) > contrastRatio(l, 1) ? DARK_TEXT : LIGHT_TEXT;
+}
+
+/**
+ * Filled button colours for the sharing screen, taken from the event's palette
+ * (the same primaryColor / accentColor / secondaryColor the kiosk already uses).
+ * Order: primary, accent, secondary. A colour is skipped when it is missing, not a
+ * hex value, or so close to white that a filled button would vanish on the white page.
+ * With no usable colour, the previous green is used.
+ */
+export function pickShareButtonColors(event: {
+  primaryColor?: string | null;
+  accentColor?: string | null;
+  secondaryColor?: string | null;
+}): { bg: string; fg: string; fromPalette: boolean } {
+  for (const candidate of [event.primaryColor, event.accentColor, event.secondaryColor]) {
+    const lum = relativeLuminance(candidate);
+    if (lum === null || lum > 0.8) continue;
+    const bg = candidate!.trim().startsWith('#') ? candidate!.trim() : `#${candidate!.trim()}`;
+    return { bg, fg: readableTextColor(bg), fromPalette: true };
+  }
+  return { bg: SHARE_BUTTON_FALLBACK_BG, fg: LIGHT_TEXT, fromPalette: false };
+}

@@ -19,7 +19,7 @@ import { smugmugDirectImageUrl } from '../lib/smugmugImage';
 import { isValidGuestEmail, queuedSendChannels } from '../lib/kioskSend';
 import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStationService';
 import { getTimezoneAbbreviation } from '../services/timezoneService';
-import { canGuestPrintMore, pickSharingLayout, sharingTimeoutSeconds, showStartOverControls, type SharingLayout } from '../lib/sharingScreen';
+import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingTimeoutSeconds, showStartOverControls, type SharingLayout } from '../lib/sharingScreen';
 
 interface KioskProps {
   event: Event;
@@ -235,6 +235,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     accent: event.accentColor || '#ec4899',
     background: event.backgroundColor || '#f8fafc',
   });
+
+  // Filled sharing buttons use the event's own palette (primary, then accent, then secondary),
+  // with an automatic white or dark label for contrast. No usable palette keeps the old green.
+  const shareColors = pickShareButtonColors(event);
+  const shareButtonStyle: React.CSSProperties = { backgroundColor: shareColors.bg, color: shareColors.fg };
 
   const getLogoPositionClass = () => {
     switch (event.logoPosition) {
@@ -1443,7 +1448,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               type="button"
               onClick={() => { void handlePrint(copiesToPrint); }}
               disabled={printFeedback === 'sending' || !generatedImageId}
-              className="w-full bg-slate-900 text-white font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:bg-slate-800 transition-colors flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
+              style={shareButtonStyle}
+              className="w-full font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:brightness-110 active:brightness-90 transition-all flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
             >
               <Printer size={18} className="md:w-6 md:h-6" />
               {printFeedback === 'sending' ? t('kiosk.printing') : copiesSent > 0 ? t('kiosk.printMoreCopies') : t('kiosk.print')}
@@ -1455,7 +1461,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             type="button"
             onClick={() => { void handlePrint(1); }}
             disabled={printFeedback === 'sending'}
-            className="w-full bg-slate-900 text-white font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl hover:bg-slate-800 transition-colors flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50"
+            style={shareButtonStyle}
+            className="w-full font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl hover:brightness-110 active:brightness-90 transition-all flex items-center justify-center gap-2 min-h-[44px] disabled:opacity-50"
           >
             <Printer size={18} className="md:w-6 md:h-6" /> {t('kiosk.printAgain')}
           </button>
@@ -2470,7 +2477,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             type="button"
             onClick={handleSendSms}
             disabled={smsSending || phoneNumber.length < 10 || !shareUrl}
-            className="w-full bg-slate-900 text-white font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:bg-slate-800 active:bg-slate-800 transition-colors flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
+            style={shareButtonStyle}
+            className="w-full font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:brightness-110 active:brightness-90 transition-all flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
         >
             {!shareUrl ? t('kiosk.preparingLink') : smsSending ? t('kiosk.sending') : <><Send size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendSms')}</>}
         </button>
@@ -2526,7 +2534,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             type="button"
             onClick={handleSendEmail}
             disabled={emailSending || !isValidGuestEmail(emailAddress) || !shareUrl}
-            className="w-full bg-blue-600 text-white font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:bg-blue-700 active:bg-blue-700 transition-colors flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
+            style={shareButtonStyle}
+            className="w-full font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:brightness-110 active:brightness-90 transition-all flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
         >
             {!shareUrl ? t('kiosk.preparingLink') : emailSending ? t('kiosk.sending') : <><Mail size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendViaEmail')}</>}
         </button>
@@ -2596,30 +2605,36 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     }
     if (galleryAvailable) shareIcons.push(galleryIcon);
 
+    // With only one or two methods, small tiles look lost. Show them as wide buttons with the
+    // icon and label side by side (same weight as Send SMS / Send via Email). Three or more stay tiles.
+    const wideButtons = shareIcons.length > 0 && shareIcons.length <= 2;
+
     const renderShareIcon = (item: ShareIcon) => (
       <button
         key={item.id}
         type="button"
         onClick={item.onClick}
         aria-label={item.label}
-        className={`relative flex flex-col items-center justify-center gap-1 rounded-2xl border-2 bg-white text-slate-900 font-bold transition-all active:scale-95 hover:bg-slate-50 ${
-          shortLandscape ? 'w-full h-[72px]'
+        style={shareButtonStyle}
+        className={`relative flex items-center justify-center rounded-2xl border-2 font-bold shadow-md transition-all active:scale-95 hover:brightness-110 active:brightness-90 ${
+          wideButtons ? 'flex-row gap-2 md:gap-3 w-full min-w-0 px-3 rounded-xl ' + (isTouch ? 'min-h-[56px] md:min-h-[72px] text-base md:text-xl' : 'min-h-[44px] py-3 md:py-4 lg:py-5 text-sm md:text-lg lg:text-xl')
+            : 'flex-col gap-1 ' + (shortLandscape ? 'w-full h-[72px]'
             : isTouch ? 'flex-1 min-w-[56px] max-w-[96px] h-[68px] md:max-w-[120px] md:h-[104px]'
-            : 'w-[88px] h-[80px] flex-shrink-0'
-        } ${item.done ? 'border-green-500' : item.error ? 'border-red-400' : 'border-slate-300'}`}
+            : 'w-[88px] h-[80px] flex-shrink-0')
+        } ${item.error ? 'border-red-500' : 'border-black/10'}`}
       >
-        <span style={{ color: item.done ? '#15803d' : colors.primary }}>{item.icon}</span>
-        <span className={`leading-tight text-center px-1 ${isTouch ? 'text-[11px] md:text-sm' : 'text-xs'}`}>{item.label}</span>
+        <span>{item.icon}</span>
+        <span className={wideButtons ? 'leading-tight truncate' : `leading-tight text-center px-1 ${isTouch ? 'text-[11px] md:text-sm' : 'text-xs'}`}>{item.label}</span>
         {item.done && (
-          <span className="absolute -top-2 -right-2 h-6 w-6 md:h-7 md:w-7 rounded-full bg-green-600 text-white flex items-center justify-center shadow" aria-hidden="true">
+          <span className="absolute -top-2 -right-2 h-6 w-6 md:h-7 md:w-7 rounded-full bg-green-600 text-white ring-2 ring-white flex items-center justify-center shadow" aria-hidden="true">
             <Check size={14} />
           </span>
         )}
         {item.busy && !item.done && (
-          <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-amber-500 animate-pulse" aria-hidden="true" />
+          <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-amber-400 ring-2 ring-white animate-pulse" aria-hidden="true" />
         )}
         {item.error && !item.done && (
-          <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-red-500" aria-hidden="true" />
+          <span className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-white" aria-hidden="true" />
         )}
       </button>
     );
@@ -2627,10 +2642,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     const renderIconRow = () => shareIcons.length === 0 ? null : (
       <div className={shortLandscape ? '' : 'overflow-x-auto no-scrollbar -mx-1 px-1 py-2'}>
         <div
-          className={shortLandscape
+          className={wideButtons
+            ? `grid gap-2 md:gap-4 py-1 ${shareIcons.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`
+            : shortLandscape
             ? 'grid grid-cols-3 gap-2 py-2'
             : `flex w-full ${isTouch ? 'gap-1.5 md:gap-4' : 'gap-3 flex-wrap'}`}
-          style={shortLandscape ? undefined : { justifyContent: 'safe center' }}
+          style={shortLandscape || wideButtons ? undefined : { justifyContent: 'safe center' }}
         >
           {shareIcons.map(renderShareIcon)}
         </div>
@@ -2702,10 +2719,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     };
 
     const renderPromo = (compact: boolean) => event.showAccountPromo === false ? null : compact ? (
-      <p className="text-[11px] md:text-sm text-slate-600 text-center">
-        {t('kiosk.wantToCreate')}{' '}
-        <a href="/" className="font-bold underline text-slate-900">{t('kiosk.getYourOwnAccount')}</a>
-      </p>
+      <div className="text-[11px] md:text-sm text-slate-600 text-center">
+        <p>{t('kiosk.wantToCreate')}</p>
+        <a href="/" className="mt-0.5 block font-bold underline text-slate-900">{t('kiosk.getYourOwnAccount')}</a>
+      </div>
     ) : (
       <div className="mt-3 pt-3 md:mt-4 md:pt-4 border-t border-slate-300">
         <p className="text-xs md:text-sm text-slate-600 mb-3">{t('kiosk.wantToCreate')}</p>

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import LoadingButton from './LoadingButton';
 import { supabase } from '../lib/supabase';
 import { Check, CreditCard, Crown, Zap, AlertCircle, Ticket, Package, DollarSign, Mail, UserCircle } from 'lucide-react';
 
@@ -386,12 +387,12 @@ const SubscriptionManager: React.FC<SubscriptionManagerProps> = ({ onClose }) =>
                     </li>
                   </ul>
 
-                  <button
-                    onClick={() => handleSubscribe(topup.id)}
+                  <LoadingButton
+                    onClick={() => handleSubscribe(topup.id)} loadingText="Starting checkout…"
                     className="w-full py-3 sm:py-3.5 rounded-lg font-medium text-sm sm:text-base transition-all bg-green-700 hover:bg-green-800 text-white active:bg-green-900 min-h-[48px]"
                   >
                     Buy Credits
-                  </button>
+                  </LoadingButton>
                 </div>
               ))}
             </div>
@@ -620,8 +621,8 @@ const SubscriptionManager: React.FC<SubscriptionManagerProps> = ({ onClose }) =>
                     ))}
                   </ul>
 
-                  <button
-                    onClick={() => handleSubscribe(tier.id)}
+                  <LoadingButton
+                    onClick={() => handleSubscribe(tier.id)} loadingText="Starting checkout…"
                     disabled={isCurrentTier || isEnterprise}
                     className={`w-full py-3 sm:py-3.5 rounded-lg font-medium text-sm sm:text-base transition-all min-h-[48px] ${
                       isCurrentTier
@@ -632,7 +633,7 @@ const SubscriptionManager: React.FC<SubscriptionManagerProps> = ({ onClose }) =>
                     }`}
                   >
                     {isCurrentTier ? 'Current Plan' : isEnterprise ? 'Contact Sales' : 'Subscribe'}
-                  </button>
+                  </LoadingButton>
                 </div>
               );
             })}
@@ -696,12 +697,12 @@ const SubscriptionManager: React.FC<SubscriptionManagerProps> = ({ onClose }) =>
                       ))}
                     </ul>
 
-                    <button
-                      onClick={() => handleSubscribe(pass.id)}
+                    <LoadingButton
+                      onClick={() => handleSubscribe(pass.id)} loadingText="Starting checkout…"
                       className="w-full py-3 sm:py-3.5 rounded-lg font-medium text-sm sm:text-base transition-all bg-green-700 hover:bg-green-800 text-white active:bg-green-900 min-h-[48px]"
                     >
                       Purchase Pass
-                    </button>
+                    </LoadingButton>
                   </div>
                 ))}
               </div>
@@ -815,12 +816,12 @@ const SubscriptionManager: React.FC<SubscriptionManagerProps> = ({ onClose }) =>
                       </li>
                     </ul>
 
-                    <button
-                      onClick={() => handleSubscribe(topup.id)}
+                    <LoadingButton
+                      onClick={() => handleSubscribe(topup.id)} loadingText="Starting checkout…"
                       className="w-full py-3 sm:py-3.5 rounded-lg font-medium text-sm sm:text-base transition-all bg-green-700 hover:bg-green-800 text-white active:bg-green-900 min-h-[48px]"
                     >
                       Buy Credits
-                    </button>
+                    </LoadingButton>
                   </div>
                 ))}
               </div>

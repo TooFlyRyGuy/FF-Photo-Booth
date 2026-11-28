@@ -58,3 +58,43 @@ test('kiosk countdown does not run when there is no timeout', () => {
   const effect = kiosk.slice(i, kiosk.indexOf('}, [', i));
   assert.match(effect, /if \(!sharingHasTimeout\) return;/);
 });
+
+import { pickShareButtonColors, readableTextColor, relativeLuminance, SHARE_BUTTON_FALLBACK_BG } from './sharingScreen.ts';
+
+test('share button colours come from the event palette, primary first', () => {
+  const c = pickShareButtonColors({ primaryColor: '#1d4ed8', accentColor: '#f59e0b', secondaryColor: '#000000' });
+  assert.equal(c.bg, '#1d4ed8');
+  assert.equal(c.fg, '#ffffff');
+  assert.equal(c.fromPalette, true);
+});
+
+test('share button colours fall back to accent, then secondary, when primary is missing or invalid', () => {
+  assert.equal(pickShareButtonColors({ primaryColor: '', accentColor: '#be123c' }).bg, '#be123c');
+  assert.equal(pickShareButtonColors({ primaryColor: 'red', accentColor: null, secondaryColor: '#0e7490' }).bg, '#0e7490');
+});
+
+test('very light palette colours are skipped so buttons stay visible', () => {
+  assert.equal(pickShareButtonColors({ primaryColor: '#ffffff', accentColor: '#7c3aed' }).bg, '#7c3aed');
+});
+
+test('events without a usable palette keep the existing green', () => {
+  const c = pickShareButtonColors({});
+  assert.equal(c.bg, SHARE_BUTTON_FALLBACK_BG);
+  assert.equal(c.fg, '#ffffff');
+  assert.equal(c.fromPalette, false);
+  assert.equal(pickShareButtonColors({ primaryColor: '#fafafa', accentColor: '#eee', secondaryColor: 'nope' }).fromPalette, false);
+});
+
+test('text colour flips to dark on bright fills and stays white on dark fills', () => {
+  assert.equal(readableTextColor('#facc15'), '#0f172a');
+  assert.equal(readableTextColor('#22d3ee'), '#0f172a');
+  assert.equal(readableTextColor('#1e3a8a'), '#ffffff');
+  assert.equal(pickShareButtonColors({ primaryColor: '#facc15' }).fg, '#0f172a');
+});
+
+test('relativeLuminance handles short hex and rejects junk', () => {
+  assert.equal(relativeLuminance('#fff'), 1);
+  assert.equal(relativeLuminance('#000'), 0);
+  assert.equal(relativeLuminance('zzz'), null);
+  assert.equal(relativeLuminance(undefined), null);
+});

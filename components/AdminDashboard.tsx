@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import LoadingButton from './LoadingButton';
 import { parseCreditLimitInput } from '../lib/eventCredits';
 import { PRINT_PAPER_SIZES, cutForPaperSize, parsePrintEventLimit, parsePrintMaxCopies } from '../lib/printStation';
 import { getUserProfile, getUserSettings, getUserCredits, updateUserSettings, updateGlobalSettings, getGlobalSettings, getEvents, getEventById, getPrompts, getPromptById, saveEvent, savePrompt, updatePrompt, deletePrompt, deleteEvent, duplicateEvent, grantEventAccess, revokeEventAccess, getEventAccessList, transferEventOwnership, getDashboardStats, getDashboardChartData, DashboardStats, ChartDataPoint, clearPromptsCache, clearGlobalSettingsCache, getAllUsers, getAllEvents, getAllPrompts, getAdminStats, getRevenueStats, getGenerationsByDateAndEvent, EventGenerationBreakdown, validateEventTimeRestrictions, syncSmugMugGallery, createSmugMugGalleryForEvent, updateSmugMugGalleryUrl, getConcurrentEventLimit, hasActivatedEventPass, completeOnboarding, getEventDeviceUsage, resetDeviceUsage, DeviceUsageEntry, generateAccessCodes, getEventAccessCodes, deleteAccessCode, deleteAllAccessCodes, getDisclaimerAcknowledgmentCount, uploadEventPromptOverlay, resetEventCreditsUsed, sendEmail, getEventEmailTestSample } from '../services/backendService';
@@ -1336,13 +1337,13 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
           <div className="space-y-6">
             <header className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-8">
               <h2 className="text-3xl font-bold text-black">Dashboard</h2>
-              <button
+              <LoadingButton
                 id="onboarding-new-event-btn"
-                onClick={handleCreateEvent}
+                onClick={handleCreateEvent} loadingText="Loading…"
                 className="bg-green-700 hover:bg-green-800 text-white px-4 py-2 rounded-md font-medium text-sm flex items-center gap-2 whitespace-nowrap"
               >
                 <Plus size={16} /> New Event
-              </button>
+              </LoadingButton>
             </header>
 
             {/* Stats Grid */}
@@ -1433,12 +1434,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                   </p>
                 )}
               </div>
-              <button
-                onClick={handleCreateEvent}
+              <LoadingButton
+                onClick={handleCreateEvent} loadingText="Loading…"
                 className="bg-green-700 hover:bg-green-800 text-white px-6 py-2.5 rounded-lg font-medium text-sm flex items-center gap-2 whitespace-nowrap shadow-lg shadow-green-900/20 transition-all"
               >
                 <Plus size={18} /> Create Event
-              </button>
+              </LoadingButton>
             </header>
 
             <div className="relative mb-6">
@@ -1510,12 +1511,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
 
                   <div className="border-t-2 border-slate-200 bg-slate-50 p-3 sm:p-4">
                     <div className="flex flex-wrap gap-2">
-                      <button
-                        onClick={() => handleLaunchKiosk(event)}
+                      <LoadingButton
+                        onClick={() => handleLaunchKiosk(event)} loadingText="Launching…"
                         className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg bg-green-700 hover:bg-green-800 text-white text-sm font-semibold shadow-md shadow-green-900/20 transition-all flex items-center justify-center gap-2"
                       >
                         <Camera size={16} /> Launch Kiosk
-                      </button>
+                      </LoadingButton>
 
                       <button
                         onClick={() => launchSlideshow(event)}
@@ -1558,38 +1559,38 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                         <Printer size={16} /> <span className="hidden sm:inline">Print QR</span>
                       </button>
 
-                      <button
-                        onClick={() => handleEditEvent(event)}
+                      <LoadingButton
+                        onClick={() => handleEditEvent(event)} loadingText={<span className="hidden sm:inline">Loading…</span>}
                         className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
                       >
                         <Pencil size={16} /> <span className="hidden sm:inline">Edit</span>
-                      </button>
+                      </LoadingButton>
 
-                      <button
-                        onClick={() => handleDuplicateEvent(event)}
+                      <LoadingButton
+                        onClick={() => handleDuplicateEvent(event)} loadingText={<span className="hidden sm:inline">Duplicating…</span>}
                         className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-blue-600 text-blue-600 hover:bg-blue-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
                         title="Duplicate event"
                       >
                         <Copy size={16} /> <span className="hidden sm:inline">Duplicate</span>
-                      </button>
+                      </LoadingButton>
 
                       {userProfile?.role === 'admin' && (
-                        <button
-                          onClick={() => openAccessModal(event)}
+                        <LoadingButton
+                          onClick={() => openAccessModal(event)} loadingText={<span className="hidden sm:inline">Loading…</span>}
                           className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-green-700 text-green-700 hover:bg-green-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
                           title="Manage access"
                         >
                           <UserIcon size={16} /> <span className="hidden sm:inline">Access</span>
-                        </button>
+                        </LoadingButton>
                       )}
 
-                      <button
-                        onClick={() => handleDeleteEvent(event)}
+                      <LoadingButton
+                        onClick={() => handleDeleteEvent(event)} loadingText={<span className="sr-only">Deleting…</span>}
                         className="px-4 py-2.5 rounded-lg border-2 border-red-600 text-red-600 hover:bg-red-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
                         title="Delete event"
                       >
                         <Trash2 size={16} />
-                      </button>
+                      </LoadingButton>
                     </div>
                   </div>
                 </div>
@@ -1665,12 +1666,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
 
                               <div className="border-t-2 border-slate-200 bg-slate-50 p-3 sm:p-4">
                                 <div className="flex flex-wrap gap-2">
-                                  <button
-                                    onClick={() => handleLaunchKiosk(event)}
+                                  <LoadingButton
+                                    onClick={() => handleLaunchKiosk(event)} loadingText="Launching…"
                                     className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg bg-green-700 hover:bg-green-800 text-white text-sm font-semibold shadow-md shadow-green-900/20 transition-all flex items-center justify-center gap-2"
                                   >
                                     <Camera size={16} /> Launch Kiosk
-                                  </button>
+                                  </LoadingButton>
 
                                   {event.smugmugGalleryUrl && (
                                     <a
@@ -1705,38 +1706,38 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                                     <Printer size={16} /> <span className="hidden sm:inline">Print QR</span>
                                   </button>
 
-                                  <button
-                                    onClick={() => handleEditEvent(event)}
+                                  <LoadingButton
+                                    onClick={() => handleEditEvent(event)} loadingText={<span className="hidden sm:inline">Loading…</span>}
                                     className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
                                   >
                                     <Pencil size={16} /> <span className="hidden sm:inline">Edit</span>
-                                  </button>
+                                  </LoadingButton>
 
-                                  <button
-                                    onClick={() => handleDuplicateEvent(event)}
+                                  <LoadingButton
+                                    onClick={() => handleDuplicateEvent(event)} loadingText={<span className="hidden sm:inline">Duplicating…</span>}
                                     className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-blue-600 text-blue-600 hover:bg-blue-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
                                     title="Duplicate event"
                                   >
                                     <Copy size={16} /> <span className="hidden sm:inline">Duplicate</span>
-                                  </button>
+                                  </LoadingButton>
 
                                   {userProfile?.role === 'admin' && (
-                                    <button
-                                      onClick={() => openAccessModal(event)}
+                                    <LoadingButton
+                                      onClick={() => openAccessModal(event)} loadingText={<span className="hidden sm:inline">Loading…</span>}
                                       className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-green-700 text-green-700 hover:bg-green-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
                                       title="Manage access"
                                     >
                                       <UserIcon size={16} /> <span className="hidden sm:inline">Access</span>
-                                    </button>
+                                    </LoadingButton>
                                   )}
 
-                                  <button
-                                    onClick={() => handleDeleteEvent(event)}
+                                  <LoadingButton
+                                    onClick={() => handleDeleteEvent(event)} loadingText={<span className="sr-only">Deleting…</span>}
                                     className="px-4 py-2.5 rounded-lg border-2 border-red-600 text-red-600 hover:bg-red-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
                                     title="Delete event"
                                   >
                                     <Trash2 size={16} />
-                                  </button>
+                                  </LoadingButton>
                                 </div>
                               </div>
                             </div>
@@ -3223,12 +3224,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     </p>
                   </div>
                   <div className="flex gap-2 flex-wrap">
-                    <button
-                      onClick={handleAddNewPrompt}
+                    <LoadingButton
+                      onClick={handleAddNewPrompt} loadingText="Creating…"
                       className="bg-green-700 hover:bg-green-800 text-white px-3 py-2 rounded-lg text-sm font-bold flex items-center gap-1.5"
                     >
                       <Plus size={16} /> New Prompt
-                    </button>
+                    </LoadingButton>
                     <button
                       onClick={() => {
                         setPromptLibraryEventContext(editingEvent.id || 'new-event');
@@ -3254,12 +3255,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                             <div className="flex justify-between items-center mb-2">
                               <h4 className="text-md font-bold text-black">Edit Prompt</h4>
                               <div className="flex gap-2">
-                                <button
-                                  onClick={handleSavePromptEdit}
+                                <LoadingButton
+                                  onClick={handleSavePromptEdit} loadingText="Saving…"
                                   className="px-3 py-1.5 bg-green-700 hover:bg-green-800 text-white rounded-md text-sm font-medium flex items-center gap-1"
                                 >
                                   <Save size={14} /> Save
-                                </button>
+                                </LoadingButton>
                                 <button
                                   onClick={handleCancelPromptEdit}
                                   className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-900 rounded-md text-sm font-medium"
@@ -3537,12 +3538,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     <ImageIcon size={48} className="mx-auto text-slate-400 mb-3" />
                     <p className="text-slate-600 mb-4">No prompts added to this event</p>
                     <div className="flex gap-2 justify-center">
-                      <button
-                        onClick={handleAddNewPrompt}
+                      <LoadingButton
+                        onClick={handleAddNewPrompt} loadingText="Creating…"
                         className="bg-green-700 hover:bg-green-800 text-white px-6 py-2 rounded-lg text-sm font-bold inline-flex items-center gap-2"
                       >
                         <Plus size={16} /> Create New Prompt
-                      </button>
+                      </LoadingButton>
                       <button
                         onClick={() => {
                           setPromptLibraryEventContext(editingEvent.id || 'new-event');
@@ -3559,12 +3560,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
 
               {/* Actions */}
               <div className="flex justify-end">
-                 <button
-                  onClick={handleSaveEvent}
+                 <LoadingButton
+                  onClick={handleSaveEvent} loadingText="Saving…"
                   className="bg-green-700 hover:bg-green-800 text-white px-8 py-3 rounded-lg font-bold flex items-center gap-2 shadow-lg"
                  >
                    <Save size={20} /> Save Event
-                 </button>
+                 </LoadingButton>
               </div>
             </div>
           </div>
@@ -4088,13 +4089,13 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                         )}
                       </div>
                       {!code.isUsed && (
-                        <button
-                          onClick={() => handleDeleteCode(code.id)}
+                        <LoadingButton
+                          onClick={() => handleDeleteCode(code.id)} loadingText={<span className="sr-only">Deleting…</span>}
                           className="ml-3 p-2 text-red-600 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors flex-shrink-0"
                           title="Delete this code"
                         >
                           <Trash2 size={16} />
-                        </button>
+                        </LoadingButton>
                       )}
                     </div>
                   ))}
@@ -4268,12 +4269,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                             Granted {new Date(access.grantedAt).toLocaleDateString()}
                           </div>
                         </div>
-                        <button
-                          onClick={() => handleRevokeAccess(access.userId)}
+                        <LoadingButton
+                          onClick={() => handleRevokeAccess(access.userId)} loadingText="Revoking…"
                           className="px-3 py-2 text-red-600 hover:bg-red-50 rounded-lg text-sm font-medium transition-colors"
                         >
                           Revoke
-                        </button>
+                        </LoadingButton>
                       </div>
                     ))}
                   </div>

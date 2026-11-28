@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import LoadingButton from './LoadingButton';
 import { supabase } from '../lib/supabase';
 import { CreditCard, Plus, Edit, Save, X, Trash2, DollarSign, Calendar, Zap, Clock, Ticket, CheckCircle, ChevronDown, ChevronUp, RefreshCw } from 'lucide-react';
 
@@ -782,12 +783,12 @@ const PlanManagement: React.FC = () => {
                             <Edit size={14} />
                             Edit
                           </button>
-                          <button
-                            onClick={() => handleDelete(tier)}
+                          <LoadingButton
+                            onClick={() => handleDelete(tier)} loadingText={<span className="sr-only">Deleting…</span>}
                             className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-600 rounded-md text-xs font-medium transition-colors"
                           >
                             <Trash2 size={14} />
-                          </button>
+                          </LoadingButton>
                         </div>
                       </div>
                     ))}
@@ -878,12 +879,12 @@ const PlanManagement: React.FC = () => {
                             <Edit size={14} />
                             Edit
                           </button>
-                          <button
-                            onClick={() => handleDelete(tier)}
+                          <LoadingButton
+                            onClick={() => handleDelete(tier)} loadingText={<span className="sr-only">Deleting…</span>}
                             className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-600 rounded-md text-xs font-medium transition-colors"
                           >
                             <Trash2 size={14} />
-                          </button>
+                          </LoadingButton>
                         </div>
                       </div>
                     ))}
@@ -1004,12 +1005,12 @@ const PlanManagement: React.FC = () => {
                       <Edit size={16} />
                       Edit
                     </button>
-                    <button
-                      onClick={() => handleDeleteEventPass(eventPass)}
+                    <LoadingButton
+                      onClick={() => handleDeleteEventPass(eventPass)} loadingText={<span className="sr-only">Deleting…</span>}
                       className="px-3 py-2 border-2 border-red-600 text-red-600 hover:bg-red-50 rounded-lg text-sm font-medium"
                     >
                       <Trash2 size={16} />
-                    </button>
+                    </LoadingButton>
                   </div>
                 </div>
               ))}
@@ -1107,12 +1108,12 @@ const PlanManagement: React.FC = () => {
                   <Edit size={16} />
                   Edit
                 </button>
-                <button
-                  onClick={() => handleDeleteAddOn(addOn)}
+                <LoadingButton
+                  onClick={() => handleDeleteAddOn(addOn)} loadingText={<span className="sr-only">Deleting…</span>}
                   className="px-3 py-2 border-2 border-red-600 text-red-600 hover:bg-red-50 rounded-lg text-sm font-medium"
                 >
                   <Trash2 size={16} />
-                </button>
+                </LoadingButton>
               </div>
             </div>
           ))}
@@ -1196,12 +1197,12 @@ const PlanManagement: React.FC = () => {
                       <Edit size={16} />
                       Edit
                     </button>
-                    <button
-                      onClick={() => handleDeleteCreditTopup(product)}
+                    <LoadingButton
+                      onClick={() => handleDeleteCreditTopup(product)} loadingText={<span className="sr-only">Deleting…</span>}
                       className="px-3 py-2 border-2 border-red-600 text-red-600 hover:bg-red-50 rounded-lg text-sm font-medium"
                     >
                       <Trash2 size={16} />
-                    </button>
+                    </LoadingButton>
                   </div>
                 </div>
               ))}
@@ -1452,13 +1453,13 @@ const PlanManagement: React.FC = () => {
               </div>
 
               <div className="flex gap-3 pt-4">
-                <button
-                  onClick={handleSave}
+                <LoadingButton
+                  onClick={handleSave} loadingText="Saving…"
                   className="flex-1 py-3 bg-green-700 hover:bg-green-800 text-white rounded-lg font-bold flex items-center justify-center gap-2"
                 >
                   <Save size={18} />
                   {isCreating ? 'Create Plan' : 'Save Changes'}
-                </button>
+                </LoadingButton>
                 <button
                   onClick={() => {
                     setEditingTier(null);
@@ -1584,13 +1585,13 @@ const PlanManagement: React.FC = () => {
               </div>
 
               <div className="flex gap-3 pt-4">
-                <button
-                  onClick={handleSaveAddOn}
+                <LoadingButton
+                  onClick={handleSaveAddOn} loadingText="Saving…"
                   className="flex-1 py-3 bg-green-700 hover:bg-green-800 text-white rounded-lg font-bold flex items-center justify-center gap-2"
                 >
                   <Save size={18} />
                   {isCreatingAddOn ? 'Create Add-On' : 'Save Changes'}
-                </button>
+                </LoadingButton>
                 <button
                   onClick={() => {
                     setEditingAddOn(null);
@@ -1771,13 +1772,13 @@ const PlanManagement: React.FC = () => {
               </div>
 
               <div className="flex gap-3 pt-4">
-                <button
-                  onClick={handleSaveEventPass}
+                <LoadingButton
+                  onClick={handleSaveEventPass} loadingText="Saving…"
                   className="flex-1 py-3 bg-green-700 hover:bg-green-800 text-white rounded-lg font-bold flex items-center justify-center gap-2"
                 >
                   <Save size={18} />
                   {isCreatingEventPass ? 'Create Event Pass' : 'Save Changes'}
-                </button>
+                </LoadingButton>
                 <button
                   onClick={() => {
                     setEditingEventPass(null);
@@ -1880,13 +1881,13 @@ const PlanManagement: React.FC = () => {
               </div>
 
               <div className="flex gap-3 pt-4">
-                <button
-                  onClick={handleSaveCreditTopup}
+                <LoadingButton
+                  onClick={handleSaveCreditTopup} loadingText="Saving…"
                   className="flex-1 py-3 bg-green-700 hover:bg-green-800 text-white rounded-lg font-bold flex items-center justify-center gap-2"
                 >
                   <Save size={18} />
                   {isCreatingCreditTopup ? 'Create Package' : 'Save Changes'}
-                </button>
+                </LoadingButton>
                 <button
                   onClick={() => {
                     setEditingCreditTopup(null);
