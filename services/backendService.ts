@@ -4,6 +4,8 @@ import { eventPhotoEmailImageUrl } from '../lib/smugmugImage';
 import { addHours } from './timezoneService';
 import { buildEventPromptRows, promptOverlayFieldsFromRow } from '../lib/overlayResolve';
 import { eventPrintColumns, isMissingPrintSchema, readEventPrintSettings } from '../lib/printStation';
+import { EVENT_IMAGE_COLUMNS, EVENT_IMAGE_FIELDS, EVENT_IMAGE_KEYS, EventImageValues, changedEventImageKeys, generateEventId, isInlineImage, pickEventImages } from '../lib/eventAssets';
+import { hostInlineEventImage } from './eventAssets';
 import {
   aggregateDocumentedChartData,
   aggregateDocumentedEventAnalytics,
@@ -66,6 +68,38 @@ export const clearEventsCache = () => {
   cachedEvents = null;
   eventsCacheTimestamp = null;
 };
+
+/**
+ * Every events column the app reads for one event (the editor and the kiosk), written out instead of
+ * select('*') so a load never drags along columns the app does not use (display_*, idle_*, ...).
+ * The three image columns are listed separately: since they now hold Storage URLs they are small,
+ * but the admin events list leaves them out because it never shows them.
+ */
+const EVENT_SETTINGS_COLUMNS = [
+  'id', 'name', 'event_date', 'city', 'is_active', 'passcode', 'user_id', 'aspect_ratio',
+  'primary_color', 'secondary_color', 'accent_color', 'hide_logo', 'hide_event_name', 'logo_position', 'logo_size',
+  'start_datetime', 'end_datetime', 'sms_message', 'smugmug_gallery_key', 'smugmug_gallery_url',
+  'upload_originals_to_gallery', 'limit_photos_per_device', 'max_photos_per_device', 'qr_access_enabled',
+  'gallery_enabled', 'show_account_promo', 'hide_skip_start_over', 'sms_enabled', 'whatsapp_enabled',
+  'email_enabled', 'email_subject', 'email_body', 'download_enabled', 'qr_sharing_enabled', 'kiosk_language',
+  'kiosk_languages', 'hide_language_selector', 'default_kiosk_language', 'fullscreen_enabled', 'kiosk_passcode',
+  'disclaimer_enabled', 'disclaimer_text', 'timezone', 'image_resolution', 'gemini_model', 'private_sharing_mode',
+  'skip_clean_version', 'photo_retention_days', 'sharing_screen_timeout', 'enabled_modes', 'analytics_reset_at',
+  'credit_limit', 'credits_used',
+  'print_enabled', 'print_paper_size', 'print_cut', 'print_delivery', 'print_max_copies', 'print_event_limit',
+];
+const EVENT_IMAGE_COLUMN_LIST = Object.values(EVENT_IMAGE_COLUMNS);
+const EVENT_FULL_COLUMNS = [...EVENT_SETTINGS_COLUMNS, ...EVENT_IMAGE_COLUMN_LIST].join(', ');
+
+const isMissingColumnError = (error: { code?: string; message?: string } | null | undefined): boolean =>
+  Boolean(error) && (error!.code === '42703' || error!.code === 'PGRST204' || /column .* does not exist/i.test(error!.message || ''));
+
+/**
+ * Image values as last loaded from the database, per event id. saveEvent compares against this so it
+ * only writes the image columns that actually changed (an unchanged 4 MB overlay is not sent again).
+ * Not present (event never loaded in this session) means "write everything", the old behavior.
+ */
+const loadedEventImages = new Map<string, EventImageValues>();
 
 export const clearGlobalSettingsCache = () => {
   cachedGlobalSettings = null;
@@ -625,7 +659,7 @@ export const getEvents = async (skipCache: boolean = false, includePrompts: bool
 
   const { data: eventsData, error } = await supabase
     .from('events')
-    .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_url, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, hide_skip_start_over, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, enabled_modes, credit_limit, credits_used')
+    .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, hide_skip_start_over, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, enabled_modes, credit_limit, credits_used')
     .order('event_date', { ascending: false });
 
   if (error) {
@@ -713,7 +747,6 @@ export const getEvents = async (skipCache: boolean = false, includePrompts: bool
       primaryColor: event.primary_color,
       secondaryColor: event.secondary_color,
       accentColor: event.accent_color,
-      logoUrl: event.logo_url,
       hideLogo: event.hide_logo,
       hideEventName: event.hide_event_name,
       logoPosition: event.logo_position || 'top-left',
@@ -765,6 +798,11 @@ export const getEvents = async (skipCache: boolean = false, includePrompts: bool
 };
 
 const mapEventDataToEvent = (eventData: any, prompts: Prompt[] = []): Event => {
+  loadedEventImages.set(eventData.id, {
+    backgroundImageUrl: eventData.background_image_url ?? null,
+    logoUrl: eventData.logo_url ?? null,
+    overlayImageUrl: eventData.overlay_image_url ?? null,
+  });
   const now = new Date();
   let isActive = eventData.is_active;
 
@@ -889,9 +927,33 @@ const loadEventPrompts = async (eventId: string): Promise<Prompt[]> => {
     }));
 };
 
+/**
+ * One event row with the explicit column list. If the database is missing one of the listed columns
+ * (an older install), fall back to select('*') so loading never breaks.
+ */
+const selectEventRow = async (value: string, column: 'id' | 'passcode', onlyActive = false): Promise<{ data: any; error: any }> => {
+  const run = async (columns: string): Promise<{ data: any; error: any }> => {
+    let query = supabase.from('events').select(columns).eq(column, value);
+    if (onlyActive) query = query.eq('is_active', true);
+    return (await query.maybeSingle()) as { data: any; error: any };
+  };
+  const first = await run(EVENT_FULL_COLUMNS);
+  if (isMissingColumnError(first.error)) {
+    console.warn('Event column list out of date for this database, falling back to select(*):', first.error?.message);
+    return run('*');
+  }
+  return first;
+};
+
+/** Just the logo of one event, for the QR print sheet (the events list no longer carries logos). */
+export const getEventLogoUrl = async (eventId: string): Promise<string | null> => {
+  const { data } = await supabase.from('events').select('logo_url').eq('id', eventId).maybeSingle();
+  return (data?.logo_url as string | null | undefined) || null;
+};
+
 export const getEventById = async (eventId: string): Promise<Event> => {
   const [eventResult, prompts] = await Promise.all([
-    supabase.from('events').select('*').eq('id', eventId).maybeSingle(),
+    selectEventRow(eventId, 'id'),
     loadEventPrompts(eventId),
   ]);
 
@@ -988,7 +1050,16 @@ export const getPromptById = async (promptId: string): Promise<Prompt> => {
   };
 };
 
-export const saveEvent = async (event: Event): Promise<Event> => {
+/**
+ * Create or update an event. Image handling:
+ * - Event images are hosted in the `event-assets` bucket. A picked image is normally already a URL by
+ *   the time it gets here; any leftover inline base64 is uploaded now. If that upload fails (for example
+ *   the bucket does not exist yet) the image stays inline, as it always did.
+ * - On update, only the image columns that changed are written, so unchanged images are not re-sent.
+ * - Nothing is re-read afterwards. The returned event is the one passed in (plus the new id / hosted URLs).
+ * `options.newEventId` lets the editor upload images under the id a new event will get.
+ */
+export const saveEvent = async (event: Event, options: { newEventId?: string } = {}): Promise<Event> => {
   const userId = await getUserId();
 
   if (!userId) {
@@ -1014,9 +1085,6 @@ export const saveEvent = async (event: Event): Promise<Event> => {
     passcode: event.passcode,
     is_active: event.isActive,
     aspect_ratio: event.aspectRatio || 'square',
-    background_image_url: event.backgroundImageUrl,
-    logo_url: event.logoUrl,
-    overlay_image_url: event.overlayImageUrl,
     primary_color: event.primaryColor,
     secondary_color: event.secondaryColor,
     accent_color: event.accentColor,
@@ -1065,6 +1133,22 @@ export const saveEvent = async (event: Event): Promise<Event> => {
 
   const printColumns = eventPrintColumns(readEventPrintSettings(event));
 
+  // Images: host any leftover inline base64, then keep only the columns that changed.
+  const newEventId = isUpdate ? '' : (options.newEventId || generateEventId());
+  const assetEventId = isUpdate ? event.id : newEventId;
+  const currentImages = pickEventImages(event);
+  const hostedImages: EventImageValues = {};
+  await Promise.all(EVENT_IMAGE_KEYS.map(async (key) => {
+    const value = currentImages[key];
+    hostedImages[key] = isInlineImage(value)
+      ? (await hostInlineEventImage(value, assetEventId, EVENT_IMAGE_FIELDS[key])).value
+      : value;
+  }));
+  const imageKeysToWrite = changedEventImageKeys(hostedImages, isUpdate ? loadedEventImages.get(event.id) : undefined);
+  for (const key of imageKeysToWrite) {
+    eventData[EVENT_IMAGE_COLUMNS[key]] = hostedImages[key];
+  }
+
   let eventId = event.id;
 
   if (isUpdate) {
@@ -1077,13 +1161,14 @@ export const saveEvent = async (event: Event): Promise<Event> => {
       throw new Error(`Failed to update event: ${error.message}`);
     }
   } else {
+    eventData.id = newEventId;
     eventData.user_id = userId;
     eventData.created_by = userId;
 
     const { data: newEvent, error } = await supabase
       .from('events')
       .insert([eventData])
-      .select()
+      .select('id')
       .single();
 
     if (error) {
@@ -1175,8 +1260,18 @@ export const saveEvent = async (event: Event): Promise<Event> => {
     }
   }
 
+  loadedEventImages.set(eventId, {
+    ...(loadedEventImages.get(eventId) ?? {}),
+    ...Object.fromEntries(imageKeysToWrite.map((key) => [key, hostedImages[key] ?? null])),
+  });
+
   clearEventsCache();
-  return getEventById(eventId);
+  return {
+    ...event,
+    ...(hostedImages as Partial<Event>),
+    id: eventId,
+    userId: isUpdate ? event.userId : userId,
+  };
 };
 
 export const resetEventCreditsUsed = async (eventId: string): Promise<void> => {
@@ -1459,12 +1554,7 @@ export const getEventEmailTestSample = async (
 };
 
 export const getEventByPasscode = async (passcode: string): Promise<Event | null> => {
-  const { data: eventData, error } = await supabase
-    .from('events')
-    .select('*')
-    .eq('passcode', passcode)
-    .eq('is_active', true)
-    .maybeSingle();
+  const { data: eventData, error } = await selectEventRow(passcode, 'passcode', true);
 
   if (error) {
     console.error('Failed to fetch event by passcode:', error);
@@ -2350,7 +2440,7 @@ export const getAllUsers = async (): Promise<any[]> => {
 export const getAllEvents = async (): Promise<Event[]> => {
   const { data: eventsData, error: eventsError } = await supabase
     .from('events')
-    .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_url, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, hide_skip_start_over, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, credit_limit, credits_used')
+    .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, hide_skip_start_over, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, credit_limit, credits_used')
     .order('created_at', { ascending: false });
 
   if (eventsError) {
@@ -2410,7 +2500,6 @@ export const getAllEvents = async (): Promise<Event[]> => {
       primaryColor: e.primary_color,
       secondaryColor: e.secondary_color,
       accentColor: e.accent_color,
-      logoUrl: e.logo_url,
       hideLogo: e.hide_logo,
       hideEventName: e.hide_event_name,
       logoPosition: e.logo_position || 'top-left',

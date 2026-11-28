@@ -462,3 +462,12 @@ For database issues:
 **Last Updated:** 2024-12-10
 **PostgreSQL Version:** 15+
 **Supabase Platform:** Latest
+
+## Event images (event-assets bucket)
+
+Event-setting images (`events.background_image_url`, `logo_url`, `overlay_image_url`) are stored in the public
+Supabase Storage bucket `event-assets` at `{event_id}/{background|logo|overlay|video}-{sha256_12}.{ext}`; the
+columns hold the public URL. File names are content hashes, so files are immutable and cached for a year.
+Legacy rows may still hold inline `data:` base64; every reader accepts both. If the bucket is missing or an
+upload fails, the editor and `saveEvent` fall back to inline base64 as before. The bucket and its policies are
+created through a Bolt prompt, not a migration in this repo. Code: `lib/eventAssets.ts`, `services/eventAssets.ts`.
