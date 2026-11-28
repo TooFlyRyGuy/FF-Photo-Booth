@@ -703,6 +703,8 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       printMaxCopies: 1,
       printEventLimit: null,
       timezone: defaultTz,
+      sharingScreenTimeout: 30,
+      hideSkipStartOver: false,
     });
     setEmailTestBaseline({ name: '', subject: '', body: '' });
     setTestEmailAddress(user?.email || '');
@@ -2713,6 +2715,21 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     </label>
                     <p className="text-xs text-slate-500 ml-8">
                       When enabled, the sharing screen shows a "Get Your Own Account Now" link at the bottom. Turn this off for a cleaner, fully branded experience.
+                    </p>
+                  </div>
+
+                  <div className="pt-4 border-t border-slate-200">
+                    <label className="flex items-center gap-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editingEvent.hideSkipStartOver || false}
+                        onChange={(e) => setEditingEvent({...editingEvent, hideSkipStartOver: e.target.checked})}
+                        className="w-5 h-5 rounded border-slate-300 bg-slate-50 text-green-700 focus:ring-2 focus:ring-green-700"
+                      />
+                      <span className="text-black">Hide "Start Over" links on sharing screen</span>
+                    </label>
+                    <p className="text-xs text-slate-500 ml-8">
+                      When enabled, all "Start Over" and "Skip & Start Over" buttons are removed from the sharing screen. The kiosk will still auto-reset after the timeout — guests just won't see a manual restart link.
                     </p>
                   </div>
 

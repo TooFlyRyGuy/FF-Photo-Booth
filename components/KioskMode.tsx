@@ -2443,9 +2443,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                 )}
 
                 <p className="text-xs md:text-sm text-slate-500 mt-2 md:mt-4">{t('kiosk.startingOverIn', { seconds: deliveryCountdown })}</p>
-                <button onClick={resetKiosk} className="text-xs md:text-sm text-slate-600 hover:text-slate-900 py-2">
-                  {t('kiosk.startOverNow')}
-                </button>
+                {event.hideSkipStartOver !== true && (
+                  <button onClick={resetKiosk} className="text-xs md:text-sm text-slate-600 hover:text-slate-900 py-2">
+                    {t('kiosk.startOverNow')}
+                  </button>
+                )}
 
                 {event.showAccountPromo !== false && (
                   <div className="mt-3 pt-3 md:mt-4 md:pt-4 border-t border-slate-300">
@@ -2632,9 +2634,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   </button>
                 )}
 
-                <button onClick={resetKiosk} className="text-center text-xs md:text-base text-slate-600 hover:text-slate-900 active:text-slate-900 py-2">
-                    {t('kiosk.skipStartOver')}
-                </button>
+                {event.hideSkipStartOver !== true && (
+                  <button onClick={resetKiosk} className="text-center text-xs md:text-base text-slate-600 hover:text-slate-900 active:text-slate-900 py-2">
+                      {t('kiosk.skipStartOver')}
+                  </button>
+                )}
 
                 {event.showAccountPromo !== false && (
                   <div className="mt-3 pt-3 md:mt-4 md:pt-4 border-t border-slate-300">

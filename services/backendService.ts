@@ -625,7 +625,7 @@ export const getEvents = async (skipCache: boolean = false, includePrompts: bool
 
   const { data: eventsData, error } = await supabase
     .from('events')
-    .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_url, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, enabled_modes, credit_limit, credits_used')
+    .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_url, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, hide_skip_start_over, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, enabled_modes, credit_limit, credits_used')
     .order('event_date', { ascending: false });
 
   if (error) {
@@ -729,6 +729,7 @@ export const getEvents = async (skipCache: boolean = false, includePrompts: bool
       qrAccessEnabled: event.qr_access_enabled || false,
       galleryEnabled: event.gallery_enabled || false,
       showAccountPromo: event.show_account_promo !== false,
+      hideSkipStartOver: event.hide_skip_start_over || false,
       smsEnabled: event.sms_enabled !== false,
       whatsappEnabled: event.whatsapp_enabled || false,
       emailEnabled: event.email_enabled || false,
@@ -812,6 +813,7 @@ const mapEventDataToEvent = (eventData: any, prompts: Prompt[] = []): Event => {
     qrAccessEnabled: eventData.qr_access_enabled || false,
     galleryEnabled: eventData.gallery_enabled || false,
     showAccountPromo: eventData.show_account_promo !== false,
+    hideSkipStartOver: eventData.hide_skip_start_over || false,
     smsEnabled: eventData.sms_enabled !== false,
     whatsappEnabled: eventData.whatsapp_enabled || false,
     emailEnabled: eventData.email_enabled || false,
@@ -1033,6 +1035,7 @@ export const saveEvent = async (event: Event): Promise<Event> => {
     qr_access_enabled: event.qrAccessEnabled || false,
     gallery_enabled: event.galleryEnabled || false,
     show_account_promo: event.showAccountPromo !== false,
+    hide_skip_start_over: event.hideSkipStartOver || false,
     sms_enabled: event.smsEnabled !== false,
     whatsapp_enabled: event.whatsappEnabled || false,
     email_enabled: event.emailEnabled || false,
@@ -2347,7 +2350,7 @@ export const getAllUsers = async (): Promise<any[]> => {
 export const getAllEvents = async (): Promise<Event[]> => {
   const { data: eventsData, error: eventsError } = await supabase
     .from('events')
-    .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_url, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, credit_limit, credits_used')
+    .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_url, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, hide_skip_start_over, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, credit_limit, credits_used')
     .order('created_at', { ascending: false });
 
   if (eventsError) {
@@ -2423,6 +2426,7 @@ export const getAllEvents = async (): Promise<Event[]> => {
       qrAccessEnabled: e.qr_access_enabled || false,
       galleryEnabled: e.gallery_enabled || false,
       showAccountPromo: e.show_account_promo !== false,
+      hideSkipStartOver: e.hide_skip_start_over || false,
       smsEnabled: e.sms_enabled !== false,
       whatsappEnabled: e.whatsapp_enabled || false,
       emailEnabled: e.email_enabled || false,
@@ -2444,6 +2448,7 @@ export const getAllEvents = async (): Promise<Event[]> => {
       privateSharingMode: e.private_sharing_mode || false,
       skipCleanVersion: e.skip_clean_version || false,
       photoRetentionDays: e.photo_retention_days ?? 30,
+      sharingScreenTimeout: e.sharing_screen_timeout ?? 30,
       creditLimit: e.credit_limit ?? null,
       creditsUsed: e.credits_used ?? 0,
     };

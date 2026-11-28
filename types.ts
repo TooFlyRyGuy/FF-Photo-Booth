@@ -263,6 +263,7 @@ export interface Event {
   qrAccessEnabled?: boolean;
   galleryEnabled?: boolean;
   showAccountPromo?: boolean;
+  hideSkipStartOver?: boolean;
   smsEnabled?: boolean;
   whatsappEnabled?: boolean;
   emailEnabled?: boolean;
