@@ -26,7 +26,7 @@ interface KioskProps {
   onLoaded?: () => void;
 }
 
-type KioskState = 'attract' | 'mode-select' | 'disclaimer' | 'prompt-select' | 'prompt-customize' | 'camera' | 'review' | 'processing' | 'result' | 'delivery' | 'no-credits' | 'device-limit-reached' | 'event-limit-reached';
+type KioskState = 'attract' | 'mode-select' | 'disclaimer' | 'prompt-select' | 'prompt-customize' | 'camera' | 'review' | 'processing' | 'result' | 'delivery' | 'thank-you' | 'no-credits' | 'device-limit-reached' | 'event-limit-reached';
 
 function maskPhoneNumber(phone: string): string {
   const digits = phone.replace(/\D/g, '');
@@ -1061,7 +1061,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         setDeliveryCountdown((prev) => {
           if (prev <= 1) {
             clearInterval(interval);
-            resetKiosk();
+            if (event.hideSkipStartOver === true) {
+              setView('thank-you');
+            } else {
+              resetKiosk();
+            }
             return event.sharingScreenTimeout ?? 30;
           }
           return prev - 1;
@@ -1070,7 +1074,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
       return () => clearInterval(interval);
     }
-  }, [view, event.sharingScreenTimeout]);
+  }, [view, event.sharingScreenTimeout, event.hideSkipStartOver]);
 
   // Preload prompt images for faster display
   useEffect(() => {
@@ -2326,8 +2330,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       )
   }
 
-  // 7. RESULT & DELIVERY
-  if (view === 'result' || view === 'delivery') {
+  // 7. RESULT, DELIVERY & THANK-YOU
+  if (view === 'result' || view === 'delivery' || view === 'thank-you') {
     const colors = getBrandingColors();
     return (
       <div className="h-[100dvh] w-full min-h-0 bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 flex flex-col lg:flex-row overflow-hidden">
@@ -2356,7 +2360,30 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         {/* Input Side */}
         <div className="lg:w-2/5 flex-1 min-h-0 lg:h-full bg-white p-3 md:p-6 lg:p-8 flex flex-col justify-start space-y-3 md:space-y-5 lg:space-y-5 relative overflow-y-auto overscroll-contain border-l-2 border-slate-300">
 
-           {view === 'delivery' ? (
+           {view === 'thank-you' ? (
+             <div className="text-center space-y-2 md:space-y-4 pb-2 flex flex-col justify-center min-h-full">
+                <div
+                  className="h-12 w-12 md:h-24 md:w-24 rounded-full flex items-center justify-center mx-auto mb-3 md:mb-6 shadow-lg"
+                  style={{
+                    backgroundColor: colors.primary,
+                    boxShadow: `0 10px 30px ${colors.primary}50`,
+                  }}
+                >
+                    <Check size={24} className="md:w-12 md:h-12 text-white" />
+                </div>
+                <h2 className="text-2xl md:text-5xl text-slate-900 font-bold">{t('kiosk.thankYouExcl')}</h2>
+                <p className="text-base md:text-xl text-slate-600">{t('kiosk.enjoyedExperience')}</p>
+
+                {event.galleryEnabled && !event.privateSharingMode && event.smugmugGalleryUrl && (
+                  <button
+                    onClick={() => window.open(event.smugmugGalleryUrl!, '_blank', 'noopener,noreferrer')}
+                    className="w-full bg-slate-100 hover:bg-slate-200 text-slate-900 font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl transition-colors flex items-center justify-center gap-2 min-h-[44px] border-2 border-slate-300 mt-4"
+                  >
+                    <Images size={18} className="md:w-6 md:h-6" /> {t('kiosk.viewEventGallery')}
+                  </button>
+                )}
+             </div>
+           ) : view === 'delivery' ? (
              <div className="text-center space-y-2 md:space-y-4 pb-2">
                 <div
                   className="h-12 w-12 md:h-24 md:w-24 rounded-full flex items-center justify-center mx-auto mb-3 md:mb-6 shadow-lg"

@@ -134,6 +134,8 @@ const enUS: TranslationDict = {
   'kiosk.eventConcluded': 'This event has concluded',
   'kiosk.eventEnded': 'Event ended:',
   'kiosk.thankYou': 'Thank you for participating!',
+  'kiosk.thankYouExcl': 'THANK YOU!',
+  'kiosk.enjoyedExperience': 'We hope you enjoyed this experience!',
   'kiosk.upgradePrompt': 'Please upgrade your subscription or purchase additional credits to continue using the photo booth.',
 
   // Settings - Account Language
@@ -269,6 +271,8 @@ const es: TranslationDict = {
   'kiosk.eventConcluded': 'Este evento ha concluido',
   'kiosk.eventEnded': 'El evento terminó:',
   'kiosk.thankYou': '¡Gracias por participar!',
+  'kiosk.thankYouExcl': '¡GRACIAS!',
+  'kiosk.enjoyedExperience': '¡Esperamos que haya disfrutado esta experiencia!',
   'kiosk.upgradePrompt': 'Por favor, mejore su suscripción o compre créditos adicionales para continuar usando la cabina de fotos.',
 
   'settings.accountLanguage': 'Idioma de la Cuenta',
@@ -401,6 +405,8 @@ const fr: TranslationDict = {
   'kiosk.eventConcluded': 'Cet événement est terminé',
   'kiosk.eventEnded': 'L\'événement s\'est terminé :',
   'kiosk.thankYou': 'Merci d\'avoir participé !',
+  'kiosk.thankYouExcl': 'MERCI !',
+  'kiosk.enjoyedExperience': 'Nous espérons que vous avez apprécié cette expérience !',
   'kiosk.upgradePrompt': 'Veuillez mettre à niveau votre abonnement ou acheter des crédits supplémentaires pour continuer à utiliser la borne photo.',
 
   'settings.accountLanguage': 'Langue du Compte',
@@ -533,6 +539,8 @@ const de: TranslationDict = {
   'kiosk.eventConcluded': 'Dieses Event ist beendet',
   'kiosk.eventEnded': 'Event beendet:',
   'kiosk.thankYou': 'Vielen Dank für Ihre Teilnahme!',
+  'kiosk.thankYouExcl': 'VIELEN DANK!',
+  'kiosk.enjoyedExperience': 'Wir hoffen, Ihnen hat dieses Erlebnis gefallen!',
   'kiosk.upgradePrompt': 'Bitte upgraden Sie Ihr Abonnement oder kaufen Sie zusätzliche Guthaben, um die Fotokabine weiter zu nutzen.',
 
   'settings.accountLanguage': 'Kontosprache',
@@ -665,6 +673,8 @@ const pt: TranslationDict = {
   'kiosk.eventConcluded': 'Este evento terminou',
   'kiosk.eventEnded': 'O evento terminou:',
   'kiosk.thankYou': 'Obrigado por participar!',
+  'kiosk.thankYouExcl': 'OBRIGADO!',
+  'kiosk.enjoyedExperience': 'Esperamos que tenha gostado desta experiência!',
   'kiosk.upgradePrompt': 'Por favor, melhore a sua assinatura ou compre créditos adicionais para continuar a usar a cabine fotográfica.',
 
   'settings.accountLanguage': 'Idioma da Conta',
@@ -797,6 +807,8 @@ const zh: TranslationDict = {
   'kiosk.eventConcluded': '此活动已结束',
   'kiosk.eventEnded': '活动结束时间：',
   'kiosk.thankYou': '感谢您的参与！',
+  'kiosk.thankYouExcl': '谢谢！',
+  'kiosk.enjoyedExperience': '希望您喜欢这次体验！',
   'kiosk.upgradePrompt': '请升级您的订阅或购买额外额度以继续使用拍照亭。',
 
   'settings.accountLanguage': '账户语言',
@@ -929,6 +941,8 @@ const ja: TranslationDict = {
   'kiosk.eventConcluded': 'このイベントは終了しました',
   'kiosk.eventEnded': 'イベント終了：',
   'kiosk.thankYou': 'ご参加ありがとうございました！',
+  'kiosk.thankYouExcl': 'ありがとうございました！',
+  'kiosk.enjoyedExperience': 'この体験を楽しんでいただけたでしょうか！',
   'kiosk.upgradePrompt': '写真ブースを続けてご利用いただくには、サブスクリプションをアップグレードするか、追加クレジットをご購入ください。',
 
   'settings.accountLanguage': 'アカウント言語',
@@ -1061,6 +1075,8 @@ const ko: TranslationDict = {
   'kiosk.eventConcluded': '이 이벤트는 종료되었습니다',
   'kiosk.eventEnded': '이벤트 종료:',
   'kiosk.thankYou': '참여해 주셔서 감사합니다!',
+  'kiosk.thankYouExcl': '감사합니다!',
+  'kiosk.enjoyedExperience': '이번 경험을 즐기셨기를 바랍니다!',
   'kiosk.upgradePrompt': '포토 부스를 계속 이용하려면 구독을 업그레이드하거나 추가 크레딧을 구매하세요.',
 
   'settings.accountLanguage': '계정 언어',
