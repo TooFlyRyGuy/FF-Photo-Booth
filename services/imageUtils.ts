@@ -1,5 +1,6 @@
 import { AspectRatio } from '../types';
 import { approximateDataUrlBytes, keyChromaGreen } from '../lib/stickerKey';
+import { overlayOutputSpec } from '../lib/overlayEncoding';
 
 export const convertImageUrlToBase64 = async (url: string): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -121,8 +122,10 @@ export const resizeImageToAspectRatio = async (
 
 export const applyOverlayToImage = async (
   baseImageBase64: string,
-  overlayImageUrl: string
+  overlayImageUrl: string,
+  options: { preserveTransparency?: boolean } = {}
 ): Promise<string> => {
+  const output = overlayOutputSpec(options.preserveTransparency === true);
   return new Promise((resolve, reject) => {
     const baseImg = new Image();
     const overlayImg = new Image();
@@ -142,10 +145,15 @@ export const applyOverlayToImage = async (
           return;
         }
 
+        if (output.fillBackground) {
+          ctx.fillStyle = output.fillBackground;
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
         ctx.drawImage(baseImg, 0, 0);
         ctx.drawImage(overlayImg, 0, 0, baseImg.width, baseImg.height);
 
-        const compositedBase64 = canvas.toDataURL('image/png', 1.0);
+        // JPEG for regular overlays (fast to encode, small to upload); PNG only when transparency matters.
+        const compositedBase64 = canvas.toDataURL(output.type, output.quality);
         resolve(compositedBase64);
       }
     };
