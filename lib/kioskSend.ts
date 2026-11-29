@@ -23,3 +23,16 @@ export function queuedSendChannels(input: {
   if (input.emailEnabled && input.emailQueued && isValidGuestEmail(input.email)) channels.push('email');
   return channels;
 }
+
+export function sentDeliveryMessageKey(input: {
+  smsSent: boolean;
+  emailSent: boolean;
+  whatsappSent?: boolean;
+}): string {
+  const whatsappSent = !!input.whatsappSent;
+  if (input.smsSent && input.emailSent) return 'kiosk.sentViaTextAndEmail';
+  if (whatsappSent && input.emailSent) return 'kiosk.sentViaWhatsAppAndEmail';
+  if (input.emailSent) return 'kiosk.sentViaEmail';
+  if (input.smsSent) return 'kiosk.sentViaText';
+  return 'kiosk.checkYourPhone';
+}

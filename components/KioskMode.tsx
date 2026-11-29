@@ -19,7 +19,7 @@ import { promptNeedsGuestInput, routeAfterGuestContinues, routeAfterModeSelected
 import { isGuestVisibleField } from '../lib/promptVariables';
 import { cutForPaperSize, printEnqueueDecision, readEventPrintSettings, shouldAutoPrint, showGuestPrintButton } from '../lib/printStation';
 import { smugmugDirectImageUrl } from '../lib/smugmugImage';
-import { isValidGuestEmail, queuedSendChannels } from '../lib/kioskSend';
+import { isValidGuestEmail, queuedSendChannels, sentDeliveryMessageKey } from '../lib/kioskSend';
 import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStationService';
 import { getTimezoneAbbreviation } from '../services/timezoneService';
 import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingTimeoutSeconds, showStartOverControls, type SharingLayout } from '../lib/sharingScreen';
@@ -186,6 +186,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [emailQueued, setEmailQueued] = useState(false);
   const [smsSent, setSmsSent] = useState(false);
   const [emailSent, setEmailSent] = useState(false);
+  const [whatsappSent, setWhatsappSent] = useState(false);
   const [smsSentTo, setSmsSentTo] = useState('');
   const [emailSentTo, setEmailSentTo] = useState('');
   const deliveryEpochRef = useRef(0);
@@ -504,6 +505,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setEmailQueued(false);
     setSmsSent(false);
     setEmailSent(false);
+    setWhatsappSent(false);
     setSmsSentTo('');
     setEmailSentTo('');
     setShareUrl(null);
@@ -1049,6 +1051,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       .replace(/\{event_name\}/g, event.name)
       .replace(/\{image_url\}/g, shareUrl);
     window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
+    setWhatsappSent(true);
     setDeliveryCountdown(sharingTimeout);
     setView('delivery');
   };
@@ -2852,6 +2855,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       </div>
     );
 
+    const sentViaKey = sentDeliveryMessageKey({ smsSent, emailSent, whatsappSent });
+
     const sentBadge = (
       <div
         className="h-12 w-12 md:h-24 md:w-24 rounded-full flex items-center justify-center mx-auto mb-3 md:mb-6 shadow-lg"
@@ -2889,7 +2894,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             <div className="flex-shrink-0 text-center pt-4 md:pt-8 px-4 bg-white">
               {sentBadge}
               <h2 className="text-xl md:text-4xl text-slate-900 font-bold">{t('kiosk.sent')}</h2>
-              <p className="text-sm md:text-base text-slate-600 pb-2 md:pb-4">{t('kiosk.checkYourPhone')}</p>
+              <p className="text-sm md:text-base text-slate-600 pb-2 md:pb-4">{t(sentViaKey)}</p>
             </div>
           )}
           {!shortLandscape && view === 'thank-you' && (
@@ -2932,7 +2937,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   <Check size={24} className="text-white" />
                 </div>
                 <h2 className="text-xl text-slate-900 font-bold">{t('kiosk.sent')}</h2>
-                <p className="text-xs text-slate-600">{t('kiosk.checkYourPhone')}</p>
+                <p className="text-xs text-slate-600">{t(sentViaKey)}</p>
               </div>
             )}
             {shortLandscape && view === 'thank-you' && (
@@ -3012,7 +3017,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
              <div className="text-center space-y-2 md:space-y-4 pb-2">
                 {sentBadge}
                 <h2 className="text-xl md:text-4xl text-slate-900 font-bold">{t('kiosk.sent')}</h2>
-                <p className="text-sm md:text-base text-slate-600">{t('kiosk.checkYourPhone')}</p>
+                <p className="text-sm md:text-base text-slate-600">{t(sentViaKey)}</p>
                 {errorMsg && (
                   <div className="w-full p-2 md:p-3 bg-red-100 border-2 border-red-300 rounded-lg text-red-800 text-center text-xs md:text-sm">
                     {errorMsg}
