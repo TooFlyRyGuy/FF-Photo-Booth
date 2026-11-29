@@ -4,9 +4,12 @@ import { test } from 'node:test';
 import {
   canGuestPrintMore,
   hasSharingTimeout,
+  isSharingCountdownView,
   normalizeSharingTimeoutInput,
   pickSharingLayout,
+  sharingCountdownShouldTick,
   sharingTimeoutSeconds,
+  showSharingCountdown,
   showStartOverControls,
 } from './sharingScreen.ts';
 
@@ -51,12 +54,49 @@ test('auto-print guests can print more up to the per-photo cap', () => {
   assert.equal(canGuestPrintMore({ printEnabled: false, printMaxCopies: 3, copiesSent: 0 }), false);
 });
 
+test('countdown shows on the sharing and Sent screens when a timeout is set', () => {
+  assert.equal(isSharingCountdownView('result'), true);
+  assert.equal(isSharingCountdownView('delivery'), true);
+  assert.equal(isSharingCountdownView('camera'), false);
+  assert.equal(showSharingCountdown({ view: 'result', sharingScreenTimeout: 55 }), true);
+  assert.equal(showSharingCountdown({ view: 'delivery', sharingScreenTimeout: 55 }), true);
+  assert.equal(showSharingCountdown({ view: 'result', sharingScreenTimeout: 0 }), false);
+  assert.equal(showSharingCountdown({ view: 'attract', sharingScreenTimeout: 55 }), false);
+});
+
+test('countdown ticking is paused until the share link is ready', () => {
+  assert.equal(sharingCountdownShouldTick({ view: 'result', sharingScreenTimeout: 55, shareUrl: null }), false);
+  assert.equal(sharingCountdownShouldTick({ view: 'result', sharingScreenTimeout: 55, shareUrl: '' }), false);
+  assert.equal(sharingCountdownShouldTick({ view: 'result', sharingScreenTimeout: 55, shareUrl: 'https://example.com/p' }), true);
+  assert.equal(sharingCountdownShouldTick({ view: 'delivery', sharingScreenTimeout: 55, shareUrl: 'https://example.com/p' }), true);
+  assert.equal(sharingCountdownShouldTick({ view: 'result', sharingScreenTimeout: 0, shareUrl: 'https://example.com/p' }), false);
+  assert.equal(sharingCountdownShouldTick({ view: 'camera', sharingScreenTimeout: 55, shareUrl: 'https://example.com/p' }), false);
+});
+
 test('kiosk countdown does not run when there is no timeout', () => {
   const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
-  const i = kiosk.indexOf('// Handle delivery countdown');
+  const i = kiosk.indexOf('// Handle sharing/Sent countdown');
   assert.ok(i >= 0);
   const effect = kiosk.slice(i, kiosk.indexOf('}, [', i));
-  assert.match(effect, /if \(!sharingHasTimeout\) return;/);
+  assert.match(effect, /sharingCountdownShouldTick/);
+  assert.match(effect, /shareUrl/);
+});
+
+test('kiosk shows the countdown on sharing and Sent layouts and resets it at the right times', () => {
+  const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
+  assert.match(kiosk, /showSharingCountdown\(\{ view, sharingScreenTimeout: event\.sharingScreenTimeout \}\)/);
+  assert.match(kiosk, /setDeliveryCountdown\(sharingTimeout\);\s*setView\('result'\)/s);
+  assert.match(kiosk, /const returnToSharing = \(\) => \{\s*setDeliveryCountdown\(sharingTimeout\);\s*setView\('result'\);\s*\}/s);
+  assert.match(kiosk, /onClick=\{returnToSharing\}/);
+  // Desktop sharing (result) layout includes the countdown next to Skip & Start Over.
+  const desktopResult = kiosk.indexOf("t('kiosk.downloadNowOrSent')");
+  assert.ok(desktopResult >= 0);
+  const desktopSkip = kiosk.indexOf("t('kiosk.skipStartOver')", desktopResult);
+  assert.ok(desktopSkip >= 0);
+  const snippet = kiosk.slice(desktopResult, desktopSkip);
+  assert.match(snippet, /renderCountdown\('text-xs md:text-sm text-slate-500'\)/);
+  // Touch footer already renders the countdown for portrait and landscape.
+  assert.match(kiosk, /renderCountdown\('text-xs md:text-sm text-slate-500'\)/);
 });
 
 import { pickShareButtonColors, readableTextColor, relativeLuminance, SHARE_BUTTON_FALLBACK_BG } from './sharingScreen.ts';

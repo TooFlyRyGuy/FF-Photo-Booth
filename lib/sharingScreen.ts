@@ -5,10 +5,10 @@ export const MIN_SHARING_TIMEOUT_SECONDS = 5;
 export const MAX_SHARING_TIMEOUT_SECONDS = 120;
 
 /**
- * Seconds before the SENT screen auto-resets. 0 (or any value below 1) means
- * "no timeout": the screen stays until a guest taps Start Over. A missing
- * value keeps the old 30 second default. No schema change: the existing
- * events.sharing_screen_timeout integer column already stores 0.
+ * Seconds before the sharing or Sent screen auto-resets. 0 (or any value
+ * below 1) means "no timeout": the screen stays until a guest taps Start
+ * Over. A missing value keeps the old 30 second default. No schema change:
+ * the existing events.sharing_screen_timeout integer column already stores 0.
  */
 export function sharingTimeoutSeconds(value: number | null | undefined): number {
   if (value === null || value === undefined || Number.isNaN(value)) return DEFAULT_SHARING_TIMEOUT_SECONDS;
@@ -18,6 +18,34 @@ export function sharingTimeoutSeconds(value: number | null | undefined): number 
 
 export function hasSharingTimeout(value: number | null | undefined): boolean {
   return sharingTimeoutSeconds(value) > 0;
+}
+
+/** The countdown applies to the sharing screen and the Sent screen. */
+export function isSharingCountdownView(view: string): boolean {
+  return view === 'result' || view === 'delivery';
+}
+
+/** Whether the "Starting over in N seconds" label should show. */
+export function showSharingCountdown(input: {
+  view: string;
+  sharingScreenTimeout?: number | null;
+}): boolean {
+  return isSharingCountdownView(input.view) && hasSharingTimeout(input.sharingScreenTimeout);
+}
+
+/**
+ * Whether the auto-reset timer should tick. The countdown can still be shown
+ * on the sharing screen while the share link is being prepared, but ticking
+ * is paused until shareUrl is ready so a short timeout cannot expire during
+ * "Preparing link…".
+ */
+export function sharingCountdownShouldTick(input: {
+  view: string;
+  sharingScreenTimeout?: number | null;
+  shareUrl?: string | null;
+}): boolean {
+  if (!showSharingCountdown(input)) return false;
+  return Boolean(input.shareUrl);
 }
 
 /** Event editor input: keep "no timeout" as 0, otherwise clamp to 5..120. */
