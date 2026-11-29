@@ -1,4 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+import { base64LengthForBytes, base64ToBytes, bytesToBase64, normalizeImageMime, parseBase64Image, planInlineImages } from "./inlineImages.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -204,30 +205,58 @@ Deno.serve(async (req: Request) => {
       return { uri: fileUri, mimeType: fileMime };
     }
 
-    // Helper: fetch a URL and upload its bytes to Gemini File API
-    async function uploadUrlToGemini(url: string): Promise<{ uri: string; mimeType: string }> {
-      console.log(`Fetching URL for Gemini File API upload: ${url}`);
-      const imageResponse = await fetch(url);
+    // Images are sent to Gemini inline (base64 in the generateContent request), like Prompt Studio's
+    // gemini-generate. That skips the File API's start/upload/poll round trips for every image.
+    // The File API is only used when an image is already a File API URI, or when inlining everything
+    // would push the request past Gemini's size limit.
+    type ImageSource =
+      | { kind: 'fileUri'; uri: string; mimeType: string }
+      | { kind: 'url'; url: string }
+      | { kind: 'base64'; value: string };
+    type LoadedImage =
+      | { kind: 'fileUri'; uri: string; mimeType: string }
+      | { kind: 'inline'; base64: string; mimeType: string; byteLength: number };
+
+    async function loadImage(source: ImageSource): Promise<LoadedImage> {
+      if (source.kind === 'fileUri') return source;
+      if (source.kind === 'base64') {
+        const { mimeType, data } = parseBase64Image(source.value, 'image/jpeg');
+        return { kind: 'inline', base64: data, mimeType, byteLength: Math.floor(data.length * 0.75) };
+      }
+      console.log(`Fetching image for inline Gemini request: ${source.url}`);
+      const imageResponse = await fetch(source.url);
       if (!imageResponse.ok) {
         throw new Error(`Failed to download image: ${imageResponse.statusText}`);
       }
-      const imageBlob = await imageResponse.blob();
-      const imageBuffer = await imageBlob.arrayBuffer();
-      const rawMime = imageBlob.type || "image/jpeg";
-      return uploadBytesToGemini(imageBuffer, rawMime);
+      const bytes = new Uint8Array(await imageResponse.arrayBuffer());
+      const mimeType = normalizeImageMime(imageResponse.headers.get('content-type'));
+      return { kind: 'inline', base64: bytesToBase64(bytes), mimeType, byteLength: bytes.byteLength };
     }
 
-    // Helper: decode a base64 string and upload its bytes to Gemini File API
-    async function uploadBase64ToGemini(base64: string, mime: string = "image/jpeg"): Promise<{ uri: string; mimeType: string }> {
-      const binary = atob(base64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      return uploadBytesToGemini(bytes.buffer, mime);
+    // Loads every image in parallel, then turns each into a Gemini part (inline when it fits).
+    async function buildImageParts(sources: ImageSource[]): Promise<GeminiPart[]> {
+      const loadStarted = Date.now();
+      const loaded = await Promise.all(sources.map(loadImage));
+      const plan = planInlineImages(
+        loaded.map((image) => image.kind === 'inline' ? base64LengthForBytes(image.byteLength) : null)
+      );
+      const imageParts = await Promise.all(loaded.map(async (image, index): Promise<GeminiPart> => {
+        if (image.kind === 'fileUri') {
+          return { fileData: { mimeType: image.mimeType, fileUri: image.uri } };
+        }
+        if (plan[index]) {
+          return { inlineData: { mimeType: image.mimeType, data: image.base64 } };
+        }
+        console.warn(`Image ${index + 1} is too large to send inline (${image.byteLength} bytes); using the Gemini File API.`);
+        const bytes = base64ToBytes(image.base64);
+        const { uri, mimeType } = await uploadBytesToGemini(bytes.buffer as ArrayBuffer, image.mimeType);
+        return { fileData: { mimeType, fileUri: uri } };
+      }));
+      console.log('Image parts ready in', Date.now() - loadStarted, 'ms:', imageParts.map((part) =>
+        part.inlineData ? `inline ${part.inlineData.mimeType} ${part.inlineData.data.length}b64` : 'fileData'
+      ).join(', '));
+      return imageParts;
     }
-
-    // Sanitize base64 strings (for backward compatibility)
-    const cleanBase64 = imageBase64?.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
-    const cleanRefBase64 = referenceImageBase64?.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
 
     // Map AspectRatio to Gemini API format
     const mapAspectRatioToGemini = (ratio?: string): string => {
@@ -348,54 +377,23 @@ Deno.serve(async (req: Request) => {
     }
     finalPrompt += `Output format: ${aspectRatioSpec}.`;
 
-    // Build parts array for multimodal request
-    const parts: GeminiPart[] = [];
-
-    // Add original image FIRST - always use File API (fileUri > URL > base64)
-    if (imageFileUri) {
-      parts.push({
-        fileData: {
-          mimeType: 'image/jpeg',
-          fileUri: imageFileUri
-        }
-      });
-    } else if (imageUrl) {
-      const { uri, mimeType: srcMime } = await uploadUrlToGemini(imageUrl);
-      parts.push({
-        fileData: {
-          mimeType: srcMime,
-          fileUri: uri
-        }
-      });
-    } else if (cleanBase64) {
-      const { uri, mimeType: srcMime } = await uploadBase64ToGemini(cleanBase64, 'image/jpeg');
-      parts.push({
-        fileData: {
-          mimeType: srcMime,
-          fileUri: uri
-        }
-      });
-    }
-
-    // Push the text prompt BEFORE reference images so Gemini associates
-    // identity instructions with Image 1 and treats later images as style only.
-    parts.push({ text: finalPrompt });
+    // Image 1 is the source (fileUri > URL > base64), then the text prompt, then any reference images.
+    const sourceImage: ImageSource = imageFileUri
+      ? { kind: 'fileUri', uri: imageFileUri, mimeType: 'image/jpeg' }
+      : imageUrl
+        ? { kind: 'url', url: imageUrl }
+        : { kind: 'base64', value: imageBase64 as string };
 
     // Track whether any reference images were added
     let hasReference = false;
+    const referenceSources: ImageSource[] = [];
 
-    // Add reference images AFTER the text prompt - multiple references with strength, or single legacy reference
+    // Reference images go AFTER the text prompt - multiple references with strength, or single legacy reference
     if (referenceImages && referenceImages.length > 0) {
       for (let i = 0; i < referenceImages.length; i++) {
         const ref = referenceImages[i];
         if (ref.url) {
-          const { uri, mimeType: refMime } = await uploadUrlToGemini(ref.url);
-          parts.push({
-            fileData: {
-              mimeType: refMime,
-              fileUri: uri
-            }
-          });
+          referenceSources.push({ kind: 'url', url: ref.url });
         }
         const strength = ref.strength ?? 30;
         const imageNum = i + 2;
@@ -403,35 +401,22 @@ Deno.serve(async (req: Request) => {
       }
       hasReference = true;
     } else if (referenceFileUri) {
-      parts.push({
-        fileData: {
-          mimeType: 'image/jpeg',
-          fileUri: referenceFileUri
-        }
-      });
+      referenceSources.push({ kind: 'fileUri', uri: referenceFileUri, mimeType: 'image/jpeg' });
       finalPrompt += ` Image 2 (sent after the source) is a REFERENCE IMAGE. Apply the artistic style from Image 2 at 30% intensity. Style means colors, lighting, and atmosphere only -- never facial features.`;
       hasReference = true;
     } else if (referenceImageUrl) {
-      const { uri, mimeType: refMime } = await uploadUrlToGemini(referenceImageUrl);
-      parts.push({
-        fileData: {
-          mimeType: refMime,
-          fileUri: uri
-        }
-      });
+      referenceSources.push({ kind: 'url', url: referenceImageUrl });
       finalPrompt += ` Image 2 (sent after the source) is a REFERENCE IMAGE. Apply the artistic style from Image 2 at 30% intensity. Style means colors, lighting, and atmosphere only -- never facial features.`;
       hasReference = true;
-    } else if (cleanRefBase64) {
-      const { uri, mimeType: refMime } = await uploadBase64ToGemini(cleanRefBase64, 'image/jpeg');
-      parts.push({
-        fileData: {
-          mimeType: refMime,
-          fileUri: uri
-        }
-      });
+    } else if (referenceImageBase64) {
+      referenceSources.push({ kind: 'base64', value: referenceImageBase64 });
       finalPrompt += ` Image 2 (sent after the source) is a REFERENCE IMAGE. Apply the artistic style from Image 2 at 30% intensity. Style means colors, lighting, and atmosphere only -- never facial features.`;
       hasReference = true;
     }
+
+    // Build parts array for multimodal request: [source, prompt, ...references]
+    const [sourcePart, ...referenceParts] = await buildImageParts([sourceImage, ...referenceSources]);
+    const parts: GeminiPart[] = [sourcePart, { text: finalPrompt }, ...referenceParts];
 
     // Add hard negative face-transfer constraint when reference images are present
     if (hasReference) {

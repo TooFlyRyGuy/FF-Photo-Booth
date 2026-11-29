@@ -11,14 +11,15 @@ import { createOverlayCache, isRemoteImageUrl, type OverlayCache } from '../lib/
 import { applyOverlayToImage, convertImageUrlToBase64, keyOutStickerBackground, limitPngDataUrl } from '../services/imageUtils';
 import { checkCreditAvailability, consumeCredit, getTotalCredits, getEventCreditStatus, reserveEventCredits, finishEventCreditReservation } from '../services/creditService';
 import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution } from '../lib/eventCredits';
-import { uploadImageWithRetry, uploadGeneratedPhoto } from '../services/storageService';
+import { uploadImageWithRetry, uploadGeneratedPhoto, type UploadImageResult } from '../services/storageService';
+import { retryAsync } from '../lib/retry';
 import { compressForUpload } from '../services/imageCompression';
 import { LanguageCode, SUPPORTED_LANGUAGES, translateText } from '../lib/i18n';
 import { promptNeedsGuestInput, routeAfterGuestContinues, routeAfterModeSelected, routeBackFromPromptStep } from '../lib/kioskPromptFlow';
 import { isGuestVisibleField } from '../lib/promptVariables';
 import { cutForPaperSize, printEnqueueDecision, readEventPrintSettings, shouldAutoPrint, showGuestPrintButton } from '../lib/printStation';
 import { smugmugDirectImageUrl } from '../lib/smugmugImage';
-import { isValidGuestEmail, queuedSendChannels } from '../lib/kioskSend';
+import { isValidGuestEmail, queuedSendChannels, sentDeliveryMessageKey } from '../lib/kioskSend';
 import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStationService';
 import { getTimezoneAbbreviation } from '../services/timezoneService';
 import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingTimeoutSeconds, showStartOverControls, type SharingLayout } from '../lib/sharingScreen';
@@ -152,7 +153,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [selectedMode, setSelectedMode] = useState<string | null>(null);
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
   const [capturedImageBlob, setCapturedImageBlob] = useState<Blob | null>(null);
-  const [capturedImageStorageUrl, setCapturedImageStorageUrl] = useState<string | null>(null);
+  // The capture starts uploading as soon as the Review screen shows, so Generate rarely waits on it.
+  // Keyed by the blob: a retake makes a new blob, so an older upload is simply ignored.
+  const captureUploadRef = useRef<{ blob: Blob; promise: Promise<UploadImageResult> } | null>(null);
   const [finalImage, setFinalImage] = useState<string | null>(null);
   const [generatedImageUrl, setGeneratedImageUrl] = useState<string | null>(null);
   const [generatedImageId, setGeneratedImageId] = useState<string | null>(null);
@@ -183,6 +186,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [emailQueued, setEmailQueued] = useState(false);
   const [smsSent, setSmsSent] = useState(false);
   const [emailSent, setEmailSent] = useState(false);
+  const [whatsappSent, setWhatsappSent] = useState(false);
   const [smsSentTo, setSmsSentTo] = useState('');
   const [emailSentTo, setEmailSentTo] = useState('');
   const deliveryEpochRef = useRef(0);
@@ -467,6 +471,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               const dataUrl = URL.createObjectURL(blob);
               setCapturedImage(dataUrl);
               setCapturedImageBlob(blob);
+              startCaptureUpload(blob);
               setView('review');
               stopCamera();
             }
@@ -500,10 +505,41 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setEmailQueued(false);
     setSmsSent(false);
     setEmailSent(false);
+    setWhatsappSent(false);
     setSmsSentTo('');
     setEmailSentTo('');
     setShareUrl(null);
     setGeneratedImageId(null);
+  };
+
+  // --- CAPTURE UPLOAD (starts on Review) ---
+  const startCaptureUpload = (blob: Blob): Promise<UploadImageResult> => {
+    const promise = uploadImageWithRetry(blob, 'booth-captures');
+    const entry = { blob, promise };
+    captureUploadRef.current = entry;
+    void promise.then((result) => {
+      if (result.error) console.warn('Early capture upload failed; Generate will retry:', result.error);
+    });
+    return promise;
+  };
+
+  // Returns the Storage URL for this capture, reusing the upload that began on Review when it matches.
+  const ensureCaptureUploaded = async (blob: Blob | null): Promise<string> => {
+    if (!blob) {
+      throw new Error('No image blob available for upload');
+    }
+    const pending = captureUploadRef.current;
+    if (pending && pending.blob === blob) {
+      const early = await pending.promise;
+      if (!early.error && early.url) return early.url;
+      if (captureUploadRef.current === pending) captureUploadRef.current = null;
+    }
+    const uploadResult = await startCaptureUpload(blob);
+    if (uploadResult.error || !uploadResult.url) {
+      if (captureUploadRef.current?.blob === blob) captureUploadRef.current = null;
+      throw new Error(`Failed to upload image: ${uploadResult.error || 'no URL returned'}`);
+    }
+    return uploadResult.url;
   };
 
   // --- GENERATION LOGIC ---
@@ -545,30 +581,14 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         return;
       }
 
-      // 1. Upload captured image to Supabase Storage
-      setUploadProgress('Uploading image...');
-      console.log('📤 Uploading captured image to storage...');
-
-      let uploadedImageUrl = capturedImageStorageUrl;
-
-      if (!uploadedImageUrl) {
-        if (!capturedImageBlob) {
-          throw new Error('No image blob available for upload');
-        }
-
-        const uploadResult = await uploadImageWithRetry(capturedImageBlob, 'booth-captures');
-
-        if (uploadResult.error) {
-          throw new Error(`Failed to upload image: ${uploadResult.error}`);
-        }
-
-        uploadedImageUrl = uploadResult.url;
-        setCapturedImageStorageUrl(uploadedImageUrl);
-        console.log('✅ Image uploaded to storage:', uploadedImageUrl);
-      }
+      // 1. The captured photo started uploading on the Review screen. Usually it is done by now;
+      //    if not (or it failed), finish or redo it here.
+      setUploadProgress(t('kiosk.uploadingImage'));
+      const uploadedImageUrl = await ensureCaptureUploaded(capturedImageBlob);
+      console.log('✅ Captured image is in storage:', uploadedImageUrl);
 
       // 2. Generate with Gemini using URL
-      setUploadProgress('Generating AI image...');
+      setUploadProgress(t('kiosk.generatingAIImage'));
       console.log('🎨 Starting Gemini image generation...', {
         geminiEnabled: globalSettings.geminiEnabled,
         eventId: event.id,
@@ -581,7 +601,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
       let finalPromptText = selectedPrompt.promptText;
       if (selectedPrompt.customFields && selectedPrompt.customFields.length > 0) {
-        setUploadProgress('Personalizing your prompt...');
+        setUploadProgress(t('kiosk.personalizingPrompt'));
         const resolved = await resolveCustomFields(selectedPrompt.customFields, guestAnswers);
         finalPromptText = substitutePromptVariables(selectedPrompt.promptText, resolved);
       }
@@ -610,7 +630,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       );
 
       if (isStickerMode) {
-        setUploadProgress('Cutting out your sticker...');
+        setUploadProgress(t('kiosk.cuttingOutSticker'));
         try {
           genImage = await keyOutStickerBackground(genImage);
           genImage = await limitPngDataUrl(genImage);
@@ -622,51 +642,21 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       const isPrivateMode = event.privateSharingMode === true;
       const shouldSkipClean = isPrivateMode && event.skipCleanVersion === true;
       const retentionDays = event.photoRetentionDays ?? 30;
+      // The clean AI photo (no overlay) is what goes in the event-photos gallery.
+      const cleanImage = genImage;
 
-      let bucketUrl = genImage;
-      let bucketPath = '';
-      let photoRecordId: string | null = null;
-
-      if (!shouldSkipClean) {
-        setUploadProgress('Saving your photo...');
-        const bucketResult = await uploadGeneratedPhoto(genImage, event.id);
-        if (bucketResult.error) {
-          console.error('Bucket upload failed, falling back to base64:', bucketResult.error);
-        } else {
-          bucketUrl = bucketResult.url;
-          bucketPath = bucketResult.path;
-          console.log('✅ Uploaded clean AI image (no overlay) to event-photos bucket:', bucketUrl);
-        }
-        setGeneratedImageUrl(bucketUrl);
-        if (!isPrivateMode && !event.smugmugGalleryKey && deliveryEpochRef.current === sendEpoch) {
-          setShareUrl(bucketUrl);
-        }
-        photoRecordId = await saveEventPhotoRecord(
-          event.id,
-          selectedPrompt.id,
-          bucketPath,
-          bucketUrl,
-          null,
-          null,
-          null,
-          retentionDays
-        );
-        setBucketPhotoId(photoRecordId);
-      }
-
-      // Apply overlay: the prompt's own overlay (custom), none, or the event overlay (default).
+      // 3. Apply overlay: the prompt's own overlay (custom), none, or the event overlay (default).
       // Sticker mode never gets an overlay — stickers must remain transparent.
       const promptOverlayUrl = resolveOverlayForPrompt(event, selectedPrompt, isStickerMode);
-      let compositedHttpsUrl: string | null = null;
       if (promptOverlayUrl) {
-        setUploadProgress('Applying finishing touches...');
+        setUploadProgress(t('kiosk.applyingFinishingTouches'));
         // The overlay comes from memory (loaded at kiosk start). Try a few times before giving up so a
         // network blip can't turn into a photo without its overlay.
         let overlayApplied = false;
         for (let attempt = 1; attempt <= 3 && !overlayApplied; attempt += 1) {
           try {
             const overlaySrc = await overlayCacheRef.current!.ensure(promptOverlayUrl);
-            genImage = await applyOverlayToImage(genImage, overlaySrc);
+            genImage = await applyOverlayToImage(genImage, overlaySrc, { preserveTransparency: isStickerMode });
             overlayApplied = true;
           } catch (overlayErr) {
             console.error(`Failed to apply overlay (attempt ${attempt}/3):`, overlayErr);
@@ -675,246 +665,335 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
         if (!overlayApplied) console.error('Overlay could not be applied after 3 attempts; continuing without it.');
       }
-
-      // In private sharing mode, upload the overlaid version to storage and use it for sharing
-      if (isPrivateMode) {
-        setUploadProgress('Saving your photo...');
-        const overlayResult = await uploadGeneratedPhoto(genImage, event.id);
-        let overlayUrl = genImage;
-        let overlayPath = '';
-        if (overlayResult.error) {
-          console.error('Overlay bucket upload failed, falling back to base64:', overlayResult.error);
-        } else {
-          overlayUrl = overlayResult.url;
-          overlayPath = overlayResult.path;
-          compositedHttpsUrl = overlayResult.url;
-          console.log('✅ Uploaded overlaid image to event-photos bucket:', overlayUrl);
-        }
-        setGeneratedImageUrl(overlayUrl);
-        if (deliveryEpochRef.current === sendEpoch) {
-          setShareUrl(overlayUrl);
-        }
-
-        if (shouldSkipClean || !photoRecordId) {
-          photoRecordId = await saveEventPhotoRecord(
-            event.id,
-            selectedPrompt.id,
-            shouldSkipClean ? overlayPath : bucketPath,
-            shouldSkipClean ? overlayUrl : bucketUrl,
-            null,
-            overlayPath || null,
-            overlayUrl || null,
-            retentionDays
-          );
-          setBucketPhotoId(photoRecordId);
-        } else if (photoRecordId) {
-          await updateEventPhotoOverlayUrl(photoRecordId, overlayPath, overlayUrl);
-        }
-      }
-
-      setFinalImage(genImage);
-
+      const finalComposite = genImage;
       const printSettings = readEventPrintSettings(event);
-      let printableUrl: string | null = null;
-      if (printSettings.printEnabled) {
-        try {
-          printableUrl = await resolvePrintableImageUrl({
-            printEnabled: true,
-            overlayApplied: !!promptOverlayUrl,
-            compositedImage: genImage,
-            existingHttpsUrl: compositedHttpsUrl,
-            cleanHttpsUrl: bucketUrl,
-            eventId: event.id,
-          });
-        } catch (printPrepErr) {
-          console.error('Could not prepare the photo for printing:', printPrepErr);
-        }
-      }
+      const autoPrint = shouldAutoPrint(printSettings);
 
-      // Save analytics record. The print URL is the composited photo the guest is looking at.
-      // Events with printing off still store a null URL, same as before.
-      const imageId = await saveGeneratedImage(
-        event.id,
-        selectedPrompt.id,
-        null,
-        printSettings.printEnabled ? printableUrl : null,
-        null,
-        'completed'
-      );
-
-      const consumed = await consumeCredit(event.userId, creditCost);
-      if (!consumed) {
-        console.error('Failed to consume credit, but image was generated');
-      }
-
-      if (eventCreditReservationId) {
-        const reservationId = eventCreditReservationId;
-        eventCreditReservationId = null;
-        await finishEventCreditReservation(reservationId, true).catch(() => false);
-      }
-
-      try {
-        const remaining = await getTotalCredits(event.userId);
-        const thresholds = [
-          { level: 'critical' as const, max: 10, key: `ffp_credit_warned_critical_${event.userId}` },
-          { level: 'low' as const, max: 50, key: `ffp_credit_warned_low_${event.userId}` },
-          { level: 'warning' as const, max: 100, key: `ffp_credit_warned_warning_${event.userId}` },
-        ];
-        for (const t of thresholds) {
-          if (remaining <= t.max) {
-            const alreadyWarned = localStorage.getItem(t.key);
-            if (!alreadyWarned) {
-              localStorage.setItem(t.key, '1');
-              const apiUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/low-credit-warning`;
-              fetch(apiUrl, {
-                method: 'POST',
-                headers: {
-                  'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-                  'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                  userId: event.userId,
-                  eventName: event.name,
-                  remainingCredits: remaining,
-                  warningLevel: t.level,
-                }),
-              }).catch(err => console.error(`Credit warning (${t.level}) failed:`, err));
-            }
-          } else {
-            localStorage.removeItem(t.key);
-          }
-        }
-      } catch (err) {
-        console.error('Failed to check credits for warning:', err);
-      }
-
-      if (event.limitPhotosPerDevice) {
-        try {
-          const incResult = await incrementDeviceUsage(event.id);
-          setDeviceLimitRemaining(incResult.remaining);
-        } catch (err) {
-          console.error('Failed to increment device usage:', err);
-        }
-      }
-
-      setGeneratedImageId(imageId);
-      setFinalImage(genImage);
+      // 4. Show the photo now. Saving it, the analytics record and credits finish in the background.
+      //    Sharing waits on its own: SMS/email/QR/WhatsApp need shareUrl, and SMS/email/print also need
+      //    generatedImageId. Both are set below once the save lands, and anything the guest queued
+      //    sends then (see the queued-send effect).
+      setFinalImage(finalComposite);
       setUploadProgress('');
       copiesSentRef.current = 0;
       setCopiesSent(0);
       setPrintCopies(1);
-      setPrintFeedback(shouldAutoPrint(printSettings) && printableUrl ? 'sending' : 'idle');
+      setPrintFeedback(autoPrint ? 'sending' : 'idle');
       setPrintFeedbackText('');
-
       setView('result');
-      if (shouldAutoPrint(printSettings) && imageId && printableUrl) {
-        void handlePrintRef.current(1, imageId);
-      } else if (shouldAutoPrint(printSettings) && imageId && !printableUrl) {
-        setPrintFeedback('error');
-        setPrintFeedbackText(t('kiosk.printNotReady'));
-      }
 
-      // Background uploads (SmugMug, Dropbox) - do not block the user
-      const backgroundPromises: Promise<any>[] = [];
-      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+      // The background save owns the reservation from here, so the catch below can't refund a photo
+      // the guest is already looking at.
+      const backgroundReservationId = eventCreditReservationId;
+      eventCreditReservationId = null;
+      let reservationSettled = false;
+      const isCurrentPhoto = () => deliveryEpochRef.current === sendEpoch;
 
-      if (event.smugmugGalleryKey) {
-        const genExt = isStickerMode ? 'png' : 'jpg';
-        const fileName = `${event.name}-${selectedPrompt.name}-generated-${timestamp}.${genExt}`;
-        backgroundPromises.push(
-          (async () => {
-            const compressedImage = await compressForUpload(genImage, 1920, 0.85, isStickerMode);
-            return uploadToSmugMug(
-              event.smugmugGalleryKey,
-              compressedImage,
-              fileName,
-              import.meta.env.VITE_SUPABASE_ANON_KEY
-            );
-          })()
-            .then((result) => {
-              console.log('✅ Uploaded generated to SmugMug:', result.imageUrl);
-              if (!isPrivateMode && deliveryEpochRef.current === sendEpoch) {
-                setShareUrl(result.imageUrl);
+      const savePhotoInBackground = async () => {
+        let bucketUrl = cleanImage;
+        let bucketPath = '';
+        let photoRecordId: string | null = null;
+        let compositedHttpsUrl: string | null = null;
+
+        if (!shouldSkipClean) {
+          const bucketResult = await retryAsync(() => uploadGeneratedPhoto(cleanImage, event.id), {
+            isSuccess: (r) => !r.error,
+            onRetry: (n, why) => console.warn(`Clean photo upload failed (attempt ${n}), retrying:`, why),
+          });
+          if (bucketResult.error) {
+            console.error('Bucket upload failed, falling back to base64:', bucketResult.error);
+          } else {
+            bucketUrl = bucketResult.url;
+            bucketPath = bucketResult.path;
+            console.log('✅ Uploaded clean AI image (no overlay) to event-photos bucket:', bucketUrl);
+          }
+          if (isCurrentPhoto()) {
+            setGeneratedImageUrl(bucketUrl);
+            if (!isPrivateMode && !event.smugmugGalleryKey) setShareUrl(bucketUrl);
+          }
+          photoRecordId = await retryAsync(() => saveEventPhotoRecord(
+            event.id,
+            selectedPrompt.id,
+            bucketPath,
+            bucketUrl,
+            null,
+            null,
+            null,
+            retentionDays
+          ), { isSuccess: (id) => !!id });
+          if (isCurrentPhoto()) setBucketPhotoId(photoRecordId);
+        }
+
+        // In private sharing mode, upload the overlaid version to storage and use it for sharing
+        if (isPrivateMode) {
+          const overlayResult = await retryAsync(() => uploadGeneratedPhoto(finalComposite, event.id), {
+            isSuccess: (r) => !r.error,
+            onRetry: (n, why) => console.warn(`Overlay photo upload failed (attempt ${n}), retrying:`, why),
+          });
+          let overlayUrl = finalComposite;
+          let overlayPath = '';
+          if (overlayResult.error) {
+            console.error('Overlay bucket upload failed, falling back to base64:', overlayResult.error);
+          } else {
+            overlayUrl = overlayResult.url;
+            overlayPath = overlayResult.path;
+            compositedHttpsUrl = overlayResult.url;
+            console.log('✅ Uploaded overlaid image to event-photos bucket:', overlayUrl);
+          }
+          if (isCurrentPhoto()) {
+            setGeneratedImageUrl(overlayUrl);
+            setShareUrl(overlayUrl);
+          }
+
+          if (shouldSkipClean || !photoRecordId) {
+            photoRecordId = await retryAsync(() => saveEventPhotoRecord(
+              event.id,
+              selectedPrompt.id,
+              shouldSkipClean ? overlayPath : bucketPath,
+              shouldSkipClean ? overlayUrl : bucketUrl,
+              null,
+              overlayPath || null,
+              overlayUrl || null,
+              retentionDays
+            ), { isSuccess: (id) => !!id });
+            if (isCurrentPhoto()) setBucketPhotoId(photoRecordId);
+          } else if (photoRecordId) {
+            await updateEventPhotoOverlayUrl(photoRecordId, overlayPath, overlayUrl);
+          }
+        }
+
+        let printableUrl: string | null = null;
+        if (printSettings.printEnabled) {
+          try {
+            printableUrl = await retryAsync(() => resolvePrintableImageUrl({
+              printEnabled: true,
+              overlayApplied: !!promptOverlayUrl,
+              compositedImage: finalComposite,
+              existingHttpsUrl: compositedHttpsUrl,
+              cleanHttpsUrl: bucketUrl,
+              eventId: event.id,
+            }), { isSuccess: (url) => !!url });
+          } catch (printPrepErr) {
+            console.error('Could not prepare the photo for printing:', printPrepErr);
+          }
+        }
+
+        // Save analytics record. The print URL is the composited photo the guest is looking at.
+        // Events with printing off still store a null URL, same as before.
+        let imageId: string | null = null;
+        try {
+          imageId = await retryAsync(() => saveGeneratedImage(
+            event.id,
+            selectedPrompt.id,
+            null,
+            printSettings.printEnabled ? printableUrl : null,
+            null,
+            'completed'
+          ), {
+            onRetry: (n, why) => console.warn(`Saving the photo record failed (attempt ${n}), retrying:`, why),
+          });
+        } catch (recordErr) {
+          console.error('Photo record could not be saved after retries:', recordErr);
+        }
+
+        if (!imageId) {
+          // Same rule as before: no saved record, no charge. Give the event its credits back and tell the
+          // guest sharing and printing are unavailable for this photo (download still works).
+          if (backgroundReservationId) {
+            reservationSettled = true;
+            await finishEventCreditReservation(backgroundReservationId, false).catch(() => false);
+          }
+          if (isCurrentPhoto()) {
+            setErrorMsg(t('kiosk.photoSaveFailed'));
+            if (autoPrint) {
+              setPrintFeedback('error');
+              setPrintFeedbackText(t('kiosk.printNotReady'));
+            }
+          }
+          return;
+        }
+
+        if (isCurrentPhoto()) {
+          setGeneratedImageId(imageId);
+          if (autoPrint && printableUrl) {
+            void handlePrintRef.current(1, imageId);
+          } else if (autoPrint && !printableUrl) {
+            setPrintFeedback('error');
+            setPrintFeedbackText(t('kiosk.printNotReady'));
+          }
+        }
+
+        // Background uploads (SmugMug, Dropbox) - same as before, they start once the photo is saved.
+        startGalleryUploads(photoRecordId, bucketUrl);
+
+        const consumed = await consumeCredit(event.userId, creditCost);
+        if (!consumed) {
+          console.error('Failed to consume credit, but image was generated');
+        }
+
+        if (backgroundReservationId) {
+          const reservationId = backgroundReservationId;
+          reservationSettled = true;
+          await finishEventCreditReservation(reservationId, true).catch(() => false);
+        }
+
+        try {
+          const remaining = await getTotalCredits(event.userId);
+          const thresholds = [
+            { level: 'critical' as const, max: 10, key: `ffp_credit_warned_critical_${event.userId}` },
+            { level: 'low' as const, max: 50, key: `ffp_credit_warned_low_${event.userId}` },
+            { level: 'warning' as const, max: 100, key: `ffp_credit_warned_warning_${event.userId}` },
+          ];
+          for (const t of thresholds) {
+            if (remaining <= t.max) {
+              const alreadyWarned = localStorage.getItem(t.key);
+              if (!alreadyWarned) {
+                localStorage.setItem(t.key, '1');
+                const apiUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/low-credit-warning`;
+                fetch(apiUrl, {
+                  method: 'POST',
+                  headers: {
+                    'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify({
+                    userId: event.userId,
+                    eventName: event.name,
+                    remainingCredits: remaining,
+                    warningLevel: t.level,
+                  }),
+                }).catch(err => console.error(`Credit warning (${t.level}) failed:`, err));
               }
-              if (photoRecordId) {
-                updateEventPhotoSmugmugUrl(photoRecordId, result.imageUrl);
-              }
-            })
-            .catch((smugmugErr) => {
-              console.error('SmugMug upload failed for generated:', smugmugErr);
-              if (!isPrivateMode && deliveryEpochRef.current === sendEpoch) {
-                setShareUrl(bucketUrl);
-              }
-            })
-        );
-      }
+            } else {
+              localStorage.removeItem(t.key);
+            }
+          }
+        } catch (err) {
+          console.error('Failed to check credits for warning:', err);
+        }
 
-      if (event.uploadOriginalsToGallery && event.smugmugGalleryKey) {
-        const originalFileName = `${event.name}-${selectedPrompt.name}-original-${timestamp}.jpg`;
-        backgroundPromises.push(
-          (async () => {
-            const compressedOriginal = await compressForUpload(capturedImage);
-            return uploadToSmugMug(
-              event.smugmugGalleryKey,
-              compressedOriginal,
-              originalFileName,
-              import.meta.env.VITE_SUPABASE_ANON_KEY
-            );
-          })()
-            .then((originalResult) => {
-              console.log('✅ Uploaded original to SmugMug:', originalResult.imageUrl);
-            })
-            .catch((smugmugOrigErr) => {
-              console.error('SmugMug upload failed for original:', smugmugOrigErr);
-            })
-        );
-      }
+        if (event.limitPhotosPerDevice) {
+          try {
+            const incResult = await incrementDeviceUsage(event.id);
+            if (isCurrentPhoto()) setDeviceLimitRemaining(incResult.remaining);
+          } catch (err) {
+            console.error('Failed to increment device usage:', err);
+          }
+        }
+      };
 
-      if (userSettings?.dropboxEnabled && userSettings?.dropboxAccessToken) {
-        backgroundPromises.push(
-          uploadImageToDropbox({
-            userId: event.userId,
-            eventId: event.id,
-            eventName: event.name,
-            imageBase64: genImage,
-            imageType: 'generated',
-            promptName: selectedPrompt.name,
-            ...(isStickerMode && genImage.startsWith('data:image/png') ? { fileExtension: 'png' as const } : {}),
-          })
-            .then((dropboxUrl) => {
-              console.log('✅ Uploaded generated to Dropbox:', dropboxUrl);
-            })
-            .catch((dropboxErr) => {
-              console.error('Dropbox upload failed for generated:', dropboxErr);
-            })
-        );
+      const startGalleryUploads = (photoRecordId: string | null, bucketUrl: string) => {
+        const backgroundPromises: Promise<any>[] = [];
+        const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
 
-        backgroundPromises.push(
-          uploadImageToDropbox({
-            userId: event.userId,
-            eventId: event.id,
-            eventName: event.name,
-            imageBase64: capturedImage,
-            imageType: 'original',
-            promptName: selectedPrompt.name,
-          })
-            .then((dropboxOrigUrl) => {
-              console.log('✅ Uploaded original to Dropbox:', dropboxOrigUrl);
-            })
-            .catch((dropboxErr) => {
-              console.error('Dropbox upload failed for original:', dropboxErr);
-            })
-        );
-      }
+        if (event.smugmugGalleryKey) {
+          const genExt = isStickerMode ? 'png' : 'jpg';
+          const fileName = `${event.name}-${selectedPrompt.name}-generated-${timestamp}.${genExt}`;
+          backgroundPromises.push(
+            (async () => {
+              const compressedImage = await compressForUpload(finalComposite, 1920, 0.85, isStickerMode);
+              return uploadToSmugMug(
+                event.smugmugGalleryKey,
+                compressedImage,
+                fileName,
+                import.meta.env.VITE_SUPABASE_ANON_KEY
+              );
+            })()
+              .then((result) => {
+                console.log('✅ Uploaded generated to SmugMug:', result.imageUrl);
+                if (!isPrivateMode && isCurrentPhoto()) {
+                  setShareUrl(result.imageUrl);
+                }
+                if (photoRecordId) {
+                  updateEventPhotoSmugmugUrl(photoRecordId, result.imageUrl);
+                }
+              })
+              .catch((smugmugErr) => {
+                console.error('SmugMug upload failed for generated:', smugmugErr);
+                if (!isPrivateMode && isCurrentPhoto()) {
+                  setShareUrl(bucketUrl);
+                }
+              })
+          );
+        }
 
-      if (backgroundPromises.length > 0) {
-        console.log(`📤 ${backgroundPromises.length} background upload(s) continuing...`);
-        Promise.allSettled(backgroundPromises).then((results) => {
-          const succeeded = results.filter(r => r.status === 'fulfilled').length;
-          const failed = results.filter(r => r.status === 'rejected').length;
-          console.log(`✅ Background uploads complete: ${succeeded} succeeded, ${failed} failed`);
-        });
-      }
+        if (event.uploadOriginalsToGallery && event.smugmugGalleryKey) {
+          const originalFileName = `${event.name}-${selectedPrompt.name}-original-${timestamp}.jpg`;
+          backgroundPromises.push(
+            (async () => {
+              const compressedOriginal = await compressForUpload(capturedImage);
+              return uploadToSmugMug(
+                event.smugmugGalleryKey,
+                compressedOriginal,
+                originalFileName,
+                import.meta.env.VITE_SUPABASE_ANON_KEY
+              );
+            })()
+              .then((originalResult) => {
+                console.log('✅ Uploaded original to SmugMug:', originalResult.imageUrl);
+              })
+              .catch((smugmugOrigErr) => {
+                console.error('SmugMug upload failed for original:', smugmugOrigErr);
+              })
+          );
+        }
+
+        if (userSettings?.dropboxEnabled && userSettings?.dropboxAccessToken) {
+          backgroundPromises.push(
+            uploadImageToDropbox({
+              userId: event.userId,
+              eventId: event.id,
+              eventName: event.name,
+              imageBase64: finalComposite,
+              imageType: 'generated',
+              promptName: selectedPrompt.name,
+              ...(isStickerMode && finalComposite.startsWith('data:image/png') ? { fileExtension: 'png' as const } : {}),
+            })
+              .then((dropboxUrl) => {
+                console.log('✅ Uploaded generated to Dropbox:', dropboxUrl);
+              })
+              .catch((dropboxErr) => {
+                console.error('Dropbox upload failed for generated:', dropboxErr);
+              })
+          );
+
+          backgroundPromises.push(
+            uploadImageToDropbox({
+              userId: event.userId,
+              eventId: event.id,
+              eventName: event.name,
+              imageBase64: capturedImage,
+              imageType: 'original',
+              promptName: selectedPrompt.name,
+            })
+              .then((dropboxOrigUrl) => {
+                console.log('✅ Uploaded original to Dropbox:', dropboxOrigUrl);
+              })
+              .catch((dropboxErr) => {
+                console.error('Dropbox upload failed for original:', dropboxErr);
+              })
+          );
+        }
+
+        if (backgroundPromises.length > 0) {
+          console.log(`📤 ${backgroundPromises.length} background upload(s) continuing...`);
+          Promise.allSettled(backgroundPromises).then((results) => {
+            const succeeded = results.filter(r => r.status === 'fulfilled').length;
+            const failed = results.filter(r => r.status === 'rejected').length;
+            console.log(`✅ Background uploads complete: ${succeeded} succeeded, ${failed} failed`);
+          });
+        }
+      };
+
+      void savePhotoInBackground().catch(async (saveErr) => {
+        // Nothing above should throw, but if it does, never leave the event's credits held.
+        console.error('Background photo save failed:', saveErr);
+        if (backgroundReservationId && !reservationSettled) {
+          reservationSettled = true;
+          await finishEventCreditReservation(backgroundReservationId, false).catch(() => false);
+        }
+        if (isCurrentPhoto()) setErrorMsg(t('kiosk.photoSaveFailed'));
+      });
     } catch (err: any) {
       if (eventCreditReservationId) {
         const reservationId = eventCreditReservationId;
@@ -972,6 +1051,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       .replace(/\{event_name\}/g, event.name)
       .replace(/\{image_url\}/g, shareUrl);
     window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
+    setWhatsappSent(true);
     setDeliveryCountdown(sharingTimeout);
     setView('delivery');
   };
@@ -1017,7 +1097,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       URL.revokeObjectURL(capturedImage);
     }
     setCapturedImage(null);
-    setCapturedImageStorageUrl(null);
+    captureUploadRef.current = null;
     setFinalImage(null);
     setGeneratedImageUrl(null);
     setShareUrl(null);
@@ -2448,7 +2528,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                 <img src={capturedImage || ''} className="w-full h-full object-contain" alt="captured" />
               </div>
               <div className="flex gap-2 md:gap-6 mt-3 md:mt-6 w-full max-w-2xl flex-shrink-0 pb-2">
-                  <button onClick={() => { setCapturedImage(null); setErrorMsg(''); clearSendFlags(); setView('camera'); }} className="flex items-center justify-center gap-1 md:gap-2 flex-1 px-3 md:px-8 py-3 md:py-4 rounded-full bg-white border-2 border-slate-300 text-slate-900 hover:bg-slate-50 active:bg-slate-50 font-bold text-sm md:text-lg min-h-[44px]">
+                  <button onClick={() => { captureUploadRef.current = null; setCapturedImage(null); setErrorMsg(''); clearSendFlags(); setView('camera'); }} className="flex items-center justify-center gap-1 md:gap-2 flex-1 px-3 md:px-8 py-3 md:py-4 rounded-full bg-white border-2 border-slate-300 text-slate-900 hover:bg-slate-50 active:bg-slate-50 font-bold text-sm md:text-lg min-h-[44px]">
                     <RefreshCw size={18} className="md:w-6 md:h-6" /> {t('kiosk.retake')}
                   </button>
                   <button
@@ -2485,6 +2565,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       backgroundPosition: '0 0, 0 12px, 12px -12px, -12px 0',
     } : undefined;
 
+    // SMS and email also need the saved photo record, which now lands a moment after the photo shows.
+    const sendLinkReady = !!shareUrl && !!generatedImageId;
     const renderSmsForm = () => (
       <div className="space-y-1.5 md:space-y-4">
         <label className="text-xs font-bold text-slate-600 uppercase tracking-wider flex items-center gap-2">
@@ -2514,11 +2596,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         <button
             type="button"
             onClick={handleSendSms}
-            disabled={smsSending || phoneNumber.length < 10 || !shareUrl}
+            disabled={smsSending || phoneNumber.length < 10 || !sendLinkReady}
             style={shareButtonStyle}
             className="w-full font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:brightness-110 active:brightness-90 transition-all flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
         >
-            {!shareUrl ? t('kiosk.preparingLink') : smsSending ? t('kiosk.sending') : <><Send size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendSms')}</>}
+            {!sendLinkReady ? t('kiosk.preparingLink') : smsSending ? t('kiosk.sending') : <><Send size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendSms')}</>}
         </button>
       </div>
     );
@@ -2571,11 +2653,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         <button
             type="button"
             onClick={handleSendEmail}
-            disabled={emailSending || !isValidGuestEmail(emailAddress) || !shareUrl}
+            disabled={emailSending || !isValidGuestEmail(emailAddress) || !sendLinkReady}
             style={shareButtonStyle}
             className="w-full font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:brightness-110 active:brightness-90 transition-all flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
         >
-            {!shareUrl ? t('kiosk.preparingLink') : emailSending ? t('kiosk.sending') : <><Mail size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendViaEmail')}</>}
+            {!sendLinkReady ? t('kiosk.preparingLink') : emailSending ? t('kiosk.sending') : <><Mail size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendViaEmail')}</>}
         </button>
       </div>
     );
@@ -2773,6 +2855,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       </div>
     );
 
+    const sentViaKey = sentDeliveryMessageKey({ smsSent, emailSent, whatsappSent });
+
     const sentBadge = (
       <div
         className="h-12 w-12 md:h-24 md:w-24 rounded-full flex items-center justify-center mx-auto mb-3 md:mb-6 shadow-lg"
@@ -2810,7 +2894,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             <div className="flex-shrink-0 text-center pt-4 md:pt-8 px-4 bg-white">
               {sentBadge}
               <h2 className="text-xl md:text-4xl text-slate-900 font-bold">{t('kiosk.sent')}</h2>
-              <p className="text-sm md:text-base text-slate-600 pb-2 md:pb-4">{t('kiosk.checkYourPhone')}</p>
+              <p className="text-sm md:text-base text-slate-600 pb-2 md:pb-4">{t(sentViaKey)}</p>
             </div>
           )}
           {!shortLandscape && view === 'thank-you' && (
@@ -2853,7 +2937,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   <Check size={24} className="text-white" />
                 </div>
                 <h2 className="text-xl text-slate-900 font-bold">{t('kiosk.sent')}</h2>
-                <p className="text-xs text-slate-600">{t('kiosk.checkYourPhone')}</p>
+                <p className="text-xs text-slate-600">{t(sentViaKey)}</p>
               </div>
             )}
             {shortLandscape && view === 'thank-you' && (
@@ -2933,7 +3017,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
              <div className="text-center space-y-2 md:space-y-4 pb-2">
                 {sentBadge}
                 <h2 className="text-xl md:text-4xl text-slate-900 font-bold">{t('kiosk.sent')}</h2>
-                <p className="text-sm md:text-base text-slate-600">{t('kiosk.checkYourPhone')}</p>
+                <p className="text-sm md:text-base text-slate-600">{t(sentViaKey)}</p>
                 {errorMsg && (
                   <div className="w-full p-2 md:p-3 bg-red-100 border-2 border-red-300 rounded-lg text-red-800 text-center text-xs md:text-sm">
                     {errorMsg}

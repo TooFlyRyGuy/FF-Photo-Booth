@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { queuedSendChannels } from './kioskSend.ts';
+import { queuedSendChannels, sentDeliveryMessageKey } from './kioskSend.ts';
 
 const between = (src: string, start: string, end: string) => {
   const i = src.indexOf(start);
@@ -80,4 +80,39 @@ test('sharing and processing send buttons each trigger only their own channel', 
   assert.doesNotMatch(processingEmail, /setSmsQueued/);
   assert.doesNotMatch(processingEmail, /setSmsSending/);
   assert.doesNotMatch(processingEmail, /handleSendSms/);
+});
+
+
+test('the Sent dialog message matches the delivery methods that succeeded', () => {
+  assert.equal(sentDeliveryMessageKey({ smsSent: true, emailSent: false }), 'kiosk.sentViaText');
+  assert.equal(sentDeliveryMessageKey({ smsSent: false, emailSent: true }), 'kiosk.sentViaEmail');
+  assert.equal(sentDeliveryMessageKey({ smsSent: true, emailSent: true }), 'kiosk.sentViaTextAndEmail');
+  assert.equal(sentDeliveryMessageKey({ smsSent: false, emailSent: false, whatsappSent: true }), 'kiosk.checkYourPhone');
+  assert.equal(sentDeliveryMessageKey({ smsSent: false, emailSent: true, whatsappSent: true }), 'kiosk.sentViaWhatsAppAndEmail');
+  assert.equal(sentDeliveryMessageKey({ smsSent: true, emailSent: true, whatsappSent: true }), 'kiosk.sentViaTextAndEmail');
+  assert.equal(sentDeliveryMessageKey({ smsSent: false, emailSent: false }), 'kiosk.checkYourPhone');
+});
+
+test('the Sent dialog uses the delivery-method key in all three layouts, and the strings are translatable', () => {
+  const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
+  const i18n = readFileSync(new URL('./i18n.tsx', import.meta.url), 'utf8');
+  const modal = readFileSync(new URL('../components/LanguageModal.tsx', import.meta.url), 'utf8');
+
+  assert.match(kiosk, /const sentViaKey = sentDeliveryMessageKey\(\{ smsSent, emailSent, whatsappSent \}\)/);
+  assert.equal(kiosk.split('t(sentViaKey)').length - 1, 3);
+  assert.equal(kiosk.includes("t('kiosk.checkYourPhone')"), false);
+
+  const keys = [
+    'kiosk.sentViaText',
+    'kiosk.sentViaEmail',
+    'kiosk.sentViaTextAndEmail',
+    'kiosk.sentViaWhatsAppAndEmail',
+  ];
+  const start = modal.indexOf("label: 'Result / Delivery'");
+  assert.ok(start >= 0, 'missing Result / Delivery group');
+  const group = modal.slice(start, modal.indexOf('],', start));
+  for (const key of keys) {
+    assert.equal(i18n.split(`'${key}':`).length - 1, 8, `${key} has all 8 languages`);
+    assert.ok(group.includes(`'${key}'`), `${key} is listed under Result / Delivery`);
+  }
 });
