@@ -581,12 +581,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
       // 1. The captured photo started uploading on the Review screen. Usually it is done by now;
       //    if not (or it failed), finish or redo it here.
-      setUploadProgress('Uploading image...');
+      setUploadProgress(t('kiosk.uploadingImage'));
       const uploadedImageUrl = await ensureCaptureUploaded(capturedImageBlob);
       console.log('✅ Captured image is in storage:', uploadedImageUrl);
 
       // 2. Generate with Gemini using URL
-      setUploadProgress('Generating AI image...');
+      setUploadProgress(t('kiosk.generatingAIImage'));
       console.log('🎨 Starting Gemini image generation...', {
         geminiEnabled: globalSettings.geminiEnabled,
         eventId: event.id,
@@ -599,7 +599,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
       let finalPromptText = selectedPrompt.promptText;
       if (selectedPrompt.customFields && selectedPrompt.customFields.length > 0) {
-        setUploadProgress('Personalizing your prompt...');
+        setUploadProgress(t('kiosk.personalizingPrompt'));
         const resolved = await resolveCustomFields(selectedPrompt.customFields, guestAnswers);
         finalPromptText = substitutePromptVariables(selectedPrompt.promptText, resolved);
       }
@@ -628,7 +628,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       );
 
       if (isStickerMode) {
-        setUploadProgress('Cutting out your sticker...');
+        setUploadProgress(t('kiosk.cuttingOutSticker'));
         try {
           genImage = await keyOutStickerBackground(genImage);
           genImage = await limitPngDataUrl(genImage);
@@ -647,7 +647,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       // Sticker mode never gets an overlay — stickers must remain transparent.
       const promptOverlayUrl = resolveOverlayForPrompt(event, selectedPrompt, isStickerMode);
       if (promptOverlayUrl) {
-        setUploadProgress('Applying finishing touches...');
+        setUploadProgress(t('kiosk.applyingFinishingTouches'));
         // The overlay comes from memory (loaded at kiosk start). Try a few times before giving up so a
         // network blip can't turn into a photo without its overlay.
         let overlayApplied = false;

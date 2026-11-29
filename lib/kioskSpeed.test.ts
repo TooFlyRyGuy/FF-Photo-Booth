@@ -80,3 +80,18 @@ test('the capture starts uploading on Review and a retake drops it', () => {
   assert.match(between(kiosk, 'const resetKiosk', 'const handleDownload'), /captureUploadRef\.current = null;/);
   assert.equal(kiosk.includes('capturedImageStorageUrl'), false);
 });
+
+test('every processing message is translated in all 8 languages and editable in the Language screen', () => {
+  const keys = ['kiosk.uploadingImage', 'kiosk.personalizingPrompt', 'kiosk.generatingAIImage', 'kiosk.cuttingOutSticker', 'kiosk.applyingFinishingTouches'];
+  const i18n = readFileSync(new URL('./i18n.tsx', import.meta.url), 'utf8');
+  const modal = readFileSync(new URL('../components/LanguageModal.tsx', import.meta.url), 'utf8');
+  const processing = between(modal, "label: 'Processing'", '],');
+  for (const key of keys) {
+    assert.equal(i18n.split(`'${key}':`).length - 1, 8, `${key} has all 8 languages`);
+    assert.ok(processing.includes(`'${key}'`), `${key} is listed under Processing`);
+    assert.ok(kiosk.includes(`setUploadProgress(t('${key}'))`), `${key} goes through t()`);
+  }
+  assert.ok(i18n.includes(`'kiosk.personalizingPrompt': "Personalizing your prompt..."`));
+  // No hard-coded English progress text left in the kiosk.
+  assert.equal(/setUploadProgress\('[^']+'\)/.test(kiosk), false);
+});
