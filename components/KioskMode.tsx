@@ -22,7 +22,7 @@ import { smugmugDirectImageUrl } from '../lib/smugmugImage';
 import { isValidGuestEmail, queuedSendChannels, sentDeliveryMessageKey } from '../lib/kioskSend';
 import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStationService';
 import { getTimezoneAbbreviation } from '../services/timezoneService';
-import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingTimeoutSeconds, showStartOverControls, type SharingLayout } from '../lib/sharingScreen';
+import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingCountdownShouldTick, sharingTimeoutSeconds, showSharingCountdown, showStartOverControls, type SharingLayout } from '../lib/sharingScreen';
 
 interface KioskProps {
   event: Event;
@@ -203,7 +203,6 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const sharingLayout = useSharingLayout();
   const keyboardInset = useKeyboardInset(activeSheet !== null);
   const sharingTimeout = sharingTimeoutSeconds(event.sharingScreenTimeout);
-  const sharingHasTimeout = sharingTimeout > 0;
   // With no timeout, Start Over is always shown (even if the event hides it) so the kiosk can't get stuck.
   const startOverVisible = showStartOverControls(event);
 
@@ -680,6 +679,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setPrintCopies(1);
       setPrintFeedback(autoPrint ? 'sending' : 'idle');
       setPrintFeedbackText('');
+      setDeliveryCountdown(sharingTimeout);
       setView('result');
 
       // The background save owns the reservation from here, so the catch below can't refund a photo
@@ -1119,6 +1119,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     stopCamera();
   };
 
+  const returnToSharing = () => {
+    setDeliveryCountdown(sharingTimeout);
+    setView('result');
+  };
+
   const handleDownload = async () => {
     const downloadUrl = finalImage || generatedImageUrl;
     if (!downloadUrl) return;
@@ -1253,10 +1258,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     if (view === 'camera') startCamera();
   }, [view, facingMode, startCamera]);
 
-  // Handle delivery countdown (a 0 timeout means "no timeout": the SENT screen waits for Start Over)
+  // Handle sharing/Sent countdown (a 0 timeout means "no timeout": the screen waits for Start Over).
+  // Ticking is paused until the share link is ready so the timer cannot expire during "Preparing link…".
   useEffect(() => {
-    if (view !== 'delivery') return;
-    if (!sharingHasTimeout) return;
+    if (!sharingCountdownShouldTick({ view, sharingScreenTimeout: event.sharingScreenTimeout, shareUrl })) return;
     const interval = setInterval(() => {
       setDeliveryCountdown((prev) => {
         if (prev <= 1) {
@@ -1273,7 +1278,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [view, sharingTimeout, sharingHasTimeout, event.hideSkipStartOver]);
+  }, [view, shareUrl, sharingTimeout, event.sharingScreenTimeout, event.hideSkipStartOver]);
 
   // Close any open share sheet when the screen changes (send finished, Send to Another, reset).
   useEffect(() => {
@@ -2774,7 +2779,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       </div>
     );
 
-    const renderCountdown = (className: string) => (view === 'delivery' && sharingHasTimeout) ? (
+    const renderCountdown = (className: string) => showSharingCountdown({ view, sharingScreenTimeout: event.sharingScreenTimeout }) ? (
       <p className={className}>{t('kiosk.startingOverIn', { seconds: deliveryCountdown })}</p>
     ) : null;
 
@@ -2955,7 +2960,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
             {view === 'delivery' && (
               <button
-                onClick={() => setView('result')}
+                onClick={returnToSharing}
                 className="w-full max-w-md mx-auto bg-slate-900 text-white font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl hover:bg-slate-800 transition-colors flex items-center justify-center gap-2 min-h-[44px]"
               >
                 <RefreshCw size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendToAnother')}
@@ -3026,7 +3031,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
                 <div className="pt-2 md:pt-4 space-y-2 md:space-y-3">
                   <button
-                    onClick={() => setView('result')}
+                    onClick={returnToSharing}
                     className="w-full bg-slate-900 text-white font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl hover:bg-slate-800 transition-colors flex items-center justify-center gap-2 min-h-[44px]"
                   >
                     <RefreshCw size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendToAnother')}
@@ -3078,6 +3083,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   </div>
                 )}
 
+                {renderCountdown('text-xs md:text-sm text-slate-500')}
                 {startOverVisible && (
                   <button onClick={resetKiosk} className="text-center text-xs md:text-base text-slate-600 hover:text-slate-900 active:text-slate-900 py-2">
                       {t('kiosk.skipStartOver')}
