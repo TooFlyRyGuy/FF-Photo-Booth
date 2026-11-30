@@ -2275,26 +2275,26 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               </div>
             ))}
           </div>
-        </div>
 
-        <div className="flex-shrink-0 flex justify-center gap-4 pt-2">
-          <button
-            onClick={() => setView(routeBackFromPromptStep({
-              prompts: event.prompts,
-              mode: selectedMode || enabledModes[0] || 'photo',
-              enabledModes,
-              from: 'customize',
-            }))}
-            className="text-slate-600 hover:text-slate-900 py-2 px-4 min-h-[44px]"
-          >
-            {t('kiosk.back')}
-          </button>
-          <button
-            onClick={handleCustomizeContinue}
-            className="px-8 py-3 bg-green-700 hover:bg-green-800 text-white rounded-full font-bold text-sm md:text-base min-h-[44px] flex items-center gap-2"
-          >
-            {t('kiosk.continue')} <ArrowRight size={18} />
-          </button>
+          <div className="flex justify-center gap-4 pt-4">
+            <button
+              onClick={() => setView(routeBackFromPromptStep({
+                prompts: event.prompts,
+                mode: selectedMode || enabledModes[0] || 'photo',
+                enabledModes,
+                from: 'customize',
+              }))}
+              className="text-slate-600 hover:text-slate-900 py-2 px-4 min-h-[44px]"
+            >
+              {t('kiosk.back')}
+            </button>
+            <button
+              onClick={handleCustomizeContinue}
+              className="px-8 py-3 bg-green-700 hover:bg-green-800 text-white rounded-full font-bold text-sm md:text-base min-h-[44px] flex items-center gap-2"
+            >
+              {t('kiosk.continue')} <ArrowRight size={18} />
+            </button>
+          </div>
         </div>
       </div>
     );
