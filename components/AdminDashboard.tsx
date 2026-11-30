@@ -554,6 +554,10 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       const ROWS = 8;
       const QR_SIZE = 0.875;
       const QR_OFFSET = (LABEL_SIZE - QR_SIZE) / 2;
+      // Printed QRs landed 3 mm too high on Avery Presta 94103 sheets.
+      // jsPDF y grows downward (origin at top-left); add this to each label top.
+      const VERTICAL_OFFSET_MM = 3;
+      const VERTICAL_OFFSET_IN = VERTICAL_OFFSET_MM / 25.4;
       const PER_PAGE = COLS * ROWS;
       const pageCount = Math.ceil(codesToPrint.length / PER_PAGE);
 
@@ -567,7 +571,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
           const col = slotIndex % COLS;
           const row = Math.floor(slotIndex / COLS);
           const x = MARGIN + col * (LABEL_SIZE + GAP);
-          const y = MARGIN + row * (LABEL_SIZE + GAP);
+          const y = MARGIN + row * (LABEL_SIZE + GAP) + VERTICAL_OFFSET_IN;
 
           const url = `${origin}/?access=${encodeURIComponent(code.token)}`;
           const canvas = document.createElement('canvas');
