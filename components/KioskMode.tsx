@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { RefreshCw, Smartphone, Send, Download, Check, ArrowRight, SwitchCamera, Maximize, Minimize, Images, MessageCircle, Mail, Lock, X, Printer, QrCode } from 'lucide-react';
+import { RefreshCw, WifiOff, Smartphone, Send, Download, Check, ArrowRight, SwitchCamera, Maximize, Minimize, Images, MessageCircle, Mail, Lock, X, Printer, QrCode } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Event, Prompt, GeneratedImage, UserSettings, GlobalSettings, PromptCustomField } from '../types';
 import { generateBoothImage, substitutePromptVariables, resolveCustomFields } from '../services/geminiService';
@@ -11,6 +11,7 @@ import { createOverlayCache, isRemoteImageUrl, type OverlayCache } from '../lib/
 import { applyOverlayToImage, convertImageUrlToBase64, keyOutStickerBackground, limitPngDataUrl } from '../services/imageUtils';
 import { checkCreditAvailability, consumeCredit, getTotalCredits, getEventCreditStatus, reserveEventCredits, finishEventCreditReservation } from '../services/creditService';
 import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution } from '../lib/eventCredits';
+import { connectionRetryDelayMs, NO_CREDITS_RECHECK_MS } from '../lib/creditCheck';
 import { uploadImageWithRetry, uploadGeneratedPhoto, type UploadImageResult } from '../services/storageService';
 import { retryAsync } from '../lib/retry';
 import { compressForUpload } from '../services/imageCompression';
@@ -30,7 +31,7 @@ interface KioskProps {
   onLoaded?: () => void;
 }
 
-type KioskState = 'attract' | 'mode-select' | 'disclaimer' | 'prompt-select' | 'prompt-customize' | 'camera' | 'review' | 'processing' | 'result' | 'delivery' | 'thank-you' | 'no-credits' | 'device-limit-reached' | 'event-limit-reached';
+type KioskState = 'attract' | 'mode-select' | 'disclaimer' | 'prompt-select' | 'prompt-customize' | 'camera' | 'review' | 'processing' | 'result' | 'delivery' | 'thank-you' | 'no-credits' | 'credit-retry' | 'device-limit-reached' | 'event-limit-reached';
 
 function maskPhoneNumber(phone: string): string {
   const digits = phone.replace(/\D/g, '');
@@ -212,6 +213,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [countdown, setCountdown] = useState<number | null>(null);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [isCheckingCredits, setIsCheckingCredits] = useState(false);
+  // Counts connection retries on the 'credit-retry' screen (drives the 2s/4s/8s... backoff).
+  const [creditRetryAttempt, setCreditRetryAttempt] = useState(1);
   const [guestAnswers, setGuestAnswers] = useState<Record<string, string>>({});
   const [customizeErrors, setCustomizeErrors] = useState<Record<string, boolean>>({});
 
@@ -310,6 +313,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   };
 
   const handleTapToStart = async () => {
+    if (isCheckingCredits) return;
+    const fromRetryScreen = view === 'credit-retry';
     if (!event.userId) {
       setErrorMsg('Event owner not found. Please contact the administrator.');
       return;
@@ -348,9 +353,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
       }
 
-      const creditCheck = await checkCreditAvailability(event.userId, 'image');
+      const creditCheck = await checkCreditAvailability(event.userId, 'image', creditCost);
 
-      if (!creditCheck.available || (creditCheck.remaining !== undefined && creditCheck.remaining < creditCost)) {
+      if (creditCheck.status === 'error') {
+        // Could not reach the balance check (Wi-Fi drop, RPC error, timeout). Never show OUT OF CREDITS for this.
+        setCreditRetryAttempt((a) => (fromRetryScreen ? a + 1 : 1));
+        setView('credit-retry');
+      } else if (creditCheck.status === 'no-credits') {
         setView('no-credits');
       } else if (event.disclaimerEnabled && event.disclaimerText) {
         setView('disclaimer');
@@ -1176,6 +1185,48 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     }
   };
 
+  // Connection issue on the credit check: retry in the background with backoff (2s, 4s, 8s, 16s, then 30s).
+  // Success returns to Tap to Start (the guest may have walked away); a guest tap retries right away.
+  useEffect(() => {
+    if (view !== 'credit-retry' || isCheckingCredits || !event.userId) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution);
+      const check = await checkCreditAvailability(event.userId, 'image', creditCost);
+      if (cancelled) return;
+      if (check.status === 'error') {
+        setCreditRetryAttempt((a) => a + 1);
+      } else {
+        setView((current) => (current === 'credit-retry' ? (check.status === 'ok' ? 'attract' : 'no-credits') : current));
+      }
+    }, connectionRetryDelayMs(creditRetryAttempt));
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [view, creditRetryAttempt, isCheckingCredits, event.userId, event.imageResolution, globalSettings?.geminiResolution]);
+
+  // OUT OF CREDITS re-checks every 30s and clears itself once credits are back.
+  useEffect(() => {
+    if (view !== 'no-credits' || !event.userId) return;
+    let cancelled = false;
+    let inFlight = false;
+    const interval = setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
+      const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution);
+      const check = await checkCreditAvailability(event.userId, 'image', creditCost);
+      inFlight = false;
+      if (!cancelled && check.status === 'ok') {
+        setView((current) => (current === 'no-credits' ? 'attract' : current));
+      }
+    }, NO_CREDITS_RECHECK_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [view, event.userId, event.imageResolution, globalSettings?.geminiResolution]);
+
   // Check event time status on mount and periodically
   useEffect(() => {
     const updateStatus = () => {
@@ -1805,6 +1856,46 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             </div>
           )}
            <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">{t('kiosk.exitKiosk')}</button>
+        </div>
+      </div>
+    );
+  }
+
+  // 2a. CONNECTION ISSUE WHILE CHECKING CREDITS (auto-retries; a tap retries now)
+  if (view === 'credit-retry') {
+    const colors = getBrandingColors();
+    return (
+      <div
+        className="h-[100dvh] w-full bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 relative flex flex-col items-center justify-center overflow-hidden px-4 cursor-pointer"
+        onClick={handleTapToStart}
+      >
+        {event.logoUrl && !event.hideLogo && (
+          <div className={`absolute ${getLogoPositionClass()} z-20`}>
+            <img src={event.logoUrl} alt={event.name} className={`${getLogoSizeClass()} object-contain`} />
+          </div>
+        )}
+
+        <div className="z-10 text-center space-y-4 md:space-y-6 max-w-2xl">
+          {isCheckingCredits ? (
+            <>
+              <div className="animate-spin rounded-full h-16 w-16 md:h-24 md:w-24 border-b-4 mx-auto" style={{ borderColor: colors.secondary }}></div>
+              <p className="text-xl md:text-3xl text-slate-900 font-light">{t('kiosk.checkingCredits')}</p>
+            </>
+          ) : (
+            <>
+              <WifiOff className="h-16 w-16 md:h-24 md:w-24 mx-auto text-slate-500" />
+              <h1 className="text-2xl md:text-4xl lg:text-5xl font-display font-bold" style={{ color: colors.secondary }}>
+                {t('kiosk.connectionRetrying')}
+              </h1>
+              <p className="text-base md:text-xl text-slate-700 font-light">{t('kiosk.tapToRetryNow')}</p>
+            </>
+          )}
+        </div>
+
+        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
+          <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">
+            {t('kiosk.exitKiosk')}
+          </button>
         </div>
       </div>
     );

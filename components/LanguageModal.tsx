@@ -19,7 +19,7 @@ interface KioskTextGroup {
 const KIOSK_TEXT_GROUPS: KioskTextGroup[] = [
   {
     label: 'Attract Screen',
-    keys: ['kiosk.tapToStart', 'kiosk.aiPhotoExperience', 'kiosk.checkingCredits', 'kiosk.photosRemaining', 'kiosk.photoRemaining', 'kiosk.exitKiosk'],
+    keys: ['kiosk.tapToStart', 'kiosk.aiPhotoExperience', 'kiosk.checkingCredits', 'kiosk.connectionRetrying', 'kiosk.tapToRetryNow', 'kiosk.photosRemaining', 'kiosk.photoRemaining', 'kiosk.exitKiosk'],
   },
   {
     label: 'No Credits Screen',
