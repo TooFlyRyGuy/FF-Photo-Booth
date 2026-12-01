@@ -554,6 +554,10 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       const ROWS = 8;
       const QR_SIZE = 0.875;
       const QR_OFFSET = (LABEL_SIZE - QR_SIZE) / 2;
+      // Printed QRs landed 3 mm too high on Avery Presta 94103 sheets.
+      // jsPDF y grows downward (origin at top-left); add this to each label top.
+      const VERTICAL_OFFSET_MM = 3;
+      const VERTICAL_OFFSET_IN = VERTICAL_OFFSET_MM / 25.4;
       const PER_PAGE = COLS * ROWS;
       const pageCount = Math.ceil(codesToPrint.length / PER_PAGE);
 
@@ -567,7 +571,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
           const col = slotIndex % COLS;
           const row = Math.floor(slotIndex / COLS);
           const x = MARGIN + col * (LABEL_SIZE + GAP);
-          const y = MARGIN + row * (LABEL_SIZE + GAP);
+          const y = MARGIN + row * (LABEL_SIZE + GAP) + VERTICAL_OFFSET_IN;
 
           const url = `${origin}/?access=${encodeURIComponent(code.token)}`;
           const canvas = document.createElement('canvas');
@@ -824,7 +828,10 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       }
 
       const isNewEvent = !editingEvent.id;
-      const saved = await saveEvent(editingEvent as Event, isNewEvent ? { newEventId: draftEventIdRef.current || undefined } : {});
+      const saved = await saveEvent(editingEvent as Event, {
+        ...(isNewEvent ? { newEventId: draftEventIdRef.current || undefined } : {}),
+        writeUnlimitedCredits: userProfile?.role?.toLowerCase() === 'admin',
+      });
       // Update this one event in the list instead of reloading the profile, settings, credits and every event.
       setEvents((prev) => mergeSavedEventIntoList(prev, saved, {
         userId: userProfile?.id,
@@ -2681,6 +2688,27 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                         </div>
                       )}
                     </>
+                  )}
+
+                  {isAdmin && (
+                  <div className="pt-4 border-t border-slate-200">
+                    <div className="space-y-3">
+                      <label className="flex items-start gap-3 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editingEvent.unlimitedCredits === true}
+                          onChange={(e) => setEditingEvent({...editingEvent, unlimitedCredits: e.target.checked})}
+                          className="mt-1 h-4 w-4 rounded border-slate-300 text-green-700 focus:ring-green-700"
+                        />
+                        <span>
+                          <span className="text-sm font-medium text-slate-700">No credit check (unlimited credits)</span>
+                          <span className="block text-xs text-amber-800 mt-1 bg-amber-50 border border-amber-200 rounded-md px-2 py-1.5">
+                            Admin only. When this is on, this event will not check or deduct the owner&apos;s account credits, will not use the event credit cap, and will not send low-credit warning emails. Usage can still be logged after the database update is applied. This is different from leaving the event credit limit empty, which only removes the cap and still charges the account.
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+                  </div>
                   )}
 
                   <div className="pt-4 border-t border-slate-200">

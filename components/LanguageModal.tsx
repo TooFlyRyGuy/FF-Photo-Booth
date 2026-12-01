@@ -19,7 +19,7 @@ interface KioskTextGroup {
 const KIOSK_TEXT_GROUPS: KioskTextGroup[] = [
   {
     label: 'Attract Screen',
-    keys: ['kiosk.tapToStart', 'kiosk.aiPhotoExperience', 'kiosk.checkingCredits', 'kiosk.photosRemaining', 'kiosk.photoRemaining', 'kiosk.exitKiosk'],
+    keys: ['kiosk.tapToStart', 'kiosk.aiPhotoExperience', 'kiosk.checkingCredits', 'kiosk.connectionRetrying', 'kiosk.tapToRetryNow', 'kiosk.photosRemaining', 'kiosk.photoRemaining', 'kiosk.exitKiosk'],
   },
   {
     label: 'No Credits Screen',
@@ -35,11 +35,11 @@ const KIOSK_TEXT_GROUPS: KioskTextGroup[] = [
   },
   {
     label: 'Camera',
-    keys: ['kiosk.switchCamera', 'kiosk.switchToFront', 'kiosk.back'],
+    keys: ['kiosk.switchCamera', 'kiosk.switchToFront', 'kiosk.tapAnywhereToTakePhoto', 'kiosk.cameraAccessDenied', 'kiosk.back'],
   },
   {
     label: 'Processing',
-    keys: ['kiosk.creatingMagic', 'kiosk.applyingStyle', 'kiosk.uploadingImage', 'kiosk.personalizingPrompt', 'kiosk.generatingAIImage', 'kiosk.cuttingOutSticker', 'kiosk.applyingFinishingTouches', 'kiosk.queueWhileCreating', 'kiosk.queuedSend', 'kiosk.invalidEmail', 'kiosk.send'],
+    keys: ['kiosk.creatingMagic', 'kiosk.applyingStyle', 'kiosk.uploadingImage', 'kiosk.personalizingPrompt', 'kiosk.generatingAIImage', 'kiosk.cuttingOutSticker', 'kiosk.applyingFinishingTouches', 'kiosk.queueWhileCreating', 'kiosk.photoReadySendWhenDone', 'kiosk.queuedSend', 'kiosk.invalidEmail', 'kiosk.send'],
   },
   {
     label: 'Review',
@@ -47,7 +47,7 @@ const KIOSK_TEXT_GROUPS: KioskTextGroup[] = [
   },
   {
     label: 'Result / Delivery',
-    keys: ['kiosk.getYourPhoto', 'kiosk.downloadNowOrSent', 'kiosk.downloadNow', 'kiosk.getItSent', 'kiosk.downloadNowBtn', 'kiosk.print', 'kiosk.printCopies', 'kiosk.printing', 'kiosk.sentToPrinter', 'kiosk.printAgain', 'kiosk.printFewer', 'kiosk.printMore', 'kiosk.printGuestLimit', 'kiosk.printEventLimit', 'kiosk.printNotReady', 'kiosk.photoSaveFailed', 'kiosk.printFailed', 'kiosk.downloadPhoto', 'kiosk.orGetItSent', 'kiosk.sms', 'kiosk.sendSms', 'kiosk.sendViaWhatsApp', 'kiosk.whatsappConsent', 'kiosk.email', 'kiosk.sendViaEmail', 'kiosk.preparingLink', 'kiosk.sending', 'kiosk.smsFailed', 'kiosk.emailFailed', 'kiosk.sentTo', 'kiosk.scanForInstantAccess', 'kiosk.noPhoneRequired', 'kiosk.viewEventGallery', 'kiosk.skipStartOver', 'kiosk.startOverNow', 'kiosk.sent', 'kiosk.checkYourPhone', 'kiosk.sentViaText', 'kiosk.sentViaEmail', 'kiosk.sentViaTextAndEmail', 'kiosk.sentViaWhatsAppAndEmail', 'kiosk.sendToAnother', 'kiosk.startingOverIn', 'kiosk.wantToCreate', 'kiosk.getYourOwnAccount', 'kiosk.longPressToSave', 'kiosk.tapToReturnFullscreen', 'kiosk.returnToFullscreen', 'kiosk.fullscreenPrompt', 'kiosk.loading'],
+    keys: ['kiosk.getYourPhoto', 'kiosk.downloadNowOrSent', 'kiosk.downloadNow', 'kiosk.getItSent', 'kiosk.downloadNowBtn', 'kiosk.print', 'kiosk.printCopies', 'kiosk.printing', 'kiosk.sentToPrinter', 'kiosk.printAgain', 'kiosk.printFewer', 'kiosk.printMore', 'kiosk.printGuestLimit', 'kiosk.printEventLimit', 'kiosk.printNotReady', 'kiosk.photoSaveFailed', 'kiosk.printFailed', 'kiosk.downloadPhoto', 'kiosk.orGetItSent', 'kiosk.sms', 'kiosk.sendSms', 'kiosk.sendViaWhatsApp', 'kiosk.whatsappConsent', 'kiosk.email', 'kiosk.sendViaEmail', 'kiosk.preparingLink', 'kiosk.sending', 'kiosk.smsFailed', 'kiosk.emailFailed', 'kiosk.sentTo', 'kiosk.scanForInstantAccess', 'kiosk.noPhoneRequired', 'kiosk.viewEventGallery', 'kiosk.skipStartOver', 'kiosk.startOverNow', 'kiosk.sent', 'kiosk.checkYourPhone', 'kiosk.sentViaText', 'kiosk.sentViaEmail', 'kiosk.sentViaTextAndEmail', 'kiosk.sentViaWhatsAppAndEmail', 'kiosk.sendToAnother', 'kiosk.startingOverIn', 'kiosk.needMoreTime', 'kiosk.shareLastPhoto', 'kiosk.wantToCreate', 'kiosk.getYourOwnAccount', 'kiosk.longPressToSave', 'kiosk.tapToReturnFullscreen', 'kiosk.returnToFullscreen', 'kiosk.fullscreenPrompt', 'kiosk.loading'],
   },
   {
     label: 'Event Time States',

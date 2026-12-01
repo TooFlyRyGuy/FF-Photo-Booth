@@ -293,6 +293,12 @@ export interface Event {
   analyticsResetAt?: string | null;
   creditLimit?: number | null;
   creditsUsed?: number;
+  /**
+   * Admin-only. When true, the kiosk skips account-balance and event-cap checks,
+   * does not deduct at either level, and does not send low-credit warning emails.
+   * Missing/undefined is treated as false (including before the DB column exists).
+   */
+  unlimitedCredits?: boolean;
   /** Guest printing. Absent or false until the print columns exist and an operator turns it on. */
   printEnabled?: boolean;
   printPaperSize?: '4x6' | '6x4' | '2x6' | '5x7' | '6x8' | '6x6' | '6x9';

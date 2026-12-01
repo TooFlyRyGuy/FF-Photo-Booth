@@ -28,7 +28,7 @@ test('eventLimitBlocks treats undefined creditsUsed as 0', () => {
 });
 
 import { readFileSync } from 'node:fs';
-import { hasEventCreditLimit, creditCostForResolution, parseCreditLimitInput } from './eventCredits.ts';
+import { hasEventCreditLimit, creditCostForResolution, parseCreditLimitInput, eventHasUnlimitedCredits } from './eventCredits.ts';
 
 test('hasEventCreditLimit: null/undefined is unlimited, 0 is a real limit', () => {
   assert.equal(hasEventCreditLimit(null), false);
@@ -79,4 +79,32 @@ test('kiosk reserves right before generating, keeps on success, refunds on failu
 test('finishEventCreditReservation passes p_success', () => {
   const svc = readFileSync(new URL('../services/creditService.ts', import.meta.url), 'utf8');
   assert.match(svc, /p_success: success/);
+});
+
+test('eventHasUnlimitedCredits is true only for an explicit true flag', () => {
+  assert.equal(eventHasUnlimitedCredits(undefined), false);
+  assert.equal(eventHasUnlimitedCredits(null), false);
+  assert.equal(eventHasUnlimitedCredits({}), false);
+  assert.equal(eventHasUnlimitedCredits({ unlimitedCredits: undefined }), false);
+  assert.equal(eventHasUnlimitedCredits({ unlimitedCredits: null }), false);
+  assert.equal(eventHasUnlimitedCredits({ unlimitedCredits: false }), false);
+  assert.equal(eventHasUnlimitedCredits({ unlimitedCredits: true }), true);
+});
+
+test('kiosk skips account and event credit checks when unlimitedCredits is true', () => {
+  const tap = between(kiosk, 'const handleTapToStart', 'const handleDisclaimerAgree');
+  assert.ok(tap.includes('eventHasUnlimitedCredits(event)'));
+  assert.ok(tap.includes('checkCreditAvailability'));
+  assert.ok(tap.includes('hasEventCreditLimit'));
+  // Device limits are not a credit check and must still run.
+  assert.ok(tap.includes('limitPhotosPerDevice'));
+});
+
+test('kiosk generate skips reserve, consume, and low-credit warning when unlimitedCredits is true', () => {
+  const gen = between(kiosk, 'const handleGenerate', '// --- SMS LOGIC ---');
+  assert.ok(gen.includes('eventHasUnlimitedCredits(event)'));
+  assert.ok(gen.includes('reserveEventCredits(event.id, creditCost)'));
+  assert.ok(gen.includes('consumeCredit(event.userId, creditCost)'));
+  assert.ok(gen.includes('getTotalCredits'));
+  assert.ok(gen.includes('low-credit-warning'));
 });

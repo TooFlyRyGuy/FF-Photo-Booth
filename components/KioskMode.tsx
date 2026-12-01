@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { RefreshCw, Smartphone, Send, Download, Check, ArrowRight, SwitchCamera, Maximize, Minimize, Images, MessageCircle, Mail, Lock, X, Printer, QrCode } from 'lucide-react';
+import { RefreshCw, WifiOff, Smartphone, Send, Download, Check, ArrowRight, SwitchCamera, Maximize, Minimize, Images, MessageCircle, Mail, Lock, X, Printer, QrCode } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Event, Prompt, GeneratedImage, UserSettings, GlobalSettings, PromptCustomField } from '../types';
 import { generateBoothImage, substitutePromptVariables, resolveCustomFields } from '../services/geminiService';
@@ -9,8 +9,9 @@ import { uploadToSmugMug } from '../services/smugmugService';
 import { resolveOverlayForPrompt } from '../lib/overlayResolve';
 import { createOverlayCache, isRemoteImageUrl, type OverlayCache } from '../lib/overlayCache';
 import { applyOverlayToImage, convertImageUrlToBase64, keyOutStickerBackground, limitPngDataUrl } from '../services/imageUtils';
-import { checkCreditAvailability, consumeCredit, getTotalCredits, getEventCreditStatus, reserveEventCredits, finishEventCreditReservation } from '../services/creditService';
-import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution } from '../lib/eventCredits';
+import { checkCreditAvailability, consumeCredit, getTotalCredits, getEventCreditStatus, reserveEventCredits, finishEventCreditReservation, logBypassedEventCreditUsage } from '../services/creditService';
+import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution, eventHasUnlimitedCredits } from '../lib/eventCredits';
+import { connectionRetryDelayMs, NO_CREDITS_RECHECK_MS } from '../lib/creditCheck';
 import { uploadImageWithRetry, uploadGeneratedPhoto, type UploadImageResult } from '../services/storageService';
 import { retryAsync } from '../lib/retry';
 import { compressForUpload } from '../services/imageCompression';
@@ -22,7 +23,10 @@ import { smugmugDirectImageUrl } from '../lib/smugmugImage';
 import { isValidGuestEmail, queuedSendChannels, sentDeliveryMessageKey } from '../lib/kioskSend';
 import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStationService';
 import { getTimezoneAbbreviation } from '../services/timezoneService';
-import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingCountdownShouldTick, sharingTimeoutSeconds, showSharingCountdown, showStartOverControls, type SharingLayout } from '../lib/sharingScreen';
+import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingCountdownShouldTick, sharingTimeoutSeconds, showSharingCountdown, showStartOverControls, THANK_YOU_HOLD_SECONDS, type SharingLayout } from '../lib/sharingScreen';
+import { canRestoreRecentPhoto, recentPhotoRemainingMs, snapshotRecentKioskPhoto, type RecentKioskPhoto } from '../lib/recentKioskPhotos';
+import { CAMERA_TAP_GUARD_MS, shouldStartCaptureFromCameraTap } from '../lib/kioskCameraCapture';
+import { QUEUE_HOLD_IDLE_MS, shouldHoldProcessingForQueueInput } from '../lib/kioskQueueHold';
 
 interface KioskProps {
   event: Event;
@@ -30,7 +34,7 @@ interface KioskProps {
   onLoaded?: () => void;
 }
 
-type KioskState = 'attract' | 'mode-select' | 'disclaimer' | 'prompt-select' | 'prompt-customize' | 'camera' | 'review' | 'processing' | 'result' | 'delivery' | 'thank-you' | 'no-credits' | 'device-limit-reached' | 'event-limit-reached';
+type KioskState = 'attract' | 'mode-select' | 'disclaimer' | 'prompt-select' | 'prompt-customize' | 'camera' | 'review' | 'processing' | 'result' | 'delivery' | 'thank-you' | 'no-credits' | 'credit-retry' | 'device-limit-reached' | 'event-limit-reached';
 
 function maskPhoneNumber(phone: string): string {
   const digits = phone.replace(/\D/g, '');
@@ -178,12 +182,35 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [passcodeInput, setPasscodeInput] = useState('');
   const [passcodeError, setPasscodeError] = useState(false);
   const [passcodeAction, setPasscodeAction] = useState<'exit' | 'fullscreen'>('exit');
+  const [shareInputFocused, setShareInputFocused] = useState(false);
+  const [recentPhoto, setRecentPhoto] = useState<RecentKioskPhoto | null>(null);
+  const recentPhotoRef = useRef<RecentKioskPhoto | null>(null);
+  recentPhotoRef.current = recentPhoto;
+  const [thankYouCountdown, setThankYouCountdown] = useState(THANK_YOU_HOLD_SECONDS);
 
   const hasPasscode = !!(event.kioskPasscode && event.kioskPasscode.trim().length > 0);
   const fullscreenEnabled = event.fullscreenEnabled === true;
   const intentionalExitRef = useRef(false);
   const [smsQueued, setSmsQueued] = useState(false);
   const [emailQueued, setEmailQueued] = useState(false);
+  const smsQueuedRef = useRef(false);
+  const emailQueuedRef = useRef(false);
+  const phoneNumberRef = useRef('');
+  const emailAddressRef = useRef('');
+  const queueInputFocusedRef = useRef(false);
+  const queueActivityAtRef = useRef(0);
+  const [queueInputFocused, setQueueInputFocused] = useState(false);
+  const [queueActivityAt, setQueueActivityAt] = useState(0);
+  smsQueuedRef.current = smsQueued;
+  emailQueuedRef.current = emailQueued;
+  phoneNumberRef.current = phoneNumber;
+  emailAddressRef.current = emailAddress;
+  queueInputFocusedRef.current = queueInputFocused;
+  const markQueueActivity = () => {
+    const now = Date.now();
+    queueActivityAtRef.current = now;
+    setQueueActivityAt(now);
+  };
   const [smsSent, setSmsSent] = useState(false);
   const [emailSent, setEmailSent] = useState(false);
   const [whatsappSent, setWhatsappSent] = useState(false);
@@ -206,12 +233,22 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   // With no timeout, Start Over is always shown (even if the event hides it) so the kiosk can't get stuck.
   const startOverVisible = showStartOverControls(event);
 
+  const bumpShareActivity = () => {
+    if (sharingTimeout > 0) setDeliveryCountdown(sharingTimeout);
+  };
+
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const kioskContainerRef = useRef<HTMLDivElement>(null);
+  const cameraEnteredAtRef = useRef(0);
+  const takePhotoInFlightRef = useRef(false);
   const [countdown, setCountdown] = useState<number | null>(null);
+  const [cameraReady, setCameraReady] = useState(false);
+  const [cameraError, setCameraError] = useState(false);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [isCheckingCredits, setIsCheckingCredits] = useState(false);
+  // Counts connection retries on the 'credit-retry' screen (drives the 2s/4s/8s... backoff).
+  const [creditRetryAttempt, setCreditRetryAttempt] = useState(1);
   const [guestAnswers, setGuestAnswers] = useState<Record<string, string>>({});
   const [customizeErrors, setCustomizeErrors] = useState<Record<string, boolean>>({});
 
@@ -310,6 +347,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   };
 
   const handleTapToStart = async () => {
+    if (isCheckingCredits) return;
+    const fromRetryScreen = view === 'credit-retry';
     if (!event.userId) {
       setErrorMsg('Event owner not found. Please contact the administrator.');
       return;
@@ -334,9 +373,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       }
 
       const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution);
+      const bypassCredits = eventHasUnlimitedCredits(event);
 
       let eventStatus: { creditLimit: number | null; creditsUsed: number; remaining: number | null } | null = null;
-      if (hasEventCreditLimit(event.creditLimit)) {
+      if (!bypassCredits && hasEventCreditLimit(event.creditLimit)) {
         try {
           eventStatus = await getEventCreditStatus(event.id);
         } catch (err) {
@@ -348,14 +388,27 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
       }
 
-      const creditCheck = await checkCreditAvailability(event.userId, 'image');
-
-      if (!creditCheck.available || (creditCheck.remaining !== undefined && creditCheck.remaining < creditCost)) {
-        setView('no-credits');
-      } else if (event.disclaimerEnabled && event.disclaimerText) {
-        setView('disclaimer');
+      if (bypassCredits) {
+        // Admin flagged this event: skip the owner's account balance and the event cap entirely.
+        if (event.disclaimerEnabled && event.disclaimerText) {
+          setView('disclaimer');
+        } else {
+          proceedToPrompts();
+        }
       } else {
-        proceedToPrompts();
+        const creditCheck = await checkCreditAvailability(event.userId, 'image', creditCost);
+
+        if (creditCheck.status === 'error') {
+          // Could not reach the balance check (Wi-Fi drop, RPC error, timeout). Never show OUT OF CREDITS for this.
+          setCreditRetryAttempt((a) => (fromRetryScreen ? a + 1 : 1));
+          setView('credit-retry');
+        } else if (creditCheck.status === 'no-credits') {
+          setView('no-credits');
+        } else if (event.disclaimerEnabled && event.disclaimerText) {
+          setView('disclaimer');
+        } else {
+          proceedToPrompts();
+        }
       }
     } finally {
       setIsCheckingCredits(false);
@@ -388,15 +441,20 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
   // --- CAMERA LOGIC ---
   const startCamera = useCallback(async () => {
+    setCameraReady(false);
+    setCameraError(false);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: 1280, height: 720, facingMode: facingMode }
       });
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
+        setCameraReady(true);
       }
     } catch (err) {
       console.error("Camera Error", err);
+      setCameraError(true);
+      setCameraReady(false);
       setErrorMsg("Camera access denied.");
     }
   }, [facingMode]);
@@ -414,6 +472,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   }, [stopCamera]);
 
   const takePhoto = () => {
+    if (takePhotoInFlightRef.current) return;
+    takePhotoInFlightRef.current = true;
     setCountdown(3);
     let count = 3;
     const interval = setInterval(() => {
@@ -422,9 +482,23 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       if (count === 0) {
         clearInterval(interval);
         setCountdown(null);
+        takePhotoInFlightRef.current = false;
         captureFrame();
       }
     }, 1000);
+  };
+
+  const handleCameraBackgroundTap = (e: React.MouseEvent) => {
+    if (!shouldStartCaptureFromCameraTap({
+      view,
+      countdownActive: countdown !== null || takePhotoInFlightRef.current,
+      cameraReady,
+      cameraError,
+      msSinceViewEntered: Date.now() - cameraEnteredAtRef.current,
+      target: e.target,
+      guardMs: CAMERA_TAP_GUARD_MS,
+    })) return;
+    takePhoto();
   };
 
   const captureFrame = () => {
@@ -605,7 +679,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         finalPromptText = substitutePromptVariables(selectedPrompt.promptText, resolved);
       }
 
-      if (hasEventCreditLimit(event.creditLimit)) {
+      if (!eventHasUnlimitedCredits(event) && hasEventCreditLimit(event.creditLimit)) {
         eventCreditReservationId = await reserveEventCredits(event.id, creditCost);
         if (!eventCreditReservationId) {
           setUploadProgress('');
@@ -680,7 +754,16 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setPrintFeedback(autoPrint ? 'sending' : 'idle');
       setPrintFeedbackText('');
       setDeliveryCountdown(sharingTimeout);
-      setView('result');
+      if (!shouldHoldProcessingForQueueInput({
+        phoneTyped: phoneNumberRef.current,
+        emailTyped: emailAddressRef.current,
+        inputFocused: queueInputFocusedRef.current,
+        smsQueued: smsQueuedRef.current,
+        emailQueued: emailQueuedRef.current,
+        msSinceLastInputActivity: Date.now() - queueActivityAtRef.current,
+      })) {
+        setView('result');
+      }
 
       // The background save owns the reservation from here, so the catch below can't refund a photo
       // the guest is already looking at.
@@ -826,9 +909,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         // Background uploads (SmugMug, Dropbox) - same as before, they start once the photo is saved.
         startGalleryUploads(photoRecordId, bucketUrl);
 
-        const consumed = await consumeCredit(event.userId, creditCost);
-        if (!consumed) {
-          console.error('Failed to consume credit, but image was generated');
+        if (eventHasUnlimitedCredits(event)) {
+          void logBypassedEventCreditUsage(event.id, creditCost);
+        } else {
+          const consumed = await consumeCredit(event.userId, creditCost);
+          if (!consumed) {
+            console.error('Failed to consume credit, but image was generated');
+          }
         }
 
         if (backgroundReservationId) {
@@ -838,6 +925,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
 
         try {
+          if (eventHasUnlimitedCredits(event)) {
+            // Do not send low-credit warning emails for admin-flagged events.
+          } else {
           const remaining = await getTotalCredits(event.userId);
           const thresholds = [
             { level: 'critical' as const, max: 10, key: `ffp_credit_warned_critical_${event.userId}` },
@@ -867,6 +957,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             } else {
               localStorage.removeItem(t.key);
             }
+          }
           }
         } catch (err) {
           console.error('Failed to check credits for warning:', err);
@@ -1116,12 +1207,68 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     copiesSentRef.current = 0;
     setPrintFeedback('idle');
     setPrintFeedbackText('');
+    setShareInputFocused(false);
     stopCamera();
   };
 
   const returnToSharing = () => {
     setDeliveryCountdown(sharingTimeout);
     setView('result');
+  };
+
+  const restoreRecentPhoto = () => {
+    const photo = recentPhotoRef.current;
+    if (!canRestoreRecentPhoto(photo)) {
+      setRecentPhoto(null);
+      return;
+    }
+    setCapturedImage(null);
+    captureUploadRef.current = null;
+    setFinalImage(photo.finalImage);
+    setGeneratedImageUrl(photo.generatedImageUrl);
+    setShareUrl(photo.shareUrl);
+    setGeneratedImageId(photo.generatedImageId);
+    setBucketPhotoId(photo.bucketPhotoId);
+    setSelectedPrompt(null);
+    setSelectedMode(null);
+    setPhoneNumber('');
+    setEmailAddress('');
+    setErrorMsg('');
+    setUploadProgress('');
+    setGuestAnswers({});
+    setCustomizeErrors({});
+    deliveryEpochRef.current += 1;
+    autoSendStartedRef.current.clear();
+    smsInFlightRef.current = false;
+    emailInFlightRef.current = false;
+    setSmsSending(false);
+    setEmailSending(false);
+    setSmsQueued(false);
+    setEmailQueued(false);
+    setSmsSent(false);
+    setEmailSent(false);
+    setWhatsappSent(false);
+    setSmsSentTo('');
+    setEmailSentTo('');
+    setPrintCopies(1);
+    setCopiesSent(0);
+    copiesSentRef.current = 0;
+    setPrintFeedback('idle');
+    setPrintFeedbackText('');
+    setActiveSheet(null);
+    setShareInputFocused(false);
+    setDeliveryCountdown(sharingTimeout);
+    setView('result');
+  };
+
+  const handleShareLastPhoto = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!canRestoreRecentPhoto(recentPhotoRef.current)) {
+      setRecentPhoto(null);
+      return;
+    }
+    // Open to guests: never prompt for the kiosk passcode.
+    restoreRecentPhoto();
   };
 
   const handleDownload = async () => {
@@ -1175,6 +1322,48 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       }
     }
   };
+
+  // Connection issue on the credit check: retry in the background with backoff (2s, 4s, 8s, 16s, then 30s).
+  // Success returns to Tap to Start (the guest may have walked away); a guest tap retries right away.
+  useEffect(() => {
+    if (view !== 'credit-retry' || isCheckingCredits || !event.userId) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution);
+      const check = await checkCreditAvailability(event.userId, 'image', creditCost);
+      if (cancelled) return;
+      if (check.status === 'error') {
+        setCreditRetryAttempt((a) => a + 1);
+      } else {
+        setView((current) => (current === 'credit-retry' ? (check.status === 'ok' ? 'attract' : 'no-credits') : current));
+      }
+    }, connectionRetryDelayMs(creditRetryAttempt));
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [view, creditRetryAttempt, isCheckingCredits, event.userId, event.imageResolution, globalSettings?.geminiResolution]);
+
+  // OUT OF CREDITS re-checks every 30s and clears itself once credits are back.
+  useEffect(() => {
+    if (view !== 'no-credits' || !event.userId) return;
+    let cancelled = false;
+    let inFlight = false;
+    const interval = setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
+      const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution);
+      const check = await checkCreditAvailability(event.userId, 'image', creditCost);
+      inFlight = false;
+      if (!cancelled && check.status === 'ok') {
+        setView((current) => (current === 'no-credits' ? 'attract' : current));
+      }
+    }, NO_CREDITS_RECHECK_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [view, event.userId, event.imageResolution, globalSettings?.geminiResolution]);
 
   // Check event time status on mount and periodically
   useEffect(() => {
@@ -1255,13 +1444,23 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
   // Start camera when entering camera view or when facingMode changes
   useEffect(() => {
-    if (view === 'camera') startCamera();
+    if (view !== 'camera') return;
+    cameraEnteredAtRef.current = Date.now();
+    takePhotoInFlightRef.current = false;
+    startCamera();
   }, [view, facingMode, startCamera]);
 
   // Handle sharing/Sent countdown (a 0 timeout means "no timeout": the screen waits for Start Over).
   // Ticking is paused until the share link is ready so the timer cannot expire during "Preparing link…".
+  // It also pauses while a guest is typing or a share sheet is open, and resets on those activities.
   useEffect(() => {
-    if (!sharingCountdownShouldTick({ view, sharingScreenTimeout: event.sharingScreenTimeout, shareUrl })) return;
+    if (!sharingCountdownShouldTick({
+      view,
+      sharingScreenTimeout: event.sharingScreenTimeout,
+      shareUrl,
+      inputFocused: shareInputFocused,
+      sheetOpen: activeSheet !== null,
+    })) return;
     const interval = setInterval(() => {
       setDeliveryCountdown((prev) => {
         if (prev <= 1) {
@@ -1278,7 +1477,54 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [view, shareUrl, sharingTimeout, event.sharingScreenTimeout, event.hideSkipStartOver]);
+  }, [view, shareUrl, sharingTimeout, event.sharingScreenTimeout, event.hideSkipStartOver, shareInputFocused, activeSheet]);
+
+  // Opening a share sheet counts as activity and gives the guest a fresh countdown when it closes.
+  useEffect(() => {
+    if (activeSheet) bumpShareActivity();
+  }, [activeSheet, sharingTimeout]);
+
+  // Auto-return from Thank You so hiding Start Over cannot leave the kiosk stuck.
+  useEffect(() => {
+    if (view !== 'thank-you') return;
+    setThankYouCountdown(THANK_YOU_HOLD_SECONDS);
+    const interval = setInterval(() => {
+      setThankYouCountdown((prev) => {
+        if (prev <= 1) {
+          clearInterval(interval);
+          resetKiosk();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [view]);
+
+  // Keep one in-memory last photo, replaced whenever a new shareable photo is ready.
+  useEffect(() => {
+    if (view !== 'result' && view !== 'delivery') return;
+    const next = snapshotRecentKioskPhoto({
+      finalImage,
+      generatedImageUrl,
+      shareUrl,
+      generatedImageId,
+      bucketPhotoId,
+    });
+    if (next) setRecentPhoto(next);
+  }, [view, finalImage, generatedImageUrl, shareUrl, generatedImageId, bucketPhotoId]);
+
+  // Drop the snapshot when its 5-minute window ends.
+  useEffect(() => {
+    if (!recentPhoto) return;
+    const remaining = recentPhotoRemainingMs(recentPhoto);
+    if (remaining <= 0) {
+      setRecentPhoto(null);
+      return;
+    }
+    const timer = setTimeout(() => setRecentPhoto(null), remaining);
+    return () => clearTimeout(timer);
+  }, [recentPhoto]);
 
   // Close any open share sheet when the screen changes (send finished, Send to Another, reset).
   useEffect(() => {
@@ -1464,6 +1710,30 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       }
     });
   }, [smsQueued, emailQueued, shareUrl, generatedImageId, phoneNumber, emailAddress, view, event.id, event.smsEnabled, event.emailEnabled, sharingTimeout, t]);
+
+  // If generation finished while the guest was entering a phone or email, stay on
+  // processing until they send, clear the field, or have been idle for 60 seconds.
+  useEffect(() => {
+    if (view !== 'processing' || !finalImage) return;
+    const msSince = Date.now() - queueActivityAtRef.current;
+    if (shouldHoldProcessingForQueueInput({
+      phoneTyped: phoneNumber,
+      emailTyped: emailAddress,
+      inputFocused: queueInputFocused,
+      smsQueued,
+      emailQueued,
+      msSinceLastInputActivity: msSince,
+    })) {
+      const remaining = QUEUE_HOLD_IDLE_MS - msSince;
+      const timer = setTimeout(() => {
+        setDeliveryCountdown(sharingTimeout);
+        setView((current) => (current === 'processing' ? 'result' : current));
+      }, Math.max(0, remaining));
+      return () => clearTimeout(timer);
+    }
+    setDeliveryCountdown(sharingTimeout);
+    setView('result');
+  }, [view, finalImage, phoneNumber, emailAddress, smsQueued, emailQueued, queueInputFocused, queueActivityAt, sharingTimeout]);
 
   const handlePrint = async (copies: number, imageId?: string) => {
     const settings = readEventPrintSettings(event);
@@ -1777,6 +2047,17 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   {deviceLimitRemaining} of {event.maxPhotosPerDevice} {event.maxPhotosPerDevice === 1 ? t('kiosk.photoRemaining') : t('kiosk.photosRemaining')}
                 </p>
               )}
+              {canRestoreRecentPhoto(recentPhoto) && (
+                <div className="pt-4" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    onClick={handleShareLastPhoto}
+                    className="px-6 py-3 rounded-full bg-white border-2 border-slate-300 text-slate-900 font-bold text-sm md:text-lg min-h-[44px] shadow-sm hover:bg-slate-50"
+                  >
+                    {t('kiosk.shareLastPhoto')}
+                  </button>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -1805,6 +2086,46 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             </div>
           )}
            <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">{t('kiosk.exitKiosk')}</button>
+        </div>
+      </div>
+    );
+  }
+
+  // 2a. CONNECTION ISSUE WHILE CHECKING CREDITS (auto-retries; a tap retries now)
+  if (view === 'credit-retry') {
+    const colors = getBrandingColors();
+    return (
+      <div
+        className="h-[100dvh] w-full bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 relative flex flex-col items-center justify-center overflow-hidden px-4 cursor-pointer"
+        onClick={handleTapToStart}
+      >
+        {event.logoUrl && !event.hideLogo && (
+          <div className={`absolute ${getLogoPositionClass()} z-20`}>
+            <img src={event.logoUrl} alt={event.name} className={`${getLogoSizeClass()} object-contain`} />
+          </div>
+        )}
+
+        <div className="z-10 text-center space-y-4 md:space-y-6 max-w-2xl">
+          {isCheckingCredits ? (
+            <>
+              <div className="animate-spin rounded-full h-16 w-16 md:h-24 md:w-24 border-b-4 mx-auto" style={{ borderColor: colors.secondary }}></div>
+              <p className="text-xl md:text-3xl text-slate-900 font-light">{t('kiosk.checkingCredits')}</p>
+            </>
+          ) : (
+            <>
+              <WifiOff className="h-16 w-16 md:h-24 md:w-24 mx-auto text-slate-500" />
+              <h1 className="text-2xl md:text-4xl lg:text-5xl font-display font-bold" style={{ color: colors.secondary }}>
+                {t('kiosk.connectionRetrying')}
+              </h1>
+              <p className="text-base md:text-xl text-slate-700 font-light">{t('kiosk.tapToRetryNow')}</p>
+            </>
+          )}
+        </div>
+
+        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
+          <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">
+            {t('kiosk.exitKiosk')}
+          </button>
         </div>
       </div>
     );
@@ -2319,7 +2640,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     };
 
     return (
-      <div className="h-[100dvh] w-full bg-black relative flex flex-col items-center justify-center overflow-hidden">
+      <div
+        className="h-[100dvh] w-full bg-black relative flex flex-col items-center justify-center overflow-hidden"
+        onClick={handleCameraBackgroundTap}
+      >
         <video
           ref={videoRef}
           autoPlay
@@ -2353,6 +2677,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           </div>
         </div>
 
+        {cameraError && !countdown && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-6 pointer-events-none">
+            <p className="text-white text-center text-lg md:text-2xl font-semibold">{t('kiosk.cameraAccessDenied')}</p>
+          </div>
+        )}
+
         {countdown && (
           <div className="absolute inset-0 flex items-center justify-center bg-black/40 z-50">
             <span className="text-[200px] font-bold text-white animate-ping">{countdown}</span>
@@ -2370,7 +2700,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           </button>
         </div>
 
-        <div className="fixed bottom-20 md:bottom-24 left-0 right-0 z-40 flex justify-center gap-4 md:gap-8 items-center px-4">
+        <div className="fixed bottom-20 md:bottom-24 left-0 right-0 z-40 flex flex-col items-center gap-3 px-4">
+          {cameraReady && !cameraError && !countdown && (
+            <p className="text-white text-sm md:text-base font-semibold drop-shadow pointer-events-none">
+              {t('kiosk.tapAnywhereToTakePhoto')}
+            </p>
+          )}
+          <div className="flex justify-center gap-4 md:gap-8 items-center">
            <button
              onClick={() => {
                stopCamera();
@@ -2387,7 +2723,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
            </button>
            <button
              onClick={takePhoto}
-             disabled={!!countdown}
+             disabled={!!countdown || !cameraReady || cameraError}
              className="h-16 w-16 md:h-24 md:w-24 rounded-full border-4 md:border-8 active:scale-95 transition-transform"
              style={{
                backgroundColor: 'white',
@@ -2395,6 +2731,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                boxShadow: `0 0 30px ${colors.primary}80`,
              }}
            />
+          </div>
         </div>
       </div>
     );
@@ -2410,27 +2747,31 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       <div className="h-[100dvh] w-full overflow-y-auto bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 text-slate-900">
       <div className="min-h-full flex flex-col items-center justify-center space-y-4 md:space-y-8 px-4 py-6">
         <div className="relative h-32 w-32 md:h-48 md:w-48">
-          <div
-            className="absolute inset-0 rounded-full border-4 animate-spin"
-            style={{
-              borderTopColor: colors.primary,
-              borderRightColor: 'transparent',
-              borderBottomColor: colors.accent,
-              borderLeftColor: 'transparent',
-            }}
-          />
-          <div className="absolute inset-2 rounded-full overflow-hidden">
+          {!finalImage && (
+            <div
+              className="absolute inset-0 rounded-full border-4 animate-spin"
+              style={{
+                borderTopColor: colors.primary,
+                borderRightColor: 'transparent',
+                borderBottomColor: colors.accent,
+                borderLeftColor: 'transparent',
+              }}
+            />
+          )}
+          <div className={`absolute inset-2 rounded-full overflow-hidden ${finalImage ? 'ring-2 ring-white shadow-lg' : ''}`}>
             <img
-              src={capturedImage || ''}
-              className="w-full h-full object-cover opacity-50 grayscale"
-              alt="original"
+              src={finalImage || capturedImage || ''}
+              className={`w-full h-full object-cover ${finalImage ? '' : 'opacity-50 grayscale'}`}
+              alt={finalImage ? 'result' : 'original'}
             />
           </div>
         </div>
-        <h2 className="text-2xl md:text-4xl font-display animate-pulse text-center" style={{ color: colors.secondary }}>{t('kiosk.creatingMagic')}</h2>
-        <p className="text-sm md:text-base text-slate-600 text-center">
-          {uploadProgress || t('kiosk.applyingStyle', { style: getPromptDisplayName(selectedPrompt!) })}
-        </p>
+        <h2 className={`text-2xl md:text-4xl font-display text-center ${finalImage ? '' : 'animate-pulse'}`} style={{ color: colors.secondary }}>{finalImage ? t('kiosk.photoReadySendWhenDone') : t('kiosk.creatingMagic')}</h2>
+        {!finalImage && (
+          <p className="text-sm md:text-base text-slate-600 text-center">
+            {uploadProgress || t('kiosk.applyingStyle', { style: getPromptDisplayName(selectedPrompt!) })}
+          </p>
+        )}
         {(smsOn || emailOn) && (
           <div className="w-full max-w-md space-y-4 rounded-2xl border-2 border-slate-300 bg-white p-4 shadow-lg">
             {smsOn && (
@@ -2443,13 +2784,14 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   <input
                     type="tel"
                     value={phoneNumber}
-                    onChange={(e) => { setPhoneNumber(e.target.value); setSmsQueued(false); }}
+                    onChange={(e) => { setPhoneNumber(e.target.value); setSmsQueued(false); markQueueActivity(); }}
                     placeholder="(555) 123-4567"
                     aria-label={t('kiosk.sms')}
                     className="min-w-0 flex-1 bg-white border-2 border-slate-300 rounded-xl px-4 py-3 text-base text-slate-900 focus:outline-none placeholder-slate-400 font-mono min-h-[44px]"
                     style={{ borderColor: phoneNumber ? colors.accent : undefined }}
-                    onFocus={(e) => e.currentTarget.style.borderColor = colors.accent}
+                    onFocus={(e) => { setQueueInputFocused(true); markQueueActivity(); e.currentTarget.style.borderColor = colors.accent; }}
                     onBlur={(e) => {
+                      setQueueInputFocused(false);
                       if (!phoneNumber) e.currentTarget.style.borderColor = '';
                     }}
                   />
@@ -2478,14 +2820,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   <input
                     type="email"
                     value={emailAddress}
-                    onChange={(e) => { setEmailAddress(e.target.value); setEmailQueued(false); }}
+                    onChange={(e) => { setEmailAddress(e.target.value); setEmailQueued(false); markQueueActivity(); }}
                     placeholder="your@email.com"
                     aria-label={t('kiosk.email')}
                     aria-invalid={emailInvalid}
                     className="min-w-0 flex-1 bg-white border-2 border-slate-300 rounded-xl px-4 py-3 text-base text-slate-900 focus:outline-none placeholder-slate-400 min-h-[44px]"
                     style={{ borderColor: emailInvalid ? '#dc2626' : emailAddress ? colors.accent : undefined }}
-                    onFocus={(e) => e.currentTarget.style.borderColor = colors.accent}
+                    onFocus={(e) => { setQueueInputFocused(true); markQueueActivity(); e.currentTarget.style.borderColor = colors.accent; }}
                     onBlur={(e) => {
+                      setQueueInputFocused(false);
                       if (!emailAddress) e.currentTarget.style.borderColor = '';
                       else if (emailInvalid) e.currentTarget.style.borderColor = '#dc2626';
                     }}
@@ -2582,14 +2925,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             inputMode="tel"
             autoComplete="tel"
             value={phoneNumber}
-            onChange={(e) => setPhoneNumber(e.target.value)}
+            onChange={(e) => { setPhoneNumber(e.target.value); bumpShareActivity(); }}
             placeholder="(555) 123-4567"
             className="w-full bg-white border-2 border-slate-300 rounded-xl px-3 md:px-6 py-2.5 md:py-4 text-base md:text-xl lg:text-2xl text-slate-900 focus:outline-none placeholder-slate-400 font-mono min-h-[44px]"
             style={{
               borderColor: phoneNumber ? colors.accent : undefined,
             }}
-            onFocus={(e) => e.currentTarget.style.borderColor = colors.accent}
+            onFocus={(e) => { setShareInputFocused(true); bumpShareActivity(); e.currentTarget.style.borderColor = colors.accent; }}
             onBlur={(e) => {
+              setShareInputFocused(false);
               if (!phoneNumber) e.currentTarget.style.borderColor = '';
             }}
         />
@@ -2636,14 +2980,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             inputMode="email"
             autoComplete="email"
             value={emailAddress}
-            onChange={(e) => setEmailAddress(e.target.value)}
+            onChange={(e) => { setEmailAddress(e.target.value); bumpShareActivity(); }}
             placeholder="your@email.com"
             className="w-full bg-white border-2 border-slate-300 rounded-xl px-3 md:px-6 py-2.5 md:py-4 text-base md:text-xl lg:text-2xl text-slate-900 focus:outline-none placeholder-slate-400 min-h-[44px]"
             style={{
               borderColor: emailAddress ? colors.accent : undefined,
             }}
-            onFocus={(e) => e.currentTarget.style.borderColor = colors.accent}
+            onFocus={(e) => { setShareInputFocused(true); bumpShareActivity(); e.currentTarget.style.borderColor = colors.accent; }}
             onBlur={(e) => {
+              setShareInputFocused(false);
               if (!emailAddress) e.currentTarget.style.borderColor = '';
             }}
         />
@@ -2780,7 +3125,19 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     );
 
     const renderCountdown = (className: string) => showSharingCountdown({ view, sharingScreenTimeout: event.sharingScreenTimeout }) ? (
-      <p className={className}>{t('kiosk.startingOverIn', { seconds: deliveryCountdown })}</p>
+      <div className={`flex flex-wrap items-center justify-center gap-x-3 gap-y-0 ${className}`}>
+        <p>{t('kiosk.startingOverIn', { seconds: deliveryCountdown })}</p>
+        <button
+          type="button"
+          onClick={bumpShareActivity}
+          className="font-semibold text-slate-800 underline underline-offset-2 py-2 min-h-[44px]"
+        >
+          {t('kiosk.needMoreTime')}
+        </button>
+      </div>
+    ) : null;
+    const thankYouReturnHint = view === 'thank-you' && thankYouCountdown > 0 ? (
+      <p className="text-xs md:text-sm text-slate-500">{t('kiosk.startingOverIn', { seconds: thankYouCountdown })}</p>
     ) : null;
 
     const sheetTitle = activeSheet === 'sms' ? t('kiosk.sms')
@@ -2894,6 +3251,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             paddingLeft: 'env(safe-area-inset-left)',
             paddingRight: 'env(safe-area-inset-right)',
           }}
+          onPointerDown={view === 'thank-you' ? undefined : bumpShareActivity}
+          onKeyDown={view === 'thank-you' ? undefined : bumpShareActivity}
         >
           {!shortLandscape && view === 'delivery' && (
             <div className="flex-shrink-0 text-center pt-4 md:pt-8 px-4 bg-white">
@@ -2907,6 +3266,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               {sentBadge}
               <h2 className="text-2xl md:text-5xl text-slate-900 font-bold">{t('kiosk.thankYouExcl')}</h2>
               <p className="text-base md:text-xl text-slate-600 pb-2 md:pb-4">{t('kiosk.enjoyedExperience')}</p>
+              {thankYouReturnHint}
             </div>
           )}
           {!shortLandscape && view === 'result' && (
@@ -2946,7 +3306,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               </div>
             )}
             {shortLandscape && view === 'thank-you' && (
-              <h2 className="text-xl text-center text-slate-900 font-bold">{t('kiosk.thankYouExcl')}</h2>
+              <div className="text-center space-y-1">
+                <h2 className="text-xl text-slate-900 font-bold">{t('kiosk.thankYouExcl')}</h2>
+                {thankYouReturnHint}
+              </div>
             )}
             {shortLandscape && view === 'result' && (
               <h2 className="text-lg text-center text-slate-900 font-display font-bold">{t('kiosk.getYourPhoto')}</h2>
@@ -2988,7 +3351,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
     // DESKTOP LAYOUT (mouse, 1024px+): today's split view, image sizing unchanged.
     return (
-      <div className="h-[100dvh] w-full min-h-0 bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 flex flex-col lg:flex-row overflow-hidden">
+      <div
+        className="h-[100dvh] w-full min-h-0 bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 flex flex-col lg:flex-row overflow-hidden"
+        onPointerDown={view === 'thank-you' ? undefined : bumpShareActivity}
+        onKeyDown={view === 'thank-you' ? undefined : bumpShareActivity}
+      >
         {/* Image Side */}
         <div
           className={`lg:w-3/5 h-[35vh] lg:h-full p-2 md:p-6 lg:p-8 flex items-center justify-center relative flex-shrink-0 ${isStickerMode ? '' : 'bg-white'}`}
@@ -3008,6 +3375,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                 {sentBadge}
                 <h2 className="text-2xl md:text-5xl text-slate-900 font-bold">{t('kiosk.thankYouExcl')}</h2>
                 <p className="text-base md:text-xl text-slate-600">{t('kiosk.enjoyedExperience')}</p>
+                {thankYouReturnHint}
 
                 {galleryAvailable && (
                   <button

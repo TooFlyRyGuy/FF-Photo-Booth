@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase';
+import { decideCreditCheck, CREDIT_CHECK_TIMEOUT_MS, type CreditCheckStatus, type CreditRpcOutcome } from '../lib/creditCheck';
 
 export interface CreditBalance {
   subscription_credits: number;
@@ -165,38 +166,64 @@ export const getCreditTopupProducts = async (): Promise<CreditTopupProduct[]> =>
   return data || [];
 };
 
-export const checkCreditAvailability = async (userId: string, type: 'image' | 'event' = 'image'): Promise<{
+/**
+ * Checks whether the owner has credits. `status` tells "no credits" (the RPC answered) apart from
+ * "could not check" (network/RPC error or timeout), so a kiosk that loses Wi-Fi does not show OUT OF CREDITS.
+ * `available` stays for older callers and is true only when status is 'ok'.
+ */
+export const checkCreditAvailability = async (
+  userId: string,
+  type: 'image' | 'event' = 'image',
+  creditCost: number = 1
+): Promise<{
   available: boolean;
+  status: CreditCheckStatus;
   remaining: number;
-  breakdown: CreditBalance;
   reason?: string;
 }> => {
   console.log('🔍 checkCreditAvailability called:', { userId, type });
 
-  const balance = await getCreditBalance(userId);
-  console.log('💰 Credit balance fetched:', balance);
+  let outcome: CreditRpcOutcome;
+  if (!userId) {
+    outcome = { error: new Error('Missing userId') };
+  } else {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CREDIT_CHECK_TIMEOUT_MS);
+    try {
+      const { data, error } = await supabase
+        .rpc('get_user_credit_balance', { p_user_id: userId })
+        .abortSignal(controller.signal)
+        .maybeSingle();
+      outcome = { data: data as CreditRpcOutcome['data'], error: error ?? undefined };
+    } catch (thrown) {
+      outcome = { thrown };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
-  const creditsToCheck = type === 'image' ? balance.image_credits : balance.event_credits;
-  console.log('✅ Credits to check:', { type, creditsToCheck });
+  const decision = decideCreditCheck(outcome, type, creditCost);
+  console.log('💰 Credit check:', { type, ...decision, error: outcome.error ?? outcome.thrown });
 
-  if (creditsToCheck <= 0) {
-    console.log('❌ No credits available');
+  if (decision.status === 'error') {
     return {
       available: false,
+      status: 'error',
       remaining: 0,
-      breakdown: balance,
+      reason: 'Could not check credits (connection issue). Please try again.',
+    };
+  }
+  if (decision.status === 'no-credits') {
+    return {
+      available: false,
+      status: 'no-credits',
+      remaining: decision.remaining,
       reason: type === 'image'
         ? 'No image credits available. Please purchase credits or upgrade your plan.'
         : 'No event credits available. Please purchase an event pass.',
     };
   }
-
-  console.log('✅ Credits available:', creditsToCheck);
-  return {
-    available: true,
-    remaining: creditsToCheck,
-    breakdown: balance,
-  };
+  return { available: true, status: 'ok', remaining: decision.remaining };
 };
 
 export const getTotalCredits = async (userId: string): Promise<number> => {
@@ -267,5 +294,21 @@ export const finishEventCreditReservation = async (reservationId: string, succes
 
   return data === true;
 };
+
+/** Best-effort usage log for events marked unlimited_credits. No-ops if Fun has not added the RPC yet. */
+export const logBypassedEventCreditUsage = async (eventId: string, amount: number): Promise<void> => {
+  try {
+    const { error } = await supabase.rpc('log_bypassed_event_credit_usage', {
+      p_event_id: eventId,
+      p_amount: amount,
+    });
+    if (error) {
+      console.warn('Bypassed credit usage was not logged (RPC may not exist yet):', error.message);
+    }
+  } catch (err) {
+    console.warn('Bypassed credit usage was not logged:', err);
+  }
+};
+
 
 export { eventLimitBlocks } from '../lib/eventCredits';

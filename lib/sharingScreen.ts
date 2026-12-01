@@ -43,10 +43,19 @@ export function sharingCountdownShouldTick(input: {
   view: string;
   sharingScreenTimeout?: number | null;
   shareUrl?: string | null;
+  /** Pause while a guest is typing in an email/phone field. */
+  inputFocused?: boolean;
+  /** Pause while a share sheet (email, SMS, QR, etc.) is open. */
+  sheetOpen?: boolean;
 }): boolean {
   if (!showSharingCountdown(input)) return false;
-  return Boolean(input.shareUrl);
+  if (!input.shareUrl) return false;
+  if (input.inputFocused || input.sheetOpen) return false;
+  return true;
 }
+
+/** Seconds the Thank You screen stays visible before returning to start. */
+export const THANK_YOU_HOLD_SECONDS = 5;
 
 /** Event editor input: keep "no timeout" as 0, otherwise clamp to 5..120. */
 export function normalizeSharingTimeoutInput(raw: string): number {

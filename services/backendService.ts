@@ -85,7 +85,7 @@ const EVENT_SETTINGS_COLUMNS = [
   'kiosk_languages', 'hide_language_selector', 'default_kiosk_language', 'fullscreen_enabled', 'kiosk_passcode',
   'disclaimer_enabled', 'disclaimer_text', 'timezone', 'image_resolution', 'gemini_model', 'private_sharing_mode',
   'skip_clean_version', 'photo_retention_days', 'sharing_screen_timeout', 'enabled_modes', 'analytics_reset_at',
-  'credit_limit', 'credits_used',
+  'credit_limit', 'credits_used', 'unlimited_credits',
   'print_enabled', 'print_paper_size', 'print_cut', 'print_delivery', 'print_max_copies', 'print_event_limit',
 ];
 const EVENT_IMAGE_COLUMN_LIST = Object.values(EVENT_IMAGE_COLUMNS);
@@ -788,6 +788,7 @@ export const getEvents = async (skipCache: boolean = false, includePrompts: bool
       enabledModes: (event as any).enabled_modes || ['photo'],
       creditLimit: (event as any).credit_limit ?? null,
       creditsUsed: (event as any).credits_used ?? 0,
+      unlimitedCredits: (event as any).unlimited_credits === true,
     });
   }
 
@@ -878,6 +879,7 @@ const mapEventDataToEvent = (eventData: any, prompts: Prompt[] = []): Event => {
     analyticsResetAt: eventData.analytics_reset_at ?? null,
     creditLimit: eventData.credit_limit ?? null,
     creditsUsed: eventData.credits_used ?? 0,
+    unlimitedCredits: eventData.unlimited_credits === true,
     ...readEventPrintSettings(eventData),
   };
 };
@@ -1059,7 +1061,7 @@ export const getPromptById = async (promptId: string): Promise<Prompt> => {
  * - Nothing is re-read afterwards. The returned event is the one passed in (plus the new id / hosted URLs).
  * `options.newEventId` lets the editor upload images under the id a new event will get.
  */
-export const saveEvent = async (event: Event, options: { newEventId?: string } = {}): Promise<Event> => {
+export const saveEvent = async (event: Event, options: { newEventId?: string; writeUnlimitedCredits?: boolean } = {}): Promise<Event> => {
   const userId = await getUserId();
 
   if (!userId) {
@@ -1131,6 +1133,12 @@ export const saveEvent = async (event: Event, options: { newEventId?: string } =
     credit_limit: event.creditLimit ?? null,
   };
 
+  // Only platform admins may write this flag. Omit it otherwise so a non-admin
+  // save cannot flip it, and so we can retry without it if the column is not in the DB yet.
+  if (options.writeUnlimitedCredits) {
+    eventData.unlimited_credits = event.unlimitedCredits === true;
+  }
+
   const printColumns = eventPrintColumns(readEventPrintSettings(event));
 
   // Images: host any leftover inline base64, then keep only the columns that changed.
@@ -1152,10 +1160,16 @@ export const saveEvent = async (event: Event, options: { newEventId?: string } =
   let eventId = event.id;
 
   if (isUpdate) {
-    const { error } = await supabase
+    let { error } = await supabase
       .from('events')
       .update(eventData)
       .eq('id', event.id);
+
+    if (error && isMissingColumnError(error) && 'unlimited_credits' in eventData) {
+      console.warn('unlimited_credits column is not in the database yet; saving without it:', error.message);
+      delete eventData.unlimited_credits;
+      ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
+    }
 
     if (error) {
       throw new Error(`Failed to update event: ${error.message}`);
@@ -1165,11 +1179,21 @@ export const saveEvent = async (event: Event, options: { newEventId?: string } =
     eventData.user_id = userId;
     eventData.created_by = userId;
 
-    const { data: newEvent, error } = await supabase
+    let { data: newEvent, error } = await supabase
       .from('events')
       .insert([eventData])
       .select('id')
       .single();
+
+    if (error && isMissingColumnError(error) && 'unlimited_credits' in eventData) {
+      console.warn('unlimited_credits column is not in the database yet; saving without it:', error.message);
+      delete eventData.unlimited_credits;
+      ({ data: newEvent, error } = await supabase
+        .from('events')
+        .insert([eventData])
+        .select('id')
+        .single());
+    }
 
     if (error) {
       throw new Error(`Failed to create event: ${error.message}`);
@@ -2004,6 +2028,7 @@ export const duplicateEvent = async (eventId: string): Promise<Event> => {
     smugmugGalleryUrl: '',
     startDatetime: null,
     endDatetime: null,
+    unlimitedCredits: false,
   };
 
   const savedEvent = await saveEvent(duplicatedEvent);
@@ -2540,6 +2565,7 @@ export const getAllEvents = async (): Promise<Event[]> => {
       sharingScreenTimeout: e.sharing_screen_timeout ?? 30,
       creditLimit: e.credit_limit ?? null,
       creditsUsed: e.credits_used ?? 0,
+      unlimitedCredits: e.unlimited_credits === true,
     };
   });
 };
