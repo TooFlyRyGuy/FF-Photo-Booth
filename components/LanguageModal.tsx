@@ -39,7 +39,7 @@ const KIOSK_TEXT_GROUPS: KioskTextGroup[] = [
   },
   {
     label: 'Processing',
-    keys: ['kiosk.creatingMagic', 'kiosk.applyingStyle', 'kiosk.uploadingImage', 'kiosk.personalizingPrompt', 'kiosk.generatingAIImage', 'kiosk.cuttingOutSticker', 'kiosk.applyingFinishingTouches', 'kiosk.queueWhileCreating', 'kiosk.queuedSend', 'kiosk.invalidEmail', 'kiosk.send'],
+    keys: ['kiosk.creatingMagic', 'kiosk.applyingStyle', 'kiosk.uploadingImage', 'kiosk.personalizingPrompt', 'kiosk.generatingAIImage', 'kiosk.cuttingOutSticker', 'kiosk.applyingFinishingTouches', 'kiosk.queueWhileCreating', 'kiosk.photoReadySendWhenDone', 'kiosk.queuedSend', 'kiosk.invalidEmail', 'kiosk.send'],
   },
   {
     label: 'Review',

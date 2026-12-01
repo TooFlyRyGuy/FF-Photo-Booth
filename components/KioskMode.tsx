@@ -26,6 +26,7 @@ import { getTimezoneAbbreviation } from '../services/timezoneService';
 import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingCountdownShouldTick, sharingTimeoutSeconds, showSharingCountdown, showStartOverControls, THANK_YOU_HOLD_SECONDS, type SharingLayout } from '../lib/sharingScreen';
 import { canRestoreRecentPhoto, recentPhotoRemainingMs, snapshotRecentKioskPhoto, type RecentKioskPhoto } from '../lib/recentKioskPhotos';
 import { CAMERA_TAP_GUARD_MS, shouldStartCaptureFromCameraTap } from '../lib/kioskCameraCapture';
+import { QUEUE_HOLD_IDLE_MS, shouldHoldProcessingForQueueInput } from '../lib/kioskQueueHold';
 
 interface KioskProps {
   event: Event;
@@ -192,6 +193,24 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const intentionalExitRef = useRef(false);
   const [smsQueued, setSmsQueued] = useState(false);
   const [emailQueued, setEmailQueued] = useState(false);
+  const smsQueuedRef = useRef(false);
+  const emailQueuedRef = useRef(false);
+  const phoneNumberRef = useRef('');
+  const emailAddressRef = useRef('');
+  const queueInputFocusedRef = useRef(false);
+  const queueActivityAtRef = useRef(0);
+  const [queueInputFocused, setQueueInputFocused] = useState(false);
+  const [queueActivityAt, setQueueActivityAt] = useState(0);
+  smsQueuedRef.current = smsQueued;
+  emailQueuedRef.current = emailQueued;
+  phoneNumberRef.current = phoneNumber;
+  emailAddressRef.current = emailAddress;
+  queueInputFocusedRef.current = queueInputFocused;
+  const markQueueActivity = () => {
+    const now = Date.now();
+    queueActivityAtRef.current = now;
+    setQueueActivityAt(now);
+  };
   const [smsSent, setSmsSent] = useState(false);
   const [emailSent, setEmailSent] = useState(false);
   const [whatsappSent, setWhatsappSent] = useState(false);
@@ -725,7 +744,16 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setPrintFeedback(autoPrint ? 'sending' : 'idle');
       setPrintFeedbackText('');
       setDeliveryCountdown(sharingTimeout);
-      setView('result');
+      if (!shouldHoldProcessingForQueueInput({
+        phoneTyped: phoneNumberRef.current,
+        emailTyped: emailAddressRef.current,
+        inputFocused: queueInputFocusedRef.current,
+        smsQueued: smsQueuedRef.current,
+        emailQueued: emailQueuedRef.current,
+        msSinceLastInputActivity: Date.now() - queueActivityAtRef.current,
+      })) {
+        setView('result');
+      }
 
       // The background save owns the reservation from here, so the catch below can't refund a photo
       // the guest is already looking at.
@@ -1664,6 +1692,30 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       }
     });
   }, [smsQueued, emailQueued, shareUrl, generatedImageId, phoneNumber, emailAddress, view, event.id, event.smsEnabled, event.emailEnabled, sharingTimeout, t]);
+
+  // If generation finished while the guest was entering a phone or email, stay on
+  // processing until they send, clear the field, or have been idle for 60 seconds.
+  useEffect(() => {
+    if (view !== 'processing' || !finalImage) return;
+    const msSince = Date.now() - queueActivityAtRef.current;
+    if (shouldHoldProcessingForQueueInput({
+      phoneTyped: phoneNumber,
+      emailTyped: emailAddress,
+      inputFocused: queueInputFocused,
+      smsQueued,
+      emailQueued,
+      msSinceLastInputActivity: msSince,
+    })) {
+      const remaining = QUEUE_HOLD_IDLE_MS - msSince;
+      const timer = setTimeout(() => {
+        setDeliveryCountdown(sharingTimeout);
+        setView((current) => (current === 'processing' ? 'result' : current));
+      }, Math.max(0, remaining));
+      return () => clearTimeout(timer);
+    }
+    setDeliveryCountdown(sharingTimeout);
+    setView('result');
+  }, [view, finalImage, phoneNumber, emailAddress, smsQueued, emailQueued, queueInputFocused, queueActivityAt, sharingTimeout]);
 
   const handlePrint = async (copies: number, imageId?: string) => {
     const settings = readEventPrintSettings(event);
@@ -2677,27 +2729,31 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       <div className="h-[100dvh] w-full overflow-y-auto bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 text-slate-900">
       <div className="min-h-full flex flex-col items-center justify-center space-y-4 md:space-y-8 px-4 py-6">
         <div className="relative h-32 w-32 md:h-48 md:w-48">
-          <div
-            className="absolute inset-0 rounded-full border-4 animate-spin"
-            style={{
-              borderTopColor: colors.primary,
-              borderRightColor: 'transparent',
-              borderBottomColor: colors.accent,
-              borderLeftColor: 'transparent',
-            }}
-          />
-          <div className="absolute inset-2 rounded-full overflow-hidden">
+          {!finalImage && (
+            <div
+              className="absolute inset-0 rounded-full border-4 animate-spin"
+              style={{
+                borderTopColor: colors.primary,
+                borderRightColor: 'transparent',
+                borderBottomColor: colors.accent,
+                borderLeftColor: 'transparent',
+              }}
+            />
+          )}
+          <div className={`absolute inset-2 rounded-full overflow-hidden ${finalImage ? 'ring-2 ring-white shadow-lg' : ''}`}>
             <img
-              src={capturedImage || ''}
-              className="w-full h-full object-cover opacity-50 grayscale"
-              alt="original"
+              src={finalImage || capturedImage || ''}
+              className={`w-full h-full object-cover ${finalImage ? '' : 'opacity-50 grayscale'}`}
+              alt={finalImage ? 'result' : 'original'}
             />
           </div>
         </div>
-        <h2 className="text-2xl md:text-4xl font-display animate-pulse text-center" style={{ color: colors.secondary }}>{t('kiosk.creatingMagic')}</h2>
-        <p className="text-sm md:text-base text-slate-600 text-center">
-          {uploadProgress || t('kiosk.applyingStyle', { style: getPromptDisplayName(selectedPrompt!) })}
-        </p>
+        <h2 className={`text-2xl md:text-4xl font-display text-center ${finalImage ? '' : 'animate-pulse'}`} style={{ color: colors.secondary }}>{finalImage ? t('kiosk.photoReadySendWhenDone') : t('kiosk.creatingMagic')}</h2>
+        {!finalImage && (
+          <p className="text-sm md:text-base text-slate-600 text-center">
+            {uploadProgress || t('kiosk.applyingStyle', { style: getPromptDisplayName(selectedPrompt!) })}
+          </p>
+        )}
         {(smsOn || emailOn) && (
           <div className="w-full max-w-md space-y-4 rounded-2xl border-2 border-slate-300 bg-white p-4 shadow-lg">
             {smsOn && (
@@ -2710,13 +2766,14 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   <input
                     type="tel"
                     value={phoneNumber}
-                    onChange={(e) => { setPhoneNumber(e.target.value); setSmsQueued(false); }}
+                    onChange={(e) => { setPhoneNumber(e.target.value); setSmsQueued(false); markQueueActivity(); }}
                     placeholder="(555) 123-4567"
                     aria-label={t('kiosk.sms')}
                     className="min-w-0 flex-1 bg-white border-2 border-slate-300 rounded-xl px-4 py-3 text-base text-slate-900 focus:outline-none placeholder-slate-400 font-mono min-h-[44px]"
                     style={{ borderColor: phoneNumber ? colors.accent : undefined }}
-                    onFocus={(e) => e.currentTarget.style.borderColor = colors.accent}
+                    onFocus={(e) => { setQueueInputFocused(true); markQueueActivity(); e.currentTarget.style.borderColor = colors.accent; }}
                     onBlur={(e) => {
+                      setQueueInputFocused(false);
                       if (!phoneNumber) e.currentTarget.style.borderColor = '';
                     }}
                   />
@@ -2745,14 +2802,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   <input
                     type="email"
                     value={emailAddress}
-                    onChange={(e) => { setEmailAddress(e.target.value); setEmailQueued(false); }}
+                    onChange={(e) => { setEmailAddress(e.target.value); setEmailQueued(false); markQueueActivity(); }}
                     placeholder="your@email.com"
                     aria-label={t('kiosk.email')}
                     aria-invalid={emailInvalid}
                     className="min-w-0 flex-1 bg-white border-2 border-slate-300 rounded-xl px-4 py-3 text-base text-slate-900 focus:outline-none placeholder-slate-400 min-h-[44px]"
                     style={{ borderColor: emailInvalid ? '#dc2626' : emailAddress ? colors.accent : undefined }}
-                    onFocus={(e) => e.currentTarget.style.borderColor = colors.accent}
+                    onFocus={(e) => { setQueueInputFocused(true); markQueueActivity(); e.currentTarget.style.borderColor = colors.accent; }}
                     onBlur={(e) => {
+                      setQueueInputFocused(false);
                       if (!emailAddress) e.currentTarget.style.borderColor = '';
                       else if (emailInvalid) e.currentTarget.style.borderColor = '#dc2626';
                     }}
