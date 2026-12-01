@@ -2047,20 +2047,23 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   {deviceLimitRemaining} of {event.maxPhotosPerDevice} {event.maxPhotosPerDevice === 1 ? t('kiosk.photoRemaining') : t('kiosk.photosRemaining')}
                 </p>
               )}
-              {canRestoreRecentPhoto(recentPhoto) && (
-                <div className="pt-4" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    onClick={handleShareLastPhoto}
-                    className="px-6 py-3 rounded-full bg-white border-2 border-slate-300 text-slate-900 font-bold text-sm md:text-lg min-h-[44px] shadow-sm hover:bg-slate-50"
-                  >
-                    {t('kiosk.shareLastPhoto')}
-                  </button>
-                </div>
-              )}
             </>
           )}
         </div>
+        {!isCheckingCredits && canRestoreRecentPhoto(recentPhoto) && (
+          <div
+            className="absolute bottom-4 right-4 md:bottom-10 md:right-10 z-50 pb-[env(safe-area-inset-bottom)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={handleShareLastPhoto}
+              className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4 min-h-[44px] min-w-[44px] inline-flex items-center justify-end"
+            >
+              {t('kiosk.shareLastPhoto')}
+            </button>
+          </div>
+        )}
         <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50 flex flex-col items-start gap-2">
           {eventLanguages.length > 1 && !event.hideLanguageSelector && (
             <div onClick={(e) => e.stopPropagation()}>

@@ -61,6 +61,8 @@ test('the kiosk keeps one in-memory last photo and restores it to the share scre
   assert.doesNotMatch(kiosk, /restore-last-photo/);
   assert.doesNotMatch(kiosk, /localStorage\.[gs]etItem\([^)]*recent/i);
   assert.match(kiosk, /recentPhotoRemainingMs/);
+  assert.match(kiosk, /bottom-4 right-4 md:bottom-10 md:right-10/);
+  assert.match(kiosk, /min-h-\[44px\]/);
 });
 
 test('share last photo and need-more-time strings exist in all 8 languages', () => {
