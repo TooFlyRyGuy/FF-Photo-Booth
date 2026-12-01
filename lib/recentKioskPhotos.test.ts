@@ -51,20 +51,22 @@ test('a new snapshot replaces the previous photo', () => {
   assert.equal(canRestoreRecentPhoto(second, 2), true);
 });
 
-test('the kiosk keeps one in-memory last photo, restores it to the share screen, and gates with the kiosk passcode', () => {
+test('the kiosk keeps one in-memory last photo and restores it to the share screen without a passcode', () => {
   const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
   assert.match(kiosk, /snapshotRecentKioskPhoto/);
   assert.match(kiosk, /canRestoreRecentPhoto/);
   assert.match(kiosk, /setView\('result'\)/);
-  assert.match(kiosk, /passcodeAction === 'restore-last-photo'/);
   assert.match(kiosk, /t\('kiosk.shareLastPhoto'\)/);
+  assert.match(kiosk, /const handleShareLastPhoto[\s\S]*restoreRecentPhoto\(\);/);
+  assert.doesNotMatch(kiosk, /restore-last-photo/);
   assert.doesNotMatch(kiosk, /localStorage\.[gs]etItem\([^)]*recent/i);
   assert.match(kiosk, /recentPhotoRemainingMs/);
 });
 
 test('share last photo and need-more-time strings exist in all 8 languages', () => {
   const i18n = readFileSync(new URL('./i18n.tsx', import.meta.url), 'utf8');
-  for (const key of ['kiosk.needMoreTime', 'kiosk.shareLastPhoto', 'kiosk.enterPasscodeToShareLast']) {
+  for (const key of ['kiosk.needMoreTime', 'kiosk.shareLastPhoto']) {
     assert.equal(i18n.split(`'${key}':`).length - 1, 8, `${key} has all 8 languages`);
   }
+  assert.equal(i18n.split("'kiosk.enterPasscodeToShareLast':").length - 1, 0, 'unused passcode-to-share key is removed');
 });
