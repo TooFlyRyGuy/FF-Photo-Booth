@@ -11,6 +11,7 @@ import {
   sharingTimeoutSeconds,
   showSharingCountdown,
   showStartOverControls,
+  THANK_YOU_HOLD_SECONDS,
 } from './sharingScreen.ts';
 
 test('missing timeout keeps the 30 second default', () => {
@@ -73,6 +74,21 @@ test('countdown ticking is paused until the share link is ready', () => {
   assert.equal(sharingCountdownShouldTick({ view: 'camera', sharingScreenTimeout: 55, shareUrl: 'https://example.com/p' }), false);
 });
 
+test('countdown ticking pauses while an email or phone field is focused or a share sheet is open', () => {
+  const ready = { view: 'result', sharingScreenTimeout: 30, shareUrl: 'https://example.com/p' };
+  assert.equal(sharingCountdownShouldTick(ready), true);
+  assert.equal(sharingCountdownShouldTick({ ...ready, inputFocused: true }), false);
+  assert.equal(sharingCountdownShouldTick({ ...ready, sheetOpen: true }), false);
+  assert.equal(sharingCountdownShouldTick({ ...ready, inputFocused: true, sheetOpen: true }), false);
+  assert.equal(sharingCountdownShouldTick({ ...ready, inputFocused: false, sheetOpen: false }), true);
+  assert.equal(sharingCountdownShouldTick({ ...ready, view: 'delivery', sheetOpen: true }), false);
+});
+
+test('thank-you hold is a short auto-return, not a second full sharing timeout', () => {
+  assert.equal(THANK_YOU_HOLD_SECONDS, 5);
+  assert.ok(THANK_YOU_HOLD_SECONDS < 30);
+});
+
 test('kiosk countdown does not run when there is no timeout', () => {
   const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
   const i = kiosk.indexOf('// Handle sharing/Sent countdown');
@@ -97,6 +113,18 @@ test('kiosk shows the countdown on sharing and Sent layouts and resets it at the
   assert.match(snippet, /renderCountdown\('text-xs md:text-sm text-slate-500'\)/);
   // Touch footer already renders the countdown for portrait and landscape.
   assert.match(kiosk, /renderCountdown\('text-xs md:text-sm text-slate-500'\)/);
+});
+
+test('kiosk pauses the share countdown during typing or an open sheet, and resets it on activity', () => {
+  const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
+  assert.match(kiosk, /inputFocused:\s*shareInputFocused/);
+  assert.match(kiosk, /sheetOpen:\s*activeSheet !== null/);
+  assert.match(kiosk, /t\('kiosk.needMoreTime'\)/);
+  assert.match(kiosk, /onPointerDown=\{view === 'thank-you' \? undefined : bumpShareActivity\}/);
+  assert.match(kiosk, /THANK_YOU_HOLD_SECONDS/);
+  const thank = kiosk.indexOf('// Auto-return from Thank You');
+  assert.ok(thank >= 0, 'thank-you auto-return effect is present');
+  assert.match(kiosk.slice(thank, thank + 800), /resetKiosk\(\)/);
 });
 
 import { pickShareButtonColors, readableTextColor, relativeLuminance, SHARE_BUTTON_FALLBACK_BG } from './sharingScreen.ts';
