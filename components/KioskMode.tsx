@@ -179,7 +179,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [showPasscodePrompt, setShowPasscodePrompt] = useState(false);
   const [passcodeInput, setPasscodeInput] = useState('');
   const [passcodeError, setPasscodeError] = useState(false);
-  const [passcodeAction, setPasscodeAction] = useState<'exit' | 'fullscreen' | 'restore-last-photo'>('exit');
+  const [passcodeAction, setPasscodeAction] = useState<'exit' | 'fullscreen'>('exit');
   const [shareInputFocused, setShareInputFocused] = useState(false);
   const [recentPhoto, setRecentPhoto] = useState<RecentKioskPhoto | null>(null);
   const recentPhotoRef = useRef<RecentKioskPhoto | null>(null);
@@ -1195,14 +1195,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setRecentPhoto(null);
       return;
     }
-    if (hasPasscode) {
-      setPasscodeAction('restore-last-photo');
-      setPasscodeInput('');
-      setPasscodeError(false);
-      setShowPasscodePrompt(true);
-    } else {
-      restoreRecentPhoto();
-    }
+    // Open to guests: never prompt for the kiosk passcode.
+    restoreRecentPhoto();
   };
 
   const handleDownload = async () => {
@@ -3369,8 +3363,6 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         intentionalExitRef.current = true;
         exitFullscreen();
         onExit();
-      } else if (passcodeAction === 'restore-last-photo') {
-        restoreRecentPhoto();
       }
     } else {
       setPasscodeError(true);
@@ -3413,7 +3405,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                 <X size={20} />
               </button>
             </div>
-            <p className="text-sm text-slate-600">{t(passcodeAction === 'restore-last-photo' ? 'kiosk.enterPasscodeToShareLast' : 'kiosk.enterPasscodeDesc')}</p>
+            <p className="text-sm text-slate-600">{t('kiosk.enterPasscodeDesc')}</p>
             <input
               type="password"
               inputMode="numeric"
