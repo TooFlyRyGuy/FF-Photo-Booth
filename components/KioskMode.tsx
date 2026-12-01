@@ -25,6 +25,7 @@ import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStat
 import { getTimezoneAbbreviation } from '../services/timezoneService';
 import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingCountdownShouldTick, sharingTimeoutSeconds, showSharingCountdown, showStartOverControls, THANK_YOU_HOLD_SECONDS, type SharingLayout } from '../lib/sharingScreen';
 import { canRestoreRecentPhoto, recentPhotoRemainingMs, snapshotRecentKioskPhoto, type RecentKioskPhoto } from '../lib/recentKioskPhotos';
+import { CAMERA_TAP_GUARD_MS, shouldStartCaptureFromCameraTap } from '../lib/kioskCameraCapture';
 
 interface KioskProps {
   event: Event;
@@ -220,7 +221,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const kioskContainerRef = useRef<HTMLDivElement>(null);
+  const cameraEnteredAtRef = useRef(0);
+  const takePhotoInFlightRef = useRef(false);
   const [countdown, setCountdown] = useState<number | null>(null);
+  const [cameraReady, setCameraReady] = useState(false);
+  const [cameraError, setCameraError] = useState(false);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [isCheckingCredits, setIsCheckingCredits] = useState(false);
   // Counts connection retries on the 'credit-retry' screen (drives the 2s/4s/8s... backoff).
@@ -407,15 +412,20 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
   // --- CAMERA LOGIC ---
   const startCamera = useCallback(async () => {
+    setCameraReady(false);
+    setCameraError(false);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: 1280, height: 720, facingMode: facingMode }
       });
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
+        setCameraReady(true);
       }
     } catch (err) {
       console.error("Camera Error", err);
+      setCameraError(true);
+      setCameraReady(false);
       setErrorMsg("Camera access denied.");
     }
   }, [facingMode]);
@@ -433,6 +443,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   }, [stopCamera]);
 
   const takePhoto = () => {
+    if (takePhotoInFlightRef.current) return;
+    takePhotoInFlightRef.current = true;
     setCountdown(3);
     let count = 3;
     const interval = setInterval(() => {
@@ -441,9 +453,23 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       if (count === 0) {
         clearInterval(interval);
         setCountdown(null);
+        takePhotoInFlightRef.current = false;
         captureFrame();
       }
     }, 1000);
+  };
+
+  const handleCameraBackgroundTap = (e: React.MouseEvent) => {
+    if (!shouldStartCaptureFromCameraTap({
+      view,
+      countdownActive: countdown !== null || takePhotoInFlightRef.current,
+      cameraReady,
+      cameraError,
+      msSinceViewEntered: Date.now() - cameraEnteredAtRef.current,
+      target: e.target,
+      guardMs: CAMERA_TAP_GUARD_MS,
+    })) return;
+    takePhoto();
   };
 
   const captureFrame = () => {
@@ -1372,7 +1398,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
   // Start camera when entering camera view or when facingMode changes
   useEffect(() => {
-    if (view === 'camera') startCamera();
+    if (view !== 'camera') return;
+    cameraEnteredAtRef.current = Date.now();
+    takePhotoInFlightRef.current = false;
+    startCamera();
   }, [view, facingMode, startCamera]);
 
   // Handle sharing/Sent countdown (a 0 timeout means "no timeout": the screen waits for Start Over).
@@ -2541,7 +2570,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     };
 
     return (
-      <div className="h-[100dvh] w-full bg-black relative flex flex-col items-center justify-center overflow-hidden">
+      <div
+        className="h-[100dvh] w-full bg-black relative flex flex-col items-center justify-center overflow-hidden"
+        onClick={handleCameraBackgroundTap}
+      >
         <video
           ref={videoRef}
           autoPlay
@@ -2575,6 +2607,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           </div>
         </div>
 
+        {cameraError && !countdown && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-6 pointer-events-none">
+            <p className="text-white text-center text-lg md:text-2xl font-semibold">{t('kiosk.cameraAccessDenied')}</p>
+          </div>
+        )}
+
         {countdown && (
           <div className="absolute inset-0 flex items-center justify-center bg-black/40 z-50">
             <span className="text-[200px] font-bold text-white animate-ping">{countdown}</span>
@@ -2592,7 +2630,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           </button>
         </div>
 
-        <div className="fixed bottom-20 md:bottom-24 left-0 right-0 z-40 flex justify-center gap-4 md:gap-8 items-center px-4">
+        <div className="fixed bottom-20 md:bottom-24 left-0 right-0 z-40 flex flex-col items-center gap-3 px-4">
+          {cameraReady && !cameraError && !countdown && (
+            <p className="text-white text-sm md:text-base font-semibold drop-shadow pointer-events-none">
+              {t('kiosk.tapAnywhereToTakePhoto')}
+            </p>
+          )}
+          <div className="flex justify-center gap-4 md:gap-8 items-center">
            <button
              onClick={() => {
                stopCamera();
@@ -2609,7 +2653,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
            </button>
            <button
              onClick={takePhoto}
-             disabled={!!countdown}
+             disabled={!!countdown || !cameraReady || cameraError}
              className="h-16 w-16 md:h-24 md:w-24 rounded-full border-4 md:border-8 active:scale-95 transition-transform"
              style={{
                backgroundColor: 'white',
@@ -2617,6 +2661,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                boxShadow: `0 0 30px ${colors.primary}80`,
              }}
            />
+          </div>
         </div>
       </div>
     );

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --test lib/kioskPromptFlow.test.ts lib/eventAnalytics.test.ts services/timezoneService.test.ts lib/stickerKey.test.ts lib/overlayResolve.test.ts lib/creditSecurity.test.ts lib/eventCredits.test.ts lib/creditCheck.test.ts lib/printStation.test.ts lib/smugmugImage.test.ts lib/kioskSend.test.ts lib/sharingScreen.test.ts lib/recentKioskPhotos.test.ts lib/asyncAction.test.ts lib/promptVariables.test.ts lib/eventAssets.test.ts lib/eventList.test.ts lib/overlayCache.test.ts lib/retry.test.ts lib/kioskSpeed.test.ts supabase/functions/gemini-generate-image/inlineImages.test.ts"
+    "test": "node --experimental-strip-types --test lib/kioskPromptFlow.test.ts lib/eventAnalytics.test.ts services/timezoneService.test.ts lib/stickerKey.test.ts lib/overlayResolve.test.ts lib/creditSecurity.test.ts lib/eventCredits.test.ts lib/creditCheck.test.ts lib/printStation.test.ts lib/smugmugImage.test.ts lib/kioskSend.test.ts lib/sharingScreen.test.ts lib/recentKioskPhotos.test.ts lib/kioskCameraCapture.test.ts lib/asyncAction.test.ts lib/promptVariables.test.ts lib/eventAssets.test.ts lib/eventList.test.ts lib/overlayCache.test.ts lib/retry.test.ts lib/kioskSpeed.test.ts supabase/functions/gemini-generate-image/inlineImages.test.ts"
   },
   "dependencies": {
     "@google/genai": "^1.32.0",

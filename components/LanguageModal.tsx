@@ -35,7 +35,7 @@ const KIOSK_TEXT_GROUPS: KioskTextGroup[] = [
   },
   {
     label: 'Camera',
-    keys: ['kiosk.switchCamera', 'kiosk.switchToFront', 'kiosk.back'],
+    keys: ['kiosk.switchCamera', 'kiosk.switchToFront', 'kiosk.tapAnywhereToTakePhoto', 'kiosk.cameraAccessDenied', 'kiosk.back'],
   },
   {
     label: 'Processing',

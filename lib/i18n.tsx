@@ -63,6 +63,8 @@ const enUS: TranslationDict = {
   // Kiosk - Camera
   'kiosk.switchCamera': 'Switch to back camera',
   'kiosk.switchToFront': 'Switch to front camera',
+  'kiosk.tapAnywhereToTakePhoto': 'Tap anywhere to take the photo',
+  'kiosk.cameraAccessDenied': 'Camera access denied.',
 
   // Kiosk - Processing
   'kiosk.creatingMagic': 'Creating Magic...',
@@ -230,6 +232,8 @@ const es: TranslationDict = {
 
   'kiosk.switchCamera': 'Cambiar a cámara trasera',
   'kiosk.switchToFront': 'Cambiar a cámara frontal',
+  'kiosk.tapAnywhereToTakePhoto': 'Toca en cualquier lugar para tomar la foto',
+  'kiosk.cameraAccessDenied': 'Acceso a la cámara denegado.',
 
   'kiosk.creatingMagic': 'Creando Magia...',
   'kiosk.applyingStyle': 'Aplicando estilo {style}',
@@ -387,6 +391,8 @@ const fr: TranslationDict = {
 
   'kiosk.switchCamera': 'Passer à la caméra arrière',
   'kiosk.switchToFront': 'Passer à la caméra frontale',
+  'kiosk.tapAnywhereToTakePhoto': 'Appuyez n\'importe où pour prendre la photo',
+  'kiosk.cameraAccessDenied': 'Accès à la caméra refusé.',
 
   'kiosk.creatingMagic': 'Création de Magie...',
   'kiosk.applyingStyle': 'Application du style {style}',
@@ -544,6 +550,8 @@ const de: TranslationDict = {
 
   'kiosk.switchCamera': 'Zur Rückkamera wechseln',
   'kiosk.switchToFront': 'Zur Frontkamera wechseln',
+  'kiosk.tapAnywhereToTakePhoto': 'Tippen Sie irgendwo, um das Foto aufzunehmen',
+  'kiosk.cameraAccessDenied': 'Kamerazugriff verweigert.',
 
   'kiosk.creatingMagic': 'Magie wird erschaffen...',
   'kiosk.applyingStyle': 'Stil {style} wird angewendet',
@@ -701,6 +709,8 @@ const pt: TranslationDict = {
 
   'kiosk.switchCamera': 'Mudar para câmara traseira',
   'kiosk.switchToFront': 'Mudar para câmara frontal',
+  'kiosk.tapAnywhereToTakePhoto': 'Toque em qualquer lugar para tirar a foto',
+  'kiosk.cameraAccessDenied': 'Acesso à câmara recusado.',
 
   'kiosk.creatingMagic': 'A Criar Magia...',
   'kiosk.applyingStyle': 'A aplicar estilo {style}',
@@ -858,6 +868,8 @@ const zh: TranslationDict = {
 
   'kiosk.switchCamera': '切换到后置摄像头',
   'kiosk.switchToFront': '切换到前置摄像头',
+  'kiosk.tapAnywhereToTakePhoto': '点击屏幕任意位置拍照',
+  'kiosk.cameraAccessDenied': '无法使用相机。',
 
   'kiosk.creatingMagic': '正在创造魔法...',
   'kiosk.applyingStyle': '正在应用 {style} 风格',
@@ -1015,6 +1027,8 @@ const ja: TranslationDict = {
 
   'kiosk.switchCamera': '背面カメラに切り替え',
   'kiosk.switchToFront': '前面カメラに切り替え',
+  'kiosk.tapAnywhereToTakePhoto': '画面のどこかをタップして撮影',
+  'kiosk.cameraAccessDenied': 'カメラへのアクセスが拒否されました。',
 
   'kiosk.creatingMagic': '魔法を作成中...',
   'kiosk.applyingStyle': '{style}スタイルを適用中',
@@ -1172,6 +1186,8 @@ const ko: TranslationDict = {
 
   'kiosk.switchCamera': '후면 카메라로 전환',
   'kiosk.switchToFront': '전면 카메라로 전환',
+  'kiosk.tapAnywhereToTakePhoto': '화면 아무 곳이나 탭해서 촬영하세요',
+  'kiosk.cameraAccessDenied': '카메라 접근이 거부되었습니다.',
 
   'kiosk.creatingMagic': '마법을 만드는 중...',
   'kiosk.applyingStyle': '{style} 스타일 적용 중',
