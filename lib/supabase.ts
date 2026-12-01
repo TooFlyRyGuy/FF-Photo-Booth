@@ -82,6 +82,7 @@ export type Database = {
           analytics_reset_at: string | null;
           credit_limit: number | null;
           credits_used: number;
+          unlimited_credits?: boolean;
         };
         Insert: Omit<Database['public']['Tables']['events']['Row'], 'id' | 'created_at' | 'updated_at' | 'total_generations' | 'analytics_reset_at' | 'credits_used'>;
         Update: Partial<Database['public']['Tables']['events']['Insert']>;
