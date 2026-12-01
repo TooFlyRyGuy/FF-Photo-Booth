@@ -2047,45 +2047,51 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   {deviceLimitRemaining} of {event.maxPhotosPerDevice} {event.maxPhotosPerDevice === 1 ? t('kiosk.photoRemaining') : t('kiosk.photosRemaining')}
                 </p>
               )}
-              {canRestoreRecentPhoto(recentPhoto) && (
-                <div className="pt-4" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    onClick={handleShareLastPhoto}
-                    className="px-6 py-3 rounded-full bg-white border-2 border-slate-300 text-slate-900 font-bold text-sm md:text-lg min-h-[44px] shadow-sm hover:bg-slate-50"
-                  >
-                    {t('kiosk.shareLastPhoto')}
-                  </button>
-                </div>
-              )}
             </>
           )}
         </div>
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50 flex flex-col items-start gap-2">
-          {eventLanguages.length > 1 && !event.hideLanguageSelector && (
-            <div onClick={(e) => e.stopPropagation()}>
-              <div className="flex items-center gap-1.5 bg-white/80 backdrop-blur-sm rounded-full p-1 border border-slate-200 shadow-sm">
-                {eventLanguages.map((lang) => {
-                  const langOption = SUPPORTED_LANGUAGES.find(l => l.code === lang);
-                  return (
-                    <button
-                      key={lang}
-                      onClick={() => setKioskLanguage(lang)}
-                      className={`px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
-                        kioskLanguage === lang
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                      title={langOption?.label}
-                    >
-                      {langOption?.nativeLabel || lang}
-                    </button>
-                  );
-                })}
-              </div>
+        {!isCheckingCredits && canRestoreRecentPhoto(recentPhoto) && (
+          <div
+            className="absolute bottom-4 right-4 md:bottom-10 md:right-10 z-50 pb-[env(safe-area-inset-bottom)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={handleShareLastPhoto}
+              className="bg-white/80 backdrop-blur-sm border border-slate-200 shadow-sm rounded-full text-slate-600 hover:text-slate-900 hover:bg-white text-xs md:text-sm font-medium px-4 md:px-5 py-2.5 md:py-3 min-h-[44px] inline-flex items-center transition-colors"
+            >
+              {t('kiosk.shareLastPhoto')}
+            </button>
+          </div>
+        )}
+        {eventLanguages.length > 1 && !event.hideLanguageSelector && (
+          <div
+            className="absolute bottom-4 left-1/2 -translate-x-1/2 md:bottom-10 z-50 pb-[env(safe-area-inset-bottom)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-1.5 bg-white/80 backdrop-blur-sm rounded-full p-1 border border-slate-200 shadow-sm">
+              {eventLanguages.map((lang) => {
+                const langOption = SUPPORTED_LANGUAGES.find(l => l.code === lang);
+                return (
+                  <button
+                    key={lang}
+                    onClick={() => setKioskLanguage(lang)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-medium transition-all ${
+                      kioskLanguage === lang
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                    title={langOption?.label}
+                  >
+                    {langOption?.nativeLabel || lang}
+                  </button>
+                );
+              })}
             </div>
-          )}
-           <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">{t('kiosk.exitKiosk')}</button>
+          </div>
+        )}
+        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
+          <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">{t('kiosk.exitKiosk')}</button>
         </div>
       </div>
     );
