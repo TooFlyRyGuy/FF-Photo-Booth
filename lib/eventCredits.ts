@@ -22,3 +22,13 @@ export const parseCreditLimitInput = (value: string): number | null => {
   const n = parseInt(value, 10);
   return Number.isNaN(n) ? null : Math.max(0, n);
 };
+
+/**
+ * Admin-only per-event flag. Only an explicit `true` bypasses credit checks.
+ * Missing, undefined, null, or false keeps the normal account + event-cap behavior,
+ * including before the `unlimited_credits` column exists in the database.
+ */
+export const eventHasUnlimitedCredits = (
+  event: { unlimitedCredits?: boolean | null } | null | undefined
+): boolean => event?.unlimitedCredits === true;
+

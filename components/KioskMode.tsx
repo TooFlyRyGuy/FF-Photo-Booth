@@ -9,8 +9,8 @@ import { uploadToSmugMug } from '../services/smugmugService';
 import { resolveOverlayForPrompt } from '../lib/overlayResolve';
 import { createOverlayCache, isRemoteImageUrl, type OverlayCache } from '../lib/overlayCache';
 import { applyOverlayToImage, convertImageUrlToBase64, keyOutStickerBackground, limitPngDataUrl } from '../services/imageUtils';
-import { checkCreditAvailability, consumeCredit, getTotalCredits, getEventCreditStatus, reserveEventCredits, finishEventCreditReservation } from '../services/creditService';
-import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution } from '../lib/eventCredits';
+import { checkCreditAvailability, consumeCredit, getTotalCredits, getEventCreditStatus, reserveEventCredits, finishEventCreditReservation, logBypassedEventCreditUsage } from '../services/creditService';
+import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution, eventHasUnlimitedCredits } from '../lib/eventCredits';
 import { connectionRetryDelayMs, NO_CREDITS_RECHECK_MS } from '../lib/creditCheck';
 import { uploadImageWithRetry, uploadGeneratedPhoto, type UploadImageResult } from '../services/storageService';
 import { retryAsync } from '../lib/retry';
@@ -373,9 +373,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       }
 
       const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution);
+      const bypassCredits = eventHasUnlimitedCredits(event);
 
       let eventStatus: { creditLimit: number | null; creditsUsed: number; remaining: number | null } | null = null;
-      if (hasEventCreditLimit(event.creditLimit)) {
+      if (!bypassCredits && hasEventCreditLimit(event.creditLimit)) {
         try {
           eventStatus = await getEventCreditStatus(event.id);
         } catch (err) {
@@ -387,18 +388,27 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
       }
 
-      const creditCheck = await checkCreditAvailability(event.userId, 'image', creditCost);
-
-      if (creditCheck.status === 'error') {
-        // Could not reach the balance check (Wi-Fi drop, RPC error, timeout). Never show OUT OF CREDITS for this.
-        setCreditRetryAttempt((a) => (fromRetryScreen ? a + 1 : 1));
-        setView('credit-retry');
-      } else if (creditCheck.status === 'no-credits') {
-        setView('no-credits');
-      } else if (event.disclaimerEnabled && event.disclaimerText) {
-        setView('disclaimer');
+      if (bypassCredits) {
+        // Admin flagged this event: skip the owner's account balance and the event cap entirely.
+        if (event.disclaimerEnabled && event.disclaimerText) {
+          setView('disclaimer');
+        } else {
+          proceedToPrompts();
+        }
       } else {
-        proceedToPrompts();
+        const creditCheck = await checkCreditAvailability(event.userId, 'image', creditCost);
+
+        if (creditCheck.status === 'error') {
+          // Could not reach the balance check (Wi-Fi drop, RPC error, timeout). Never show OUT OF CREDITS for this.
+          setCreditRetryAttempt((a) => (fromRetryScreen ? a + 1 : 1));
+          setView('credit-retry');
+        } else if (creditCheck.status === 'no-credits') {
+          setView('no-credits');
+        } else if (event.disclaimerEnabled && event.disclaimerText) {
+          setView('disclaimer');
+        } else {
+          proceedToPrompts();
+        }
       }
     } finally {
       setIsCheckingCredits(false);
@@ -669,7 +679,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         finalPromptText = substitutePromptVariables(selectedPrompt.promptText, resolved);
       }
 
-      if (hasEventCreditLimit(event.creditLimit)) {
+      if (!eventHasUnlimitedCredits(event) && hasEventCreditLimit(event.creditLimit)) {
         eventCreditReservationId = await reserveEventCredits(event.id, creditCost);
         if (!eventCreditReservationId) {
           setUploadProgress('');
@@ -899,9 +909,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         // Background uploads (SmugMug, Dropbox) - same as before, they start once the photo is saved.
         startGalleryUploads(photoRecordId, bucketUrl);
 
-        const consumed = await consumeCredit(event.userId, creditCost);
-        if (!consumed) {
-          console.error('Failed to consume credit, but image was generated');
+        if (eventHasUnlimitedCredits(event)) {
+          void logBypassedEventCreditUsage(event.id, creditCost);
+        } else {
+          const consumed = await consumeCredit(event.userId, creditCost);
+          if (!consumed) {
+            console.error('Failed to consume credit, but image was generated');
+          }
         }
 
         if (backgroundReservationId) {
@@ -911,6 +925,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
 
         try {
+          if (eventHasUnlimitedCredits(event)) {
+            // Do not send low-credit warning emails for admin-flagged events.
+          } else {
           const remaining = await getTotalCredits(event.userId);
           const thresholds = [
             { level: 'critical' as const, max: 10, key: `ffp_credit_warned_critical_${event.userId}` },
@@ -940,6 +957,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             } else {
               localStorage.removeItem(t.key);
             }
+          }
           }
         } catch (err) {
           console.error('Failed to check credits for warning:', err);
