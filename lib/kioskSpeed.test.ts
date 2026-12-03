@@ -27,7 +27,7 @@ test('the photo shows before anything is saved', () => {
   const shown = gen.indexOf("setView('result')");
   assert.ok(shown > gen.indexOf('generateBoothImage('), 'after Gemini');
   assert.ok(shown > gen.indexOf('applyOverlayToImage('), 'after the overlay, so guests see the finished photo');
-  for (const save of ['uploadGeneratedPhoto(', 'saveEventPhotoRecord(', 'saveGeneratedImage(', 'consumeCredit(', 'getTotalCredits(', 'incrementDeviceUsage(', 'resolvePrintableImageUrl(']) {
+  for (const save of ['uploadGeneratedPhoto(', 'saveEventPhotoRecord(', 'saveGeneratedImage(', 'consumeCredit(', 'maybeSendLowCreditWarning(', 'incrementDeviceUsage(', 'resolvePrintableImageUrl(']) {
     const at = gen.indexOf(save);
     assert.ok(at > shown, `${save} runs after the result screen`);
   }

@@ -9,7 +9,7 @@ import { uploadToSmugMug } from '../services/smugmugService';
 import { resolveOverlayForPrompt } from '../lib/overlayResolve';
 import { createOverlayCache, isRemoteImageUrl, type OverlayCache } from '../lib/overlayCache';
 import { applyOverlayToImage, convertImageUrlToBase64, keyOutStickerBackground, limitPngDataUrl } from '../services/imageUtils';
-import { checkCreditAvailability, consumeCredit, getTotalCredits, getEventCreditStatus, reserveEventCredits, finishEventCreditReservation, logBypassedEventCreditUsage } from '../services/creditService';
+import { checkCreditAvailability, consumeCredit, maybeSendLowCreditWarning, getEventCreditStatus, reserveEventCredits, finishEventCreditReservation, logBypassedEventCreditUsage } from '../services/creditService';
 import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution, eventHasUnlimitedCredits } from '../lib/eventCredits';
 import { connectionRetryDelayMs, NO_CREDITS_RECHECK_MS } from '../lib/creditCheck';
 import { uploadImageWithRetry, uploadGeneratedPhoto, type UploadImageResult } from '../services/storageService';
@@ -925,40 +925,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
 
         try {
-          if (eventHasUnlimitedCredits(event)) {
-            // Do not send low-credit warning emails for admin-flagged events.
-          } else {
-          const remaining = await getTotalCredits(event.userId);
-          const thresholds = [
-            { level: 'critical' as const, max: 10, key: `ffp_credit_warned_critical_${event.userId}` },
-            { level: 'low' as const, max: 50, key: `ffp_credit_warned_low_${event.userId}` },
-            { level: 'warning' as const, max: 100, key: `ffp_credit_warned_warning_${event.userId}` },
-          ];
-          for (const t of thresholds) {
-            if (remaining <= t.max) {
-              const alreadyWarned = localStorage.getItem(t.key);
-              if (!alreadyWarned) {
-                localStorage.setItem(t.key, '1');
-                const apiUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/low-credit-warning`;
-                fetch(apiUrl, {
-                  method: 'POST',
-                  headers: {
-                    'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-                    'Content-Type': 'application/json',
-                  },
-                  body: JSON.stringify({
-                    userId: event.userId,
-                    eventName: event.name,
-                    remainingCredits: remaining,
-                    warningLevel: t.level,
-                  }),
-                }).catch(err => console.error(`Credit warning (${t.level}) failed:`, err));
-              }
-            } else {
-              localStorage.removeItem(t.key);
-            }
-          }
-          }
+          await maybeSendLowCreditWarning({
+            userId: event.userId,
+            eventName: event.name,
+            skip: eventHasUnlimitedCredits(event),
+          });
         } catch (err) {
           console.error('Failed to check credits for warning:', err);
         }
