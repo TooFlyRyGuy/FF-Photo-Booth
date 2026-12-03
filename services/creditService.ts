@@ -1,5 +1,13 @@
 import { supabase } from '../lib/supabase';
 import { decideCreditCheck, CREDIT_CHECK_TIMEOUT_MS, type CreditCheckStatus, type CreditRpcOutcome } from '../lib/creditCheck';
+import {
+  fetchTotalCreditsResult,
+  sendLowCreditWarningIfNeeded,
+  defaultCreditWarningStorage,
+  type TotalCreditsResult,
+  type CreditWarningLevel,
+  type CreditWarningPayload,
+} from '../lib/creditWarnings';
 
 export interface CreditBalance {
   subscription_credits: number;
@@ -226,17 +234,60 @@ export const checkCreditAvailability = async (
   return { available: true, status: 'ok', remaining: decision.remaining };
 };
 
-export const getTotalCredits = async (userId: string): Promise<number> => {
-  const { data, error } = await supabase.rpc('get_total_credits', {
-    p_user_id: userId,
+/**
+ * Look up the owner's total remaining credits, distinguishing a real total
+ * from a failed, timed-out, or empty response. Warning emails must use this
+ * (never treat a failed lookup as 0).
+ */
+export const getTotalCreditsResult = async (userId: string): Promise<TotalCreditsResult> => {
+  return fetchTotalCreditsResult(userId, async (id, signal) => {
+    const { data, error } = await supabase
+      .rpc('get_total_credits', { p_user_id: id })
+      .abortSignal(signal);
+    return { data, error: error ?? undefined };
   });
+};
 
-  if (error) {
-    console.error('Failed to get total credits:', error);
-    return 0;
+/**
+ * Same contract as before: returns 0 when the lookup fails. Do not use this
+ * to decide whether to email a low-credit warning (0 on error caused false
+ * CRITICAL emails). Prefer getTotalCreditsResult for any new caller.
+ */
+export const getTotalCredits = async (userId: string): Promise<number> => {
+  const result = await getTotalCreditsResult(userId);
+  return result.ok ? result.total : 0;
+};
+
+const postLowCreditWarning = async (payload: CreditWarningPayload): Promise<void> => {
+  const apiUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/low-credit-warning`;
+  const response = await fetch(apiUrl, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new Error(`low-credit-warning HTTP ${response.status}`);
   }
+};
 
-  return data || 0;
+/**
+ * After a photo is saved, maybe email the owner. Looks up credits with a
+ * timeout, sends only the single most severe level, and never throws.
+ * Events with unlimited_credits should pass skip: true.
+ */
+export const maybeSendLowCreditWarning = async (options: {
+  userId: string;
+  eventName: string;
+  skip?: boolean;
+}): Promise<CreditWarningLevel | null> => {
+  return sendLowCreditWarningIfNeeded(options, {
+    getTotalCreditsResult,
+    sendWarning: postLowCreditWarning,
+    storage: defaultCreditWarningStorage,
+  });
 };
 
 export interface EventCreditStatus {

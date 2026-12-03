@@ -105,6 +105,9 @@ test('kiosk generate skips reserve, consume, and low-credit warning when unlimit
   assert.ok(gen.includes('eventHasUnlimitedCredits(event)'));
   assert.ok(gen.includes('reserveEventCredits(event.id, creditCost)'));
   assert.ok(gen.includes('consumeCredit(event.userId, creditCost)'));
-  assert.ok(gen.includes('getTotalCredits'));
-  assert.ok(gen.includes('low-credit-warning'));
+  assert.ok(gen.includes('maybeSendLowCreditWarning'));
+  assert.ok(gen.includes('skip: eventHasUnlimitedCredits(event)'));
+  const svc = readFileSync(new URL('../services/creditService.ts', import.meta.url), 'utf8');
+  assert.ok(svc.includes('low-credit-warning'));
+  assert.ok(svc.includes('getTotalCreditsResult'));
 });
