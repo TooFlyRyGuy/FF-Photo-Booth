@@ -6,6 +6,7 @@ const SMUGMUG_API_KEY = Deno.env.get('SMUGMUG_API_KEY')!;
 const SMUGMUG_API_SECRET = Deno.env.get('SMUGMUG_API_SECRET')!;
 const SMUGMUG_API_BASE = "https://api.smugmug.com/api/v2";
 const SMUGMUG_UPLOAD_BASE = "https://upload.smugmug.com/";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const API_TIMEOUT_MS = 15000;
 const UPLOAD_TIMEOUT_MS = 25000;
 
@@ -445,7 +446,7 @@ Deno.serve(async (req: Request) => {
       throw new Error('SmugMug connection not active.');
     }
 
-    const { action, galleryName, visibility, galleryKey, imageData, fileName } = await req.json();
+    const { action, galleryName, visibility, galleryKey, imageData, fileName, photoId } = await req.json();
     console.log(`Action requested: ${action}`);
 
     if (action === 'create_gallery') {
@@ -489,8 +490,27 @@ Deno.serve(async (req: Request) => {
         fileName
       );
 
+      // Best-effort: remember the SmugMug link on the event_photos row so the
+      // display app can show the finished photo. Never fails the upload.
+      let linked = false;
+      if (typeof photoId === 'string' && UUID_RE.test(photoId) && imageUrl) {
+        try {
+          const { error: linkError } = await supabase
+            .from('event_photos')
+            .update({ smugmug_url: imageUrl })
+            .eq('id', photoId);
+          if (linkError) {
+            console.error('Could not save smugmug_url on event_photos:', linkError.message);
+          } else {
+            linked = true;
+          }
+        } catch (linkErr) {
+          console.error('Could not save smugmug_url on event_photos:', linkErr);
+        }
+      }
+
       return new Response(
-        JSON.stringify({ imageUrl }),
+        JSON.stringify({ imageUrl, linked }),
         {
           headers: {
             ...corsHeaders,
