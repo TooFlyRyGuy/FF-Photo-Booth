@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import LoadingButton from './LoadingButton';
 import { parseCreditLimitInput } from '../lib/eventCredits';
+import { isKnownGeminiImageModel, NANO_BANANA_3_LABEL, NANO_BANANA_3_MODEL_ID } from '../lib/geminiImageModels';
 import { PRINT_PAPER_SIZES, cutForPaperSize, parsePrintEventLimit, parsePrintMaxCopies } from '../lib/printStation';
 import { getUserProfile, getUserSettings, getUserCredits, updateUserSettings, updateGlobalSettings, getGlobalSettings, getEvents, getEventById, getEventLogoUrl, getPrompts, getPromptById, saveEvent, savePrompt, updatePrompt, deletePrompt, deleteEvent, duplicateEvent, grantEventAccess, revokeEventAccess, getEventAccessList, transferEventOwnership, getDashboardStats, getDashboardChartData, DashboardStats, ChartDataPoint, clearPromptsCache, clearGlobalSettingsCache, getAllUsers, getAllEvents, getAllPrompts, getAdminStats, getRevenueStats, getGenerationsByDateAndEvent, EventGenerationBreakdown, validateEventTimeRestrictions, syncSmugMugGallery, createSmugMugGalleryForEvent, updateSmugMugGalleryUrl, getConcurrentEventLimit, hasActivatedEventPass, completeOnboarding, getEventDeviceUsage, resetDeviceUsage, DeviceUsageEntry, generateAccessCodes, getEventAccessCodes, deleteAccessCode, deleteAllAccessCodes, getDisclaimerAcknowledgmentCount, uploadEventPromptOverlay, resetEventCreditsUsed, sendEmail, getEventEmailTestSample } from '../services/backendService';
 import { DEFAULT_SHARING_TIMEOUT_SECONDS, MAX_SHARING_TIMEOUT_SECONDS, MIN_SHARING_TIMEOUT_SECONDS, hasSharingTimeout, normalizeSharingTimeoutInput, sharingTimeoutSeconds } from '../lib/sharingScreen';
@@ -2188,11 +2189,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     >
                       <option value="">Account default</option>
                       <option value="latest">Latest</option>
+                      <option value={NANO_BANANA_3_MODEL_ID}>{NANO_BANANA_3_LABEL}</option>
                       <option value="gemini-nano-banana-2.1">Nano Banana 2.1</option>
                       <option value="gemini-3.1-flash-image">Nano Banana 2</option>
                       <option value="gemini-3-pro-image">Gemini 3 Pro Image</option>
                       <option value="gemini-2.5-flash-image">Gemini 2.5 Flash Image</option>
-                      {editingEvent.geminiModel && !['latest', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-3-pro-image', 'gemini-2.5-flash-image'].includes(editingEvent.geminiModel) && (
+                      {editingEvent.geminiModel && !isKnownGeminiImageModel(editingEvent.geminiModel) && (
                         <option value={editingEvent.geminiModel}>{editingEvent.geminiModel}</option>
                       )}
                     </select>
@@ -3415,11 +3417,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                               >
                                 <option value="">Event / Account default</option>
                                 <option value="latest">Latest</option>
+                                <option value={NANO_BANANA_3_MODEL_ID}>{NANO_BANANA_3_LABEL}</option>
                                 <option value="gemini-nano-banana-2.1">Nano Banana 2.1</option>
                                 <option value="gemini-3.1-flash-image">Nano Banana 2</option>
                                 <option value="gemini-3-pro-image">Gemini 3 Pro Image</option>
                                 <option value="gemini-2.5-flash-image">Gemini 2.5 Flash Image</option>
-                                {editingPromptData?.geminiModel && !['latest', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-3-pro-image', 'gemini-2.5-flash-image'].includes(editingPromptData.geminiModel) && (
+                                {editingPromptData?.geminiModel && !isKnownGeminiImageModel(editingPromptData.geminiModel) && (
                                   <option value={editingPromptData.geminiModel}>{editingPromptData.geminiModel}</option>
                                 )}
                               </select>
