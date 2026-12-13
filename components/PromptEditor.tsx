@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Settings2, ChevronDown, ChevronUp } from 'lucide-react';
 import type { PromptCustomField } from '../types';
 import PromptVariableBuilder from './PromptVariableBuilder';
+import { isCardLayoutField, withoutCardLayout } from '../lib/cardLayout';
 
 interface PromptEditorProps {
   promptText: string;
@@ -20,16 +21,21 @@ const PromptEditor: React.FC<PromptEditorProps> = ({
   labelClassName = 'block text-sm font-bold text-slate-900 mb-2',
   textareaClassName = 'w-full px-4 py-3 border-2 border-slate-300 rounded-lg focus:outline-none focus:border-green-700 min-h-[120px] font-mono text-sm',
 }) => {
-  const [customizeEnabled, setCustomizeEnabled] = useState(customFields.length > 0);
+  // A trading card prompt keeps its card layout in a hidden entry of customFields. The builder only
+  // edits the guest/AI fields; the layout entry is carried along untouched.
+  const editableFields = withoutCardLayout(customFields);
+  const layoutEntries = customFields.filter(isCardLayoutField);
+  const changeEditableFields = (fields: PromptCustomField[]) => onCustomFieldsChange([...fields, ...layoutEntries]);
+  const [customizeEnabled, setCustomizeEnabled] = useState(editableFields.length > 0);
 
   useEffect(() => {
-    setCustomizeEnabled(customFields.length > 0);
-  }, [customFields.length]);
+    setCustomizeEnabled(editableFields.length > 0);
+  }, [editableFields.length]);
 
   const handleToggle = (enabled: boolean) => {
     setCustomizeEnabled(enabled);
-    if (!enabled && customFields.length > 0) {
-      onCustomFieldsChange([]);
+    if (!enabled && editableFields.length > 0) {
+      changeEditableFields([]);
     }
   };
 
@@ -59,8 +65,8 @@ const PromptEditor: React.FC<PromptEditorProps> = ({
 
       {customizeEnabled ? (
         <PromptVariableBuilder
-          fields={customFields}
-          onChange={onCustomFieldsChange}
+          fields={editableFields}
+          onChange={changeEditableFields}
           promptText={promptText}
           onPromptTextChange={onPromptTextChange}
         />

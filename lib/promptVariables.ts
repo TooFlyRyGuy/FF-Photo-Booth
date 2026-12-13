@@ -23,7 +23,7 @@ export const isRandomField = (field: { type?: string | null } | null | undefined
  */
 export const isGuestVisibleField = (
   field: { type?: string | null; aiGenerated?: boolean | null } | null | undefined
-): boolean => !!field && !field.aiGenerated && !isRandomField(field);
+): boolean => !!field && !field.aiGenerated && !isRandomField(field) && field.type !== 'card_layout';
 
 /** Trimmed, non-blank options (the author types one per line, so blank lines are ignored). */
 export const cleanOptions = (options: readonly string[] | null | undefined): string[] =>

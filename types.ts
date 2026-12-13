@@ -1,3 +1,4 @@
+import type { CardLayoutConfig } from './lib/cardLayout';
 export enum UserRole {
   USER = 'user',
   ADMIN = 'admin'
@@ -177,7 +178,7 @@ export interface GlobalSettings {
 }
 
 /** 'random' = Random Selection: hidden from guests, one of `options` is picked per generation. */
-export type CustomFieldType = 'text' | 'textarea' | 'number' | 'select' | 'color' | 'checkbox' | 'random';
+export type CustomFieldType = 'text' | 'textarea' | 'number' | 'select' | 'color' | 'checkbox' | 'random' | 'card_layout';
 
 export interface PromptCustomField {
   id: string;
@@ -190,6 +191,10 @@ export interface PromptCustomField {
   required?: boolean;
   trueLabel?: string;
   falseLabel?: string;
+  /** Longest answer a guest may type (characters). Card text is also clamped to it. */
+  maxLength?: number;
+  /** Only on the hidden 'card_layout' entry of a trading card prompt. */
+  cardLayout?: CardLayoutConfig;
 }
 
 export interface ReferenceImage {
@@ -214,7 +219,7 @@ export interface Prompt {
   customFields?: PromptCustomField[];
   /** NULL/undefined = use event-level or account-level model */
   geminiModel?: string | null;
-  mode?: 'photo' | 'sticker' | 'video';
+  mode?: 'photo' | 'sticker' | 'video' | 'card';
   subcategory?: string;
   /**
    * Event-scoped overlay override (event_prompts.overlay_mode / overlay_url).

@@ -239,6 +239,22 @@ const PromptVariableBuilder: React.FC<PromptVariableBuilderProps> = ({
               />
               Required
             </label>
+            {(field.type === 'text' || field.type === 'textarea' || field.type === 'number') && (
+              <label className="flex items-center gap-1.5 text-xs text-slate-600" title="Longest answer a guest can type. Trading cards also clamp the printed text to this.">
+                Max length
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={field.maxLength ?? ''}
+                  onChange={e => {
+                    const n = parseInt(e.target.value, 10);
+                    updateField(field.id, { maxLength: Number.isFinite(n) && n > 0 ? Math.min(n, 500) : undefined });
+                  }}
+                  className="w-16 px-1.5 py-0.5 text-xs border border-slate-200 rounded focus:outline-none focus:border-green-700"
+                />
+              </label>
+            )}
             <label className="flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
               <input
                 type="checkbox"
