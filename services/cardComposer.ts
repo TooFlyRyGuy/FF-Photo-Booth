@@ -1,11 +1,12 @@
-// Trading card mode: draws the card front, back, the printable 5x7 sheet and a guest preview on a canvas.
+// Trading card mode: frames the two AI images (front and back), builds the printable 5x7 sheet and the guest
+// preview. The AI draws all the text, so nothing is drawn here except placeholder frames and guides.
 // All maths lives in lib/cardLayout.ts. The canvas is injected so the same code renders in the browser
 // (kiosk, admin preview) and in Node (sample sheet script).
 
 import {
-  CARD_BLEED, CARD_CANVAS_H, CARD_FONT_STACK, CARD_CANVAS_W, CARD_H, CARD_SAFE_RECT, CARD_W, CUT_Y, PAPER_H, PAPER_W, PAPER_X, PAPER_Y,
-  SHEET_H, SHEET_W, coverCrop, fitTextToBox, halfClip, renderSlotText, sheetTransform,
-  type CardLayoutConfig, type CardSide, type CardTextSlot,
+  CARD_BLEED, CARD_CANVAS_H, CARD_CANVAS_W, CARD_H, CARD_SAFE_RECT, CARD_W, CUT_Y, PAPER_H, PAPER_W, PAPER_X, PAPER_Y,
+  SHEET_H, SHEET_W, coverCrop, halfClip, sheetTransform,
+  type CardLayoutConfig, type CardSide,
 } from '../lib/cardLayout.ts';
 
 export interface CardCanvas {
@@ -20,11 +21,14 @@ export interface CardCanvasEnv {
   loadImage(src: string): Promise<CardImage>;
 }
 
+/** An AI image: a data/https URL, or an already-loaded image or canvas. */
+export type CardArt = string | CardImage | CardCanvas;
+
 export interface TradingCardInput {
   layout: CardLayoutConfig;
-  values: Record<string, string>;
-  /** The AI front art (data URL or https URL). Optional so the admin can preview without it. */
-  frontArt?: string | null;
+  /** AI front and back art. Optional so the admin can preview without them. */
+  frontArt?: CardArt | null;
+  backArt?: CardArt | null;
   /** Front frame override (e.g. the event's per-prompt overlay). Falls back to layout.frontOverlayUrl. */
   frontOverlayUrl?: string | null;
   /** Draw cut line and safe-area guides (admin preview / test sheet only, never on a guest print). */
@@ -44,164 +48,62 @@ const ctx2d = (canvas: CardCanvas): CanvasRenderingContext2D => {
   return ctx;
 };
 
-const roundRect = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) => {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.arcTo(x + w, y, x + w, y + r, r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
-  ctx.lineTo(x + r, y + h);
-  ctx.arcTo(x, y + h, x, y + h - r, r);
-  ctx.lineTo(x, y + r);
-  ctx.arcTo(x, y, x + r, y, r);
-  ctx.closePath();
-};
-
 // Trim coordinates -> card canvas coordinates.
 const B = CARD_BLEED;
 
-/** Built-in placeholder frame (used until a front overlay PNG is uploaded). Matches the default slots. */
-function drawPlaceholderFront(ctx: CanvasRenderingContext2D, layout: CardLayoutConfig) {
+/** Built-in placeholder frame (used until a front overlay / back template PNG is uploaded). No text. */
+function drawPlaceholderFrame(ctx: CanvasRenderingContext2D, layout: CardLayoutConfig, side: CardSide) {
   const border = 30;
-  // outer border band, bleed included
-  ctx.fillStyle = layout.borderColor;
+  ctx.fillStyle = side === 'front' ? layout.borderColor : layout.primaryColor;
   ctx.fillRect(0, 0, CARD_CANVAS_W, B + border);
   ctx.fillRect(0, CARD_CANVAS_H - B - border, CARD_CANVAS_W, B + border);
   ctx.fillRect(0, 0, B + border, CARD_CANVAS_H);
   ctx.fillRect(CARD_CANVAS_W - B - border, 0, B + border, CARD_CANVAS_H);
-  // thin accent line inside the border
   ctx.strokeStyle = layout.accentColor;
   ctx.lineWidth = 8;
   ctx.strokeRect(B + border + 4, B + border + 4, CARD_W - 2 * border - 8, CARD_H - 2 * border - 8);
-  // nameplate
-  ctx.fillStyle = layout.primaryColor;
-  roundRect(ctx, B + 80, B + 1240, CARD_W - 160, 200, 26);
-  ctx.fill();
-  ctx.fillStyle = layout.accentColor;
-  ctx.fillRect(B + 80 + 26, B + 1240, CARD_W - 160 - 52, 10);
-  // number badge
-  ctx.fillStyle = layout.accentColor;
-  ctx.beginPath();
-  ctx.arc(B + 890, B + 125, 72, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = layout.borderColor;
-  ctx.lineWidth = 8;
-  ctx.stroke();
 }
 
-/** Built-in placeholder back (used until a back template PNG is uploaded). Matches the default slots. */
-function drawPlaceholderBack(ctx: CanvasRenderingContext2D, layout: CardLayoutConfig) {
-  ctx.fillStyle = layout.backColor;
-  ctx.fillRect(0, 0, CARD_CANVAS_W, CARD_CANVAS_H);
-  const border = 30;
-  ctx.strokeStyle = layout.primaryColor;
-  ctx.lineWidth = border;
-  ctx.strokeRect(B + border / 2, B + border / 2, CARD_W - border, CARD_H - border);
-  // header band
-  ctx.fillStyle = layout.primaryColor;
-  roundRect(ctx, B + 70, B + 70, CARD_W - 140, 280, 24);
-  ctx.fill();
-  ctx.fillStyle = layout.accentColor;
-  ctx.fillRect(B + 70, B + 330, CARD_W - 140, 20);
-  // report box
-  ctx.strokeStyle = layout.primaryColor;
-  ctx.lineWidth = 6;
-  roundRect(ctx, B + 95, B + 400, CARD_W - 190, 690, 20);
-  ctx.stroke();
-  // stitched baseball seam decoration
-  ctx.strokeStyle = layout.accentColor;
-  ctx.lineWidth = 6;
-  ctx.setLineDash([18, 14]);
-  ctx.beginPath();
-  ctx.moveTo(B + 120, B + 1170);
-  ctx.quadraticCurveTo(B + CARD_W / 2, B + 1110, B + CARD_W - 120, B + 1170);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(B + 120, B + 1290);
-  ctx.quadraticCurveTo(B + CARD_W / 2, B + 1350, B + CARD_W - 120, B + 1290);
-  ctx.stroke();
-  ctx.setLineDash([]);
-}
-
-export function fontFor(slot: CardTextSlot, size: number): string {
-  return `${slot.italic ? 'italic ' : ''}${slot.fontWeight ?? 700} ${size}px ${slot.fontFamily || CARD_FONT_STACK}`;
-}
-
-/** Draw one text slot (trim coordinates) on a card canvas. Returns the fit result for testing/preview. */
-export function drawTextSlot(ctx: CanvasRenderingContext2D, slot: CardTextSlot, values: Record<string, string>) {
-  let text = renderSlotText(slot.text, values);
-  if (slot.uppercase) text = text.toLocaleUpperCase();
-  if (!text) return null;
-  const fit = fitTextToBox({
-    text,
-    width: slot.w,
-    height: slot.h,
-    maxFontSize: slot.maxFontSize ?? 48,
-    minFontSize: slot.minFontSize ?? 20,
-    maxLines: slot.maxLines ?? 1,
-    measure: (t, size) => { ctx.font = fontFor(slot, size); return ctx.measureText(t).width; },
-  });
-  ctx.save();
-  ctx.font = fontFor(slot, fit.fontSize);
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = slot.align ?? 'center';
-  ctx.fillStyle = slot.color ?? '#000';
-  const totalH = fit.lines.length * fit.lineHeightPx;
-  const slack = slot.h - totalH;
-  const top = B + slot.y + (slot.valign === 'top' ? 0 : slot.valign === 'bottom' ? slack : slack / 2);
-  const x = B + (slot.align === 'left' ? slot.x : slot.align === 'right' ? slot.x + slot.w : slot.x + slot.w / 2);
-  fit.lines.forEach((line, i) => {
-    const y = top + fit.lineHeightPx * (i + 0.5);
-    if (slot.strokeColor) {
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = Math.max(4, fit.fontSize / 8);
-      ctx.strokeStyle = slot.strokeColor;
-      ctx.strokeText(line, x, y);
-    }
-    ctx.fillText(line, x, y);
-  });
-  ctx.restore();
-  return fit;
-}
-
-async function tryLoad(env: CardCanvasEnv, src: string | null | undefined): Promise<CardImage | null> {
-  if (!src) return null;
+async function loadArt(env: CardCanvasEnv, art: CardArt | null | undefined): Promise<CardImage | null> {
+  if (!art) return null;
+  if (typeof art !== 'string') return art as unknown as CardImage;
   try {
-    return await env.loadImage(src);
+    return await env.loadImage(art);
   } catch (err) {
-    console.warn('Trading card image failed to load, using the placeholder instead:', src.slice(0, 80), err);
+    console.warn('Trading card art failed to load:', art.slice(0, 80), err);
     return null;
   }
 }
 
-/** One side of the card on a CARD_CANVAS_W x CARD_CANVAS_H canvas (trim + bleed). */
+async function loadOverlay(env: CardCanvasEnv, src: string | null | undefined): Promise<CardImage | null> {
+  if (!src) return null;
+  try {
+    return await env.loadImage(src);
+  } catch (err) {
+    console.warn('Trading card overlay failed to load, using the placeholder instead:', src.slice(0, 80), err);
+    return null;
+  }
+}
+
+/**
+ * One side of the card on a CARD_CANVAS_W x CARD_CANVAS_H canvas (trim + bleed): the AI image cover-cropped
+ * to the card shape, with the overlay PNG (or the built-in placeholder frame) on top.
+ */
 export async function drawCardSide(env: CardCanvasEnv, side: CardSide, input: TradingCardInput): Promise<CardCanvas> {
   const canvas = env.createCanvas(CARD_CANVAS_W, CARD_CANVAS_H);
   const ctx = ctx2d(canvas);
   const { layout } = input;
-  if (side === 'front') {
-    ctx.fillStyle = layout.primaryColor;
-    ctx.fillRect(0, 0, CARD_CANVAS_W, CARD_CANVAS_H);
-    const art = await tryLoad(env, input.frontArt);
-    if (art) {
-      const c = coverCrop(art.width, art.height, CARD_CANVAS_W, CARD_CANVAS_H);
-      ctx.drawImage(art, c.sx, c.sy, c.sw, c.sh, 0, 0, CARD_CANVAS_W, CARD_CANVAS_H);
-    }
-    const overlay = await tryLoad(env, input.frontOverlayUrl || layout.frontOverlayUrl);
-    if (overlay) ctx.drawImage(overlay, 0, 0, CARD_CANVAS_W, CARD_CANVAS_H);
-    else drawPlaceholderFront(ctx, layout);
-  } else {
-    const template = await tryLoad(env, layout.backTemplateUrl);
-    if (template) {
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, CARD_CANVAS_W, CARD_CANVAS_H);
-      ctx.drawImage(template, 0, 0, CARD_CANVAS_W, CARD_CANVAS_H);
-    } else {
-      drawPlaceholderBack(ctx, layout);
-    }
+  ctx.fillStyle = side === 'front' ? layout.primaryColor : '#f4ecd8';
+  ctx.fillRect(0, 0, CARD_CANVAS_W, CARD_CANVAS_H);
+  const art = await loadArt(env, side === 'front' ? input.frontArt : input.backArt);
+  if (art) {
+    const c = coverCrop(art.width, art.height, CARD_CANVAS_W, CARD_CANVAS_H);
+    ctx.drawImage(art, c.sx, c.sy, c.sw, c.sh, 0, 0, CARD_CANVAS_W, CARD_CANVAS_H);
   }
-  for (const slot of layout.slots) if (slot.side === side) drawTextSlot(ctx, slot, input.values);
+  const overlaySrc = side === 'front' ? (input.frontOverlayUrl || layout.frontOverlayUrl) : layout.backTemplateUrl;
+  const overlay = await loadOverlay(env, overlaySrc);
+  if (overlay) ctx.drawImage(overlay, 0, 0, CARD_CANVAS_W, CARD_CANVAS_H);
+  else drawPlaceholderFrame(ctx, layout, side);
   if (input.guides) drawCardGuides(ctx);
   return canvas;
 }
@@ -274,6 +176,49 @@ export async function buildTradingCard(env: CardCanvasEnv, input: TradingCardInp
   };
 }
 
+/** Wordless placeholder art for the admin preview and the sample sheet (2:3, like the AI images). */
+export function drawSampleArt(env: CardCanvasEnv, side: CardSide): CardCanvas {
+  const w = 848;
+  const h = 1264;
+  const canvas = env.createCanvas(w, h);
+  const ctx = ctx2d(canvas);
+  if (side === 'front') {
+    const sky = ctx.createLinearGradient(0, 0, 0, h);
+    sky.addColorStop(0, '#1d4f91');
+    sky.addColorStop(0.7, '#5aa0d8');
+    sky.addColorStop(1, '#2f7d3a');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#fff6c9';
+    for (const x of [140, 708]) { ctx.beginPath(); ctx.arc(x, 150, 46, 0, Math.PI * 2); ctx.fill(); }
+    ctx.fillStyle = '#2f7d3a';
+    ctx.fillRect(0, h * 0.74, w, h * 0.26);
+    ctx.fillStyle = '#f2f2f2';
+    ctx.beginPath(); ctx.roundRect?.(w / 2 - 240, 520, 480, 640, 80); ctx.fill();
+    ctx.fillStyle = '#e8c39e';
+    ctx.beginPath(); ctx.arc(w / 2, 400, 105, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#0b2545';
+    ctx.beginPath(); ctx.arc(w / 2, 372, 112, Math.PI, 0); ctx.fill();
+    ctx.fillRect(w / 2 - 112, 366, 250, 20);
+  } else {
+    ctx.fillStyle = '#f4ecd8';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#0b2545';
+    ctx.fillRect(60, 60, w - 120, 190);
+    ctx.fillStyle = '#c1121f';
+    ctx.fillRect(60, 250, w - 120, 12);
+    ctx.fillStyle = '#e8c39e';
+    ctx.beginPath(); ctx.arc(w - 160, 155, 62, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#0b2545';
+    ctx.lineWidth = 4;
+    for (let r = 0; r < 5; r++) for (let c = 0; c < 5; c++) ctx.strokeRect(70 + c * 140, 310 + r * 64, 140, 64);
+    ctx.strokeRect(70, 680, w - 140, 430);
+    ctx.fillStyle = 'rgba(11,37,69,0.35)';
+    for (let i = 0; i < 6; i++) ctx.fillRect(100, 720 + i * 52, w - 200 - (i % 3) * 60, 20);
+  }
+  return canvas;
+}
+
 // ---------------------------------------------------------------------------
 // Browser
 // ---------------------------------------------------------------------------
@@ -305,12 +250,14 @@ export interface RenderedTradingCard {
 
 const toJpeg = (canvas: CardCanvas, quality = 0.93): string => (canvas as unknown as HTMLCanvasElement).toDataURL('image/jpeg', quality);
 
-/** Kiosk entry point: wait for fonts, draw, and return JPEG data URLs. */
+/** Kiosk entry point: frame both AI images and return JPEG data URLs. Throws if either image cannot be used. */
 export async function renderTradingCard(input: TradingCardInput): Promise<RenderedTradingCard> {
-  try {
-    await (document as Document & { fonts?: FontFaceSet }).fonts?.ready;
-  } catch { /* fonts API missing: system fonts are fine */ }
-  const cards = await buildTradingCard(browserCardEnv, input);
+  if (!input.frontArt || !input.backArt) throw new Error('Both card images are required');
+  const [front, back] = await Promise.all([
+    loadArt(browserCardEnv, input.frontArt),
+    loadArt(browserCardEnv, input.backArt),
+  ]);
+  if (!front || !back) throw new Error('A card image could not be loaded');
+  const cards = await buildTradingCard(browserCardEnv, { ...input, frontArt: front, backArt: back });
   return { previewDataUrl: toJpeg(cards.preview), sheetDataUrl: toJpeg(cards.sheet, 0.95) };
 }
-

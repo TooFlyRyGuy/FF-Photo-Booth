@@ -1,5 +1,8 @@
-// Trading card mode: pure layout math for a 3.5x5 card printed two-up on a DNP 5x7 sheet.
-// No DOM and no app imports (other than types), so it runs under \`node --test\`.
+// Trading card mode: pure layout math and prompt helpers for a 3.5x5 card printed two-up on a DNP 5x7 sheet.
+// No DOM and no app imports (other than types), so it runs under node --test.
+//
+// The AI draws ALL the text and art for both sides (two separate generations: front and back).
+// The app only crops, frames (overlay PNGs) and lays the two cards out on the print sheet.
 //
 // Sheet geometry (DNP 5x7 print area at 300 dpi, the size FF-Print-Station prints as-is):
 //   sheet 1548 x 2138 px, paper 1500 x 2100 px centred in it (24 px / 19 px overscan),
@@ -11,7 +14,7 @@
 import type { PromptCustomField } from '../types.ts';
 import { substitutePromptVariables } from './promptVariables.ts';
 
-/** Card trim size at 300 dpi (3.5 x 5 in). Text-slot coordinates use this space. */
+/** Card trim size at 300 dpi (3.5 x 5 in). */
 export const CARD_W = 1050;
 export const CARD_H = 1500;
 /** Extra art drawn around the trim so overscan and cutter drift never show white. */
@@ -29,105 +32,90 @@ export const PAPER_Y = Math.round((SHEET_H - PAPER_H) / 2); // 19
 /** The printer's 3.5x5 cut: the middle of the paper. */
 export const CUT_Y = PAPER_Y + PAPER_H / 2; // 1069
 
-/** Keep text this far (px, trim space) from the long edges (one of them is the cut line). 0.25 in. */
+/** Keep content this far (px, trim space) from the long edges (one of them is the cut line). 0.25 in. */
 export const CUT_SAFE = 75;
-/** Keep text this far from the short edges (outer paper edges). 0.125 in. */
+/** Keep content this far from the short edges (outer paper edges). 0.125 in. */
 export const EDGE_SAFE = 38;
-/** The area every text slot must stay inside, in trim coordinates. Same for front and back. */
+/** The guide area for the print-sheet preview (green box). Same for front and back. */
 export const CARD_SAFE_RECT = { x: CUT_SAFE, y: EDGE_SAFE, w: CARD_W - CUT_SAFE * 2, h: CARD_H - EDGE_SAFE * 2 };
 
-/** The booth's image function has no 7:10 ratio, so the front art is generated at 2:3 and cover-cropped. */
+/** The booth's image function has no 7:10 ratio, so both sides are generated at 2:3 and cover-cropped. */
 export const CARD_AI_ASPECT = '2:3' as const;
 export const CARD_MODE = 'card';
 export const CARD_PRINT_PAPER_SIZE = '5x7';
 export const CARD_LAYOUT_FIELD_TYPE = 'card_layout';
 export const CARD_LAYOUT_FIELD_ID = '__card_layout__';
+/** A card is two AI generations (front + back), so it costs two photos' worth of credits. */
+export const CARD_GENERATIONS = 2;
 
-export const CARD_FONT_STACK = '"Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
+export const MIN_SAFE_MARGIN_PERCENT = 4;
+export const MAX_SAFE_MARGIN_PERCENT = 20;
+export const DEFAULT_SAFE_MARGIN_PERCENT = 10;
+export const MAX_BOTTOM_BAND_PERCENT = 30;
 
 export type CardSide = 'front' | 'back';
-export type CardAlign = 'left' | 'center' | 'right';
-
-export interface CardTextSlot {
-  id: string;
-  side: CardSide;
-  /** Text with {placeholders} from the prompt's fields, e.g. "{team} • {position}". */
-  text: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  align?: CardAlign;
-  /** Vertical placement inside the box. Default 'middle'; use 'top' for paragraphs. */
-  valign?: 'top' | 'middle' | 'bottom';
-  color?: string;
-  /** Optional outline colour (helps text over busy art). */
-  strokeColor?: string;
-  fontFamily?: string;
-  fontWeight?: number;
-  maxFontSize?: number;
-  minFontSize?: number;
-  maxLines?: number;
-  uppercase?: boolean;
-  italic?: boolean;
-}
-
-export interface CardLayoutConfig {
-  version: 1;
-  /** Front frame PNG (transparent window), drawn over the AI art. Empty = built-in placeholder frame. */
-  frontOverlayUrl?: string | null;
-  /** Back template PNG, drawn under the back text. Empty = built-in placeholder back. */
-  backTemplateUrl?: string | null;
-  /** Colours for the built-in placeholder frame and back. */
-  primaryColor: string;
-  accentColor: string;
-  borderColor: string;
-  backColor: string;
-  slots: CardTextSlot[];
-}
-
-export const DEFAULT_CARD_LAYOUT: CardLayoutConfig = {
-  version: 1,
-  frontOverlayUrl: null,
-  backTemplateUrl: null,
-  primaryColor: '#0b2545',
-  accentColor: '#c1121f',
-  borderColor: '#ffffff',
-  backColor: '#f4ecd8',
-  slots: [
-    { id: 'front-name', side: 'front', text: '{player_name}', x: 95, y: 1258, w: 860, h: 104, align: 'center', color: '#ffffff', fontWeight: 900, maxFontSize: 96, minFontSize: 40, maxLines: 1, uppercase: true },
-    { id: 'front-sub', side: 'front', text: '{team} • {position}', x: 95, y: 1366, w: 860, h: 58, align: 'center', color: '#f1d27a', fontWeight: 700, maxFontSize: 46, minFontSize: 22, maxLines: 1, uppercase: true },
-    { id: 'front-number', side: 'front', text: '#{jersey_number}', x: 815, y: 70, w: 150, h: 110, align: 'center', color: '#ffffff', strokeColor: '#0b2545', fontWeight: 900, maxFontSize: 84, minFontSize: 40, maxLines: 1 },
-    { id: 'back-name', side: 'back', text: '{player_name}', x: 95, y: 96, w: 860, h: 112, align: 'center', color: '#ffffff', fontWeight: 900, maxFontSize: 92, minFontSize: 40, maxLines: 1, uppercase: true },
-    { id: 'back-meta', side: 'back', text: '#{jersey_number} • {position}', x: 95, y: 214, w: 860, h: 56, align: 'center', color: '#f1d27a', fontWeight: 700, maxFontSize: 46, minFontSize: 24, maxLines: 1, uppercase: true },
-    { id: 'back-team', side: 'back', text: '{team}', x: 95, y: 272, w: 860, h: 52, align: 'center', color: '#ffffff', fontWeight: 600, maxFontSize: 42, minFontSize: 22, maxLines: 1, uppercase: true },
-    { id: 'back-heading', side: 'back', text: 'Scouting Report', x: 120, y: 420, w: 810, h: 56, align: 'left', color: '#c1121f', fontWeight: 900, maxFontSize: 46, minFontSize: 30, maxLines: 1, uppercase: true },
-    { id: 'back-blurb', side: 'back', text: '{blurb}', x: 120, y: 490, w: 810, h: 560, align: 'left', valign: 'top', color: '#1b1b1b', fontWeight: 500, maxFontSize: 54, minFontSize: 28, maxLines: 9 },
-    { id: 'back-footer', side: 'back', text: 'Official AI Trading Card', x: 95, y: 1360, w: 860, h: 50, align: 'center', color: '#0b2545', fontWeight: 700, maxFontSize: 36, minFontSize: 22, maxLines: 1, uppercase: true },
-  ],
-};
 
 export const DEFAULT_CARD_POSITIONS = [
   'Pitcher', 'Catcher', 'First Base', 'Second Base', 'Third Base', 'Shortstop',
   'Left Field', 'Center Field', 'Right Field', 'Designated Hitter',
 ];
 
-/** Starter fields for a new card prompt: name, team, position, number (all with max lengths) and an AI back blurb. */
+/**
+ * Front prompt (the prompt's normal promptText). Variables: the prompt's guest fields plus
+ * {safe_margin} (e.g. "10%") and {bottom_band_note} (empty unless a bottom band is set).
+ */
+export const DEFAULT_CARD_PROMPT_TEXT =
+  'the FRONT of a professional baseball trading card. Show this person as a {position} for the {team}, wearing a {team} baseball uniform with the number {jersey_number}, in a dynamic action pose or confident portrait (waist-up) at a ballpark with stadium lights, vivid colour, sharp detail. ' +
+  'Include classic card lettering on the artwork: the player name "{player_name}" in large bold letters, with "{team}" and "{position}" smaller underneath, and the jersey number {jersey_number} in a small badge. Spell every word exactly as written in quotes and make all lettering crisp and fully legible. ' +
+  'SAFE AREA: keep every letter and all important content (face, hands, bat, glove, lettering) at least {safe_margin} of the image width and height away from all four edges. The outer {safe_margin} on every side is plain background only, because a card frame will cover it. {bottom_band_note}' +
+  'Do not draw a card border or frame of your own.';
+
+/** Back prompt, stored in the hidden card-layout entry. The booth sends the guest photo with it too. */
+export const DEFAULT_CARD_BACK_PROMPT =
+  'the BACK of a classic vintage baseball trading card for this same player, in a flat vertical card-back layout on cream cardboard stock with navy blue and red ink. Top: a header band with the player name "{player_name}" in bold letters, and under it "{position} • {team} • #{jersey_number}". ' +
+  'Place a small round headshot of the person from Image 1 (keep their face accurate) in the top-right of the header; this small headshot is the only photograph on the card. ' +
+  'Below the header: a neat stats table titled "Season Stats" with the columns AVG, HR, RBI and SB and a few plausible fun made-up rows, then a "Scouting Report" box with two short upbeat family-friendly sentences about {player_name}. At the very bottom a thin footer line: "Official AI Trading Card". ' +
+  'Spell every word exactly as written and keep all lettering crisp and legible. ' +
+  'SAFE AREA: keep all text, the table, the headshot and every important element at least {safe_margin} of the image width and height away from all four edges; the outer {safe_margin} on every side is plain card stock only. Do not draw a frame of your own.';
+
+export interface CardLayoutConfig {
+  version: 2;
+  /** Front frame PNG (transparent window), drawn over the AI front art. Empty = built-in placeholder frame. */
+  frontOverlayUrl?: string | null;
+  /** Back template PNG (transparent window), drawn over the AI back art. Empty = built-in placeholder frame. */
+  backTemplateUrl?: string | null;
+  /** Prompt for the AI back image. The front prompt is the prompt's own promptText. */
+  backPrompt: string;
+  /** How far in from every edge the AI must keep text and key content (percent of width/height). */
+  safeMarginPercent: number;
+  /** Extra band at the bottom of the FRONT to keep empty (percent of height), 0 = none. */
+  frontBottomBandPercent: number;
+  /** Colours for the built-in placeholder frames. */
+  primaryColor: string;
+  accentColor: string;
+  borderColor: string;
+}
+
+export const DEFAULT_CARD_LAYOUT: CardLayoutConfig = {
+  version: 2,
+  frontOverlayUrl: null,
+  backTemplateUrl: null,
+  backPrompt: DEFAULT_CARD_BACK_PROMPT,
+  safeMarginPercent: DEFAULT_SAFE_MARGIN_PERCENT,
+  frontBottomBandPercent: 0,
+  primaryColor: '#0b2545',
+  accentColor: '#c1121f',
+  borderColor: '#ffffff',
+};
+
+/** Starter fields for a new card prompt: name, team, position and number, all with max lengths. */
 export const defaultCardFields = (): PromptCustomField[] => [
   { id: 'card-player-name', label: 'Your name', placeholder: 'player_name', type: 'text', required: true, maxLength: 20 },
   { id: 'card-team', label: 'Team name', placeholder: 'team', type: 'text', required: true, maxLength: 18 },
   { id: 'card-position', label: 'Position', placeholder: 'position', type: 'select', required: true, options: [...DEFAULT_CARD_POSITIONS] },
   { id: 'card-number', label: 'Jersey number', placeholder: 'jersey_number', type: 'number', required: true, maxLength: 2 },
-  {
-    id: 'card-blurb', label: 'Back of card blurb (AI)', placeholder: 'blurb', type: 'text', maxLength: 180,
-    aiGenerated: true,
-    aiPrompt: 'Write a fun, family-friendly two-sentence baseball card scouting report about {player_name}, the {position} for the {team}, wearing number {jersey_number}. No hashtags, no emojis, no quotation marks, under 170 characters.',
-  },
   cardLayoutField(DEFAULT_CARD_LAYOUT),
 ];
-
-export const DEFAULT_CARD_PROMPT_TEXT =
-  'a classic professional baseball trading card portrait of this person as a {position} for the {team}, wearing a {team} baseball uniform with the number {jersey_number}, ballpark background with stadium lights, vivid colour, waist-up, facing the camera. Do not add any captions, names, borders or card frames. Keep the bottom fifth of the image simple so a nameplate can sit on it.';
 
 // ---------------------------------------------------------------------------
 // Storing the layout on the prompt (inside prompts.custom_fields jsonb, no schema change)
@@ -154,67 +142,37 @@ export function withoutCardLayout<T extends { type?: string | null }>(fields: re
 }
 
 /** Replace (or add) the layout entry, keeping every other field in order. */
-export function setCardLayout(fields: readonly PromptCustomField[] | null | undefined, layout: CardLayoutConfig): PromptCustomField[] {
+export function setCardLayout(fields: readonly PromptCustomField[] | null | undefined, layout: Partial<CardLayoutConfig>): PromptCustomField[] {
   return [...withoutCardLayout(fields || []), cardLayoutField(normalizeCardLayout(layout))];
 }
 
-const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const str = (value: unknown, fallback: string): string => (typeof value === 'string' && value.trim() !== '' ? value : fallback);
+const clampNumber = (value: unknown, min: number, max: number, fallback: number): number =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
 
-export function normalizeSlot(raw: unknown, index = 0): CardTextSlot | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const s = raw as Record<string, unknown>;
-  if (s.side !== 'front' && s.side !== 'back') return null;
-  if (typeof s.text !== 'string') return null;
-  const x = isFiniteNumber(s.x) ? Math.min(Math.max(0, s.x), CARD_W - 1) : 0;
-  const y = isFiniteNumber(s.y) ? Math.min(Math.max(0, s.y), CARD_H - 1) : 0;
-  const w = isFiniteNumber(s.w) ? Math.min(Math.max(1, s.w), CARD_W - x) : CARD_W - x;
-  const h = isFiniteNumber(s.h) ? Math.min(Math.max(1, s.h), CARD_H - y) : 60;
-  const maxFontSize = isFiniteNumber(s.maxFontSize) ? Math.max(6, s.maxFontSize) : 48;
-  const minFontSize = isFiniteNumber(s.minFontSize) ? Math.min(Math.max(6, s.minFontSize), maxFontSize) : Math.min(20, maxFontSize);
-  const align: CardAlign = s.align === 'left' || s.align === 'right' ? s.align : 'center';
-  return {
-    id: str(s.id, `slot-${index + 1}`),
-    side: s.side,
-    text: s.text,
-    x, y, w, h,
-    align,
-    valign: s.valign === 'top' || s.valign === 'bottom' ? s.valign : 'middle',
-    color: str(s.color, '#000000'),
-    strokeColor: typeof s.strokeColor === 'string' && s.strokeColor ? s.strokeColor : undefined,
-    fontFamily: str(s.fontFamily, CARD_FONT_STACK),
-    fontWeight: isFiniteNumber(s.fontWeight) ? s.fontWeight : 700,
-    maxFontSize,
-    minFontSize,
-    maxLines: isFiniteNumber(s.maxLines) ? Math.max(1, Math.floor(s.maxLines)) : 1,
-    uppercase: s.uppercase === true,
-    italic: s.italic === true,
-  };
-}
-
-/** Fill in anything missing or invalid with the defaults. */
+/**
+ * Fill in anything missing or invalid with the defaults. Layouts saved by the first version of card
+ * mode (text slots, no back prompt) load fine: the slots are ignored and the default back prompt is used.
+ */
 export function normalizeCardLayout(raw: unknown): CardLayoutConfig {
   const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const slotsRaw = Array.isArray(src.slots) ? src.slots : null;
-  const slots = slotsRaw
-    ? slotsRaw.map((slot, i) => normalizeSlot(slot, i)).filter((slot): slot is CardTextSlot => !!slot)
-    : DEFAULT_CARD_LAYOUT.slots.map(slot => ({ ...slot }));
   const url = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null);
   return {
-    version: 1,
+    version: 2,
     frontOverlayUrl: url(src.frontOverlayUrl),
     backTemplateUrl: url(src.backTemplateUrl),
+    backPrompt: str(src.backPrompt, DEFAULT_CARD_BACK_PROMPT),
+    safeMarginPercent: clampNumber(src.safeMarginPercent, MIN_SAFE_MARGIN_PERCENT, MAX_SAFE_MARGIN_PERCENT, DEFAULT_SAFE_MARGIN_PERCENT),
+    frontBottomBandPercent: clampNumber(src.frontBottomBandPercent, 0, MAX_BOTTOM_BAND_PERCENT, 0),
     primaryColor: str(src.primaryColor, DEFAULT_CARD_LAYOUT.primaryColor),
     accentColor: str(src.accentColor, DEFAULT_CARD_LAYOUT.accentColor),
     borderColor: str(src.borderColor, DEFAULT_CARD_LAYOUT.borderColor),
-    backColor: str(src.backColor, DEFAULT_CARD_LAYOUT.backColor),
-    slots,
   };
 }
 
 /** The prompt's card layout, or the defaults when it has none. */
 export function getCardLayout(fields: readonly FieldLike[] | readonly PromptCustomField[] | null | undefined): CardLayoutConfig {
-  const entry = (fields as readonly FieldLike[] | null | undefined || []).find(field => isCardLayoutField(field));
+  const entry = ((fields as readonly FieldLike[] | null | undefined) || []).find(field => isCardLayoutField(field));
   return normalizeCardLayout(entry ? (entry as Record<string, unknown>).cardLayout : null);
 }
 
@@ -223,7 +181,7 @@ export function isCardPrompt(prompt: { mode?: string | null } | null | undefined
 }
 
 // ---------------------------------------------------------------------------
-// Guest text
+// Guest values and prompts
 // ---------------------------------------------------------------------------
 
 /** Strip control characters, collapse whitespace, clamp to maxLength (by characters, not UTF-16 units). */
@@ -245,7 +203,7 @@ export function clampFieldAnswer(field: { maxLength?: number | null }, value: st
   return chars.length > max ? chars.slice(0, max).join('') : value;
 }
 
-/** Card values: every field's value cleaned and clamped to that field's maxLength. */
+/** Card values: every value cleaned, and clamped to that field's maxLength. */
 export function cardValuesFromAnswers(
   fields: readonly PromptCustomField[] | null | undefined,
   resolved: Record<string, string>,
@@ -259,125 +217,45 @@ export function cardValuesFromAnswers(
   return out;
 }
 
-const SEPARATORS = '•·|,\\-–—/';
-
-/**
- * Fill a slot's text from the values. Missing placeholders become empty, and leftover separators
- * ("• •", a trailing "•", a lone "#") are cleaned up so a blank field never leaves junk on the card.
- */
-export function renderSlotText(template: string, values: Record<string, string>): string {
-  let text = substitutePromptVariables(template || '', values || {});
-  text = text.replace(/\{[^{}]*\}/g, '');
-  text = text.replace(/#(?![\p{L}\p{N}])/gu, '');
-  text = text.replace(new RegExp(`([•·|])(\\s*[${SEPARATORS}]\\s*)+`, 'g'), '$1 ');
-  text = text.replace(/\s+/g, ' ');
-  text = text.replace(new RegExp(`^[\\s${SEPARATORS}]+|[\\s${SEPARATORS}]+$`, 'g'), '');
-  return text.trim();
-}
-
-// ---------------------------------------------------------------------------
-// Text fit
-// ---------------------------------------------------------------------------
-
-export type MeasureText = (text: string, fontSize: number) => number;
-
-export interface FitTextInput {
-  text: string;
-  width: number;
-  height: number;
-  maxFontSize: number;
-  minFontSize: number;
-  maxLines?: number;
-  lineHeight?: number;
-  measure: MeasureText;
-}
-
-export interface FitTextResult {
-  fontSize: number;
-  lines: string[];
-  truncated: boolean;
-  lineHeightPx: number;
-}
-
-const ELLIPSIS = '…';
-
-function wrapWords(words: string[], width: number, size: number, measure: MeasureText, maxLines: number): string[] | null {
-  const lines: string[] = [];
-  let current = '';
-  for (const word of words) {
-    if (measure(word, size) > width) return null;
-    const candidate = current ? current + ' ' + word : word;
-    if (measure(candidate, size) <= width) {
-      current = candidate;
-    } else {
-      lines.push(current);
-      current = word;
-      if (lines.length >= maxLines) return null;
-    }
-  }
-  if (current) lines.push(current);
-  return lines.length <= maxLines ? lines : null;
-}
-
-function ellipsize(text: string, width: number, size: number, measure: MeasureText): string {
-  if (measure(text, size) <= width) return text;
-  const chars = Array.from(text);
-  while (chars.length > 0 && measure(chars.join('').trimEnd() + ELLIPSIS, size) > width) chars.pop();
-  return chars.length ? chars.join('').trimEnd() + ELLIPSIS : '';
+/** The extra variables card prompts can use: {safe_margin} ("10%") and {bottom_band_note}. */
+export function cardPromptVariables(layout: Pick<CardLayoutConfig, 'safeMarginPercent' | 'frontBottomBandPercent'>, side: CardSide): Record<string, string> {
+  const margin = clampNumber(layout.safeMarginPercent, MIN_SAFE_MARGIN_PERCENT, MAX_SAFE_MARGIN_PERCENT, DEFAULT_SAFE_MARGIN_PERCENT);
+  const band = clampNumber(layout.frontBottomBandPercent, 0, MAX_BOTTOM_BAND_PERCENT, 0);
+  return {
+    safe_margin: margin + '%',
+    bottom_band_note: side === 'front' && band > 0
+      ? 'In addition, keep the bottom ' + (margin + band) + '% of the image height completely empty plain background (no text, no important content), because a nameplate frame covers that band. '
+      : '',
+  };
 }
 
 /**
- * Largest font size (stepping down 2 px from maxFontSize) at which the text wraps into the box
- * within maxLines. If even minFontSize does not fit, the text is wrapped at minFontSize, words
- * longer than the box are broken, and the last line gets an ellipsis.
+ * Final text sent to the image model for one side: the guest's values and the card variables are
+ * substituted. If the text never mentions {safe_margin}, a safe-area sentence is appended so the
+ * setting always applies, even to a prompt that was edited by hand.
  */
-export function fitTextToBox(input: FitTextInput): FitTextResult {
-  const lineHeight = input.lineHeight ?? 1.12;
-  const text = sanitizeCardText(input.text);
-  const maxSize = Math.max(1, Math.floor(input.maxFontSize));
-  const minSize = Math.max(1, Math.min(maxSize, Math.floor(input.minFontSize)));
-  const linesFor = (size: number) => Math.max(1, Math.min(input.maxLines ?? 1, Math.floor(input.height / (size * lineHeight)) || 1));
-  if (!text) return { fontSize: maxSize, lines: [], truncated: false, lineHeightPx: maxSize * lineHeight };
-  const words = text.split(' ');
-
-  for (let size = maxSize; size >= minSize; size -= 2) {
-    const maxLines = linesFor(size);
-    const lines = wrapWords(words, input.width, size, input.measure, maxLines);
-    if (lines && lines.length * size * lineHeight <= input.height + 0.5) {
-      return { fontSize: size, lines, truncated: false, lineHeightPx: size * lineHeight };
-    }
+export function buildCardPrompt(
+  template: string,
+  values: Record<string, string>,
+  layout: Pick<CardLayoutConfig, 'safeMarginPercent' | 'frontBottomBandPercent'>,
+  side: CardSide,
+): string {
+  const vars = cardPromptVariables(layout, side);
+  let text = substitutePromptVariables(template || '', { ...values, ...vars });
+  if (!/\{safe_margin\}/.test(template || '')) {
+    text = text.trim() + ' SAFE AREA: keep all text and important content at least ' + vars.safe_margin + ' of the image width and height away from every edge.' + (vars.bottom_band_note ? ' ' + vars.bottom_band_note.trim() : '');
   }
-
-  // Did not fit: wrap at the minimum size, breaking long words, then ellipsize the last line.
-  const size = minSize;
-  const maxLines = linesFor(size);
-  const pieces: string[] = [];
-  for (const word of words) {
-    if (input.measure(word, size) <= input.width) { pieces.push(word); continue; }
-    let chunk = '';
-    for (const ch of Array.from(word)) {
-      if (chunk && input.measure(chunk + ch, size) > input.width) { pieces.push(chunk); chunk = ch; } else { chunk += ch; }
-    }
-    if (chunk) pieces.push(chunk);
-  }
-  const lines: string[] = [];
-  let current = '';
-  let overflow = false;
-  for (let i = 0; i < pieces.length; i++) {
-    const candidate = current ? current + ' ' + pieces[i] : pieces[i];
-    if (input.measure(candidate, size) <= input.width) { current = candidate; continue; }
-    lines.push(current);
-    current = pieces[i];
-    if (lines.length === maxLines) { overflow = true; current = [current, ...pieces.slice(i + 1)].join(' '); break; }
-  }
-  if (!overflow) {
-    if (current) lines.push(current);
-    return { fontSize: size, lines, truncated: false, lineHeightPx: size * lineHeight };
-  }
-  const last = lines.pop() ?? '';
-  lines.push(ellipsize(last + ' ' + current, input.width, size, input.measure));
-  return { fontSize: size, lines, truncated: true, lineHeightPx: size * lineHeight };
+  return text.replace(/\s+/g, ' ').trim();
 }
+
+/** Credits for one card: two generations' worth. */
+export const cardCreditCost = (perGeneration: number): number => perGeneration * CARD_GENERATIONS;
+
+/** Credit gate before a prompt is chosen: card-only events need two photos' worth, others one. */
+export const creditMultiplierForModes = (enabledModes: readonly string[] | null | undefined): number => {
+  const modes = enabledModes && enabledModes.length > 0 ? enabledModes : ['photo'];
+  return modes.every(mode => mode === CARD_MODE || mode === 'video') && modes.includes(CARD_MODE) ? CARD_GENERATIONS : 1;
+};
 
 // ---------------------------------------------------------------------------
 // Geometry
@@ -391,6 +269,15 @@ export function coverCrop(srcW: number, srcH: number, dstW: number, dstH: number
   const sw = dstW / scale;
   const sh = dstH / scale;
   return { sx: (srcW - sw) / 2, sy: (srcH - sh) / 2, sw, sh };
+}
+
+/**
+ * Share of the 2:3 AI image's height that the 7:10 card crop removes (top and bottom together),
+ * and how far from each edge a point at "marginPercent" of the AI image ends up on the card.
+ */
+export function cardCropInfo(aiW: number, aiH: number): { cropTopBottomFraction: number } {
+  const c = coverCrop(aiW, aiH, CARD_CANVAS_W, CARD_CANVAS_H);
+  return { cropTopBottomFraction: 1 - c.sh / aiH };
 }
 
 /** The half of the paper each side prints on (sheet px). Front = top, back = bottom. */
@@ -423,36 +310,3 @@ export function cardPointToSheet(side: CardSide, x: number, y: number): { x: num
 export function cutEdgeForSide(side: CardSide): 'left' | 'right' {
   return side === 'front' ? 'right' : 'left';
 }
-
-export interface SafeZoneIssue { slotId: string; side: CardSide; message: string }
-
-/** Slots that stick out of the safe area (too close to the cut line or the paper edge). */
-export function safeZoneIssues(layout: CardLayoutConfig): SafeZoneIssue[] {
-  const s = CARD_SAFE_RECT;
-  const issues: SafeZoneIssue[] = [];
-  for (const slot of layout.slots) {
-    const problems: string[] = [];
-    if (slot.x < s.x) problems.push(`left edge is ${Math.round(s.x - slot.x)} px past the safe line`);
-    if (slot.x + slot.w > s.x + s.w) problems.push(`right edge is ${Math.round(slot.x + slot.w - (s.x + s.w))} px past the safe line`);
-    if (slot.y < s.y) problems.push(`top is ${Math.round(s.y - slot.y)} px past the safe line`);
-    if (slot.y + slot.h > s.y + s.h) problems.push(`bottom is ${Math.round(slot.y + slot.h - (s.y + s.h))} px past the safe line`);
-    if (problems.length) issues.push({ slotId: slot.id, side: slot.side, message: problems.join('; ') });
-  }
-  return issues;
-}
-
-/** Placeholders the layout uses, e.g. ['player_name', 'team']. */
-export function slotPlaceholders(layout: CardLayoutConfig): string[] {
-  const names = new Set<string>();
-  for (const slot of layout.slots) for (const m of slot.text.matchAll(/\{([^{}]+)\}/g)) names.add(m[1]);
-  return [...names];
-}
-
-/** Sample values for the admin preview and test sheet. */
-export const SAMPLE_CARD_VALUES: Record<string, string> = {
-  player_name: 'Jordan Rivera',
-  team: 'Petaluma Comets',
-  position: 'Shortstop',
-  jersey_number: '7',
-  blurb: 'A human highlight reel with a glove like a vacuum. Jordan once turned a triple play during the seventh-inning stretch and still made it back for nachos.',
-};

@@ -2308,7 +2308,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                           : editingEvent.printPaperSize !== '5x7'
                             ? <strong>Set Print size to 5×7 under Printing (it is {editingEvent.printPaperSize || '4x6'} now).</strong>
                             : 'Print size is 5×7.'}{' '}
-                        Card prompts use their own card layout, so the event overlay is not applied to cards.
+                        Each card is two AI generations (front and back), so it uses two photos' worth of credits. Card prompts use their own overlays and back prompt, so the event overlay is not applied to cards.
                       </p>
                     )}
                   </div>

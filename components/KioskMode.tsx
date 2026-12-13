@@ -22,7 +22,7 @@ import { cutForPaperSize, printEnqueueDecision, readEventPrintSettings, shouldAu
 import { smugmugDirectImageUrl } from '../lib/smugmugImage';
 import { isValidGuestEmail, queuedSendChannels, sentDeliveryMessageKey } from '../lib/kioskSend';
 import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStationService';
-import { CARD_AI_ASPECT, cardValuesFromAnswers, clampFieldAnswer, getCardLayout, isCardPrompt } from '../lib/cardLayout';
+import { CARD_AI_ASPECT, buildCardPrompt, cardCreditCost, cardValuesFromAnswers, clampFieldAnswer, creditMultiplierForModes, getCardLayout, isCardPrompt } from '../lib/cardLayout';
 import { renderTradingCard } from '../services/cardComposer';
 import { getTimezoneAbbreviation } from '../services/timezoneService';
 import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingCountdownShouldTick, sharingTimeoutSeconds, showSharingCountdown, showStartOverControls, THANK_YOU_HOLD_SECONDS, type SharingLayout } from '../lib/sharingScreen';
@@ -376,7 +376,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
       }
 
-      const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution);
+      const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution) * creditMultiplierForModes(event.enabledModes);
       const bypassCredits = eventHasUnlimitedCredits(event);
 
       let eventStatus: { creditLimit: number | null; creditsUsed: number; remaining: number | null } | null = null;
@@ -635,7 +635,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
     // Event credit limit: each generation (retakes included) reserves its own credits right before
     // generating; success keeps them, any failure gives them back to the event.
-    const creditCost = creditCostForResolution(event.imageResolution || globalSettings.geminiResolution);
+    // A trading card is two AI generations (front + back), charged as two photos.
+    const creditCost = isCardMode
+      ? cardCreditCost(creditCostForResolution(event.imageResolution || globalSettings.geminiResolution))
+      : creditCostForResolution(event.imageResolution || globalSettings.geminiResolution);
     let eventCreditReservationId: string | null = null;
 
     try {
@@ -677,7 +680,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       let referenceImages = selectedPrompt.referenceImages;
 
       let finalPromptText = selectedPrompt.promptText;
-      // Kept for trading cards: the card text is drawn from the same values the prompt used.
+      // Kept for trading cards: the guest's answers fill both the front and the back prompt.
       let resolvedFieldValues: Record<string, string> = { ...guestAnswers };
       if (selectedPrompt.customFields && selectedPrompt.customFields.length > 0) {
         setUploadProgress(t('kiosk.personalizingPrompt'));
@@ -697,17 +700,34 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
       }
 
-      let genImage = await generateBoothImage(
+      const cardLayout = isCardMode ? getCardLayout(selectedPrompt.customFields) : null;
+      const cardValues = isCardMode ? cardValuesFromAnswers(selectedPrompt.customFields, resolvedFieldValues) : {};
+      const generateWith = (promptText: string, refUrl: string | undefined, refImages: typeof referenceImages) => generateBoothImage(
         uploadedImageUrl,
-        finalPromptText,
-        referenceImageUrl,
+        promptText,
+        refUrl,
         isCardMode ? CARD_AI_ASPECT : event.aspectRatio,
         selectedPrompt.geminiModel || event.geminiModel || undefined,
         event.imageResolution || globalSettings.geminiResolution,
-        referenceImages,
+        refImages,
         event.id,
         isStickerMode
       );
+
+      let genImage: string;
+      let cardBackImage: string | null = null;
+      if (isCardMode && cardLayout) {
+        // Two separate AI generations, fired together so the wait is not doubled. Both get the guest photo.
+        // If either fails the whole card fails (Promise.all rejects) and nothing half-finished is shown or printed.
+        const frontPrompt = buildCardPrompt(selectedPrompt.promptText, cardValues, cardLayout, 'front');
+        const backPrompt = buildCardPrompt(cardLayout.backPrompt, cardValues, cardLayout, 'back');
+        [genImage, cardBackImage] = await Promise.all([
+          generateWith(frontPrompt, referenceImageUrl, referenceImages),
+          generateWith(backPrompt, undefined, undefined),
+        ]);
+      } else {
+        genImage = await generateWith(finalPromptText, referenceImageUrl, referenceImages);
+      }
 
       if (isStickerMode) {
         setUploadProgress(t('kiosk.cuttingOutSticker'));
@@ -719,6 +739,22 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
       }
 
+      // Trading card: frame the AI front and back (the overlay PNGs, or the built-in placeholder frames) and
+      // build the guest preview (front + back side by side) and the 1548x2138 5x7 print sheet. The preview is
+      // what the guest sees, what goes in the gallery and what is shared; only the sheet is printed.
+      let cardPrintSheet: string | null = null;
+      if (isCardMode && cardLayout && cardBackImage) {
+        setUploadProgress(t('kiosk.applyingFinishingTouches'));
+        const card = await renderTradingCard({
+          layout: cardLayout,
+          frontArt: genImage,
+          backArt: cardBackImage,
+          frontOverlayUrl: selectedPrompt.eventOverlayMode === 'custom' ? selectedPrompt.eventOverlayUrl || null : null,
+        });
+        genImage = card.previewDataUrl;
+        cardPrintSheet = card.sheetDataUrl;
+      }
+
       const isPrivateMode = event.privateSharingMode === true;
       const shouldSkipClean = isPrivateMode && event.skipCleanVersion === true;
       const retentionDays = event.photoRetentionDays ?? 30;
@@ -727,22 +763,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
       // 3. Apply overlay: the prompt's own overlay (custom), none, or the event overlay (default).
       // Sticker mode never gets an overlay — stickers must remain transparent.
-      // Trading cards skip the regular overlay: the card renderer draws the front frame (the prompt's own
-      // overlay for this event if it has one, else the card layout's front overlay, else a built-in
-      // placeholder), the back template, the guest's text, and the 5x7 print sheet.
+      // Trading cards skip the regular overlay: the card renderer frames the front and back itself.
       const promptOverlayUrl = isCardMode ? null : resolveOverlayForPrompt(event, selectedPrompt, isStickerMode);
-      let cardPrintSheet: string | null = null;
-      if (isCardMode) {
-        setUploadProgress(t('kiosk.applyingFinishingTouches'));
-        const card = await renderTradingCard({
-          layout: getCardLayout(selectedPrompt.customFields),
-          values: cardValuesFromAnswers(selectedPrompt.customFields, resolvedFieldValues),
-          frontArt: genImage,
-          frontOverlayUrl: selectedPrompt.eventOverlayMode === 'custom' ? selectedPrompt.eventOverlayUrl || null : null,
-        });
-        genImage = card.previewDataUrl;
-        cardPrintSheet = card.sheetDataUrl;
-      }
       if (promptOverlayUrl) {
         setUploadProgress(t('kiosk.applyingFinishingTouches'));
         // The overlay comes from memory (loaded at kiosk start). Try a few times before giving up so a
@@ -1322,7 +1344,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     if (view !== 'credit-retry' || isCheckingCredits || !event.userId) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
-      const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution);
+      const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution) * creditMultiplierForModes(event.enabledModes);
       const check = await checkCreditAvailability(event.userId, 'image', creditCost);
       if (cancelled) return;
       if (check.status === 'error') {
@@ -1345,7 +1367,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     const interval = setInterval(async () => {
       if (inFlight) return;
       inFlight = true;
-      const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution);
+      const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution) * creditMultiplierForModes(event.enabledModes);
       const check = await checkCreditAvailability(event.userId, 'image', creditCost);
       inFlight = false;
       if (!cancelled && check.status === 'ok') {
