@@ -3,11 +3,13 @@ import {
   PRINT_SCHEMA_MISSING_MESSAGE,
   PrintCut,
   PrintPaperSize,
+  cardSheetFileName,
   choosePrintImageSource,
   friendlyPrintError,
   isHttpsUrl,
   isMissingPrintSchema,
 } from '../lib/printStation';
+import { storageSpecForDataUrl } from '../lib/stickerKey';
 import { uploadGeneratedPhoto } from './storageService';
 
 export interface EnqueuePrintInput {
@@ -115,12 +117,17 @@ export async function resolvePrintableImageUrl(input: {
   existingHttpsUrl: string | null;
   cleanHttpsUrl: string | null;
   eventId: string;
+  /** compositedImage is a trading card 5x7 sheet: upload it under the card-sheet file name so the station cuts it into two cards. */
+  cardSheet?: boolean;
 }): Promise<string | null> {
   const source = choosePrintImageSource(input);
   if (source === 'skip') return null;
   if (source === 'existing' && isHttpsUrl(input.existingHttpsUrl)) return input.existingHttpsUrl;
   if (source === 'clean' && isHttpsUrl(input.cleanHttpsUrl)) return input.cleanHttpsUrl;
-  const uploaded = await uploadGeneratedPhoto(input.compositedImage, input.eventId);
+  const fileName = input.cardSheet === true
+    ? cardSheetFileName(storageSpecForDataUrl(input.compositedImage).ext, Date.now(), Math.random().toString(36).substring(2, 8))
+    : undefined;
+  const uploaded = await uploadGeneratedPhoto(input.compositedImage, input.eventId, fileName);
   return isHttpsUrl(uploaded.url) ? uploaded.url : null;
 }
 
