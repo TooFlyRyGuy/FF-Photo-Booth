@@ -1,11 +1,11 @@
-// Trading card mode: frames the two AI images (front and back), builds the printable 5x7 sheet and the guest
-// preview. The AI draws all the text, so nothing is drawn here except placeholder frames and guides.
+// Trading card mode: frames the two AI images (front and back) as 2.5x3.5 in cards, builds the printable 5x7 sheet
+// (each 3.5x5 half holds front | back, and the bottom half repeats the top) and the guest preview. The AI draws all the text, so nothing is drawn here except placeholder frames and guides.
 // All maths lives in lib/cardLayout.ts. The canvas is injected so the same code renders in the browser
 // (kiosk, admin preview) and in Node (sample sheet script).
 
 import {
-  CARD_BLEED, CARD_CANVAS_H, CARD_CANVAS_W, CARD_H, CARD_SAFE_RECT, CARD_W, CUT_Y, PAPER_H, PAPER_W, PAPER_X, PAPER_Y,
-  SHEET_H, SHEET_W, halfClip, sheetTransform,
+  CARD_BLEED, CARD_CANVAS_H, CARD_CANVAS_W, CARD_COPY_INDEXES, CARD_PREVIEW_GAP, CARD_PREVIEW_H, CARD_PREVIEW_MARGIN, CARD_PREVIEW_W, CARD_H, CARD_SAFE_RECT, CARD_W, CENTER_X, CUT_Y, PAPER_H, PAPER_W,
+  PAPER_X, PAPER_Y, SHEET_H, SHEET_W, cardCanvasOrigin, cardSlotRect, slotClip,
   artFitInTrim,
   type CardLayoutConfig, type CardSide,
 } from '../lib/cardLayout.ts';
@@ -164,44 +164,70 @@ export function drawCardGuides(ctx: CanvasRenderingContext2D) {
   ctx.restore();
 }
 
-/** The finished DNP 5x7 sheet (1548 x 2138): front on the top half, back on the bottom, both turned 90 degrees. */
+/**
+ * The finished DNP 5x7 sheet (1548 x 2138). Each 3.5x5 half holds one complete card, front on the left and back on
+ * the right, both upright (nothing is rotated). The bottom half is a second copy of the same card.
+ */
 export function composeCardSheet(env: CardCanvasEnv, front: CardCanvas, back: CardCanvas, guides = false): CardCanvas {
   const sheet = env.createCanvas(SHEET_W, SHEET_H);
   const ctx = ctx2d(sheet);
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, SHEET_W, SHEET_H);
-  for (const [side, card] of [['front', front], ['back', back]] as const) {
-    const clip = halfClip(side);
-    const t = sheetTransform(side);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(clip.x, clip.y, clip.w, clip.h);
-    ctx.clip();
-    ctx.translate(t.translateX, t.translateY);
-    ctx.rotate(t.rotation);
-    ctx.drawImage(card as unknown as CanvasImageSource, 0, 0);
-    ctx.restore();
+  for (const copy of CARD_COPY_INDEXES) {
+    for (const [side, card] of [['front', front], ['back', back]] as const) {
+      const clip = slotClip(copy, side);
+      const origin = cardCanvasOrigin(copy, side);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(clip.x, clip.y, clip.w, clip.h);
+      ctx.clip();
+      ctx.drawImage(card as unknown as CanvasImageSource, origin.x, origin.y);
+      ctx.restore();
+    }
   }
   if (guides) {
     ctx.save();
     ctx.lineWidth = 3;
     ctx.strokeStyle = 'rgba(0,90,255,0.9)';
     ctx.strokeRect(PAPER_X, PAPER_Y, PAPER_W, PAPER_H);
+    for (const copy of CARD_COPY_INDEXES) {
+      for (const side of ['front', 'back'] as const) {
+        const slot = cardSlotRect(copy, side);
+        ctx.strokeStyle = 'rgba(0,90,255,0.9)';
+        ctx.setLineDash([]);
+        ctx.strokeRect(slot.x, slot.y, slot.w, slot.h);
+        ctx.strokeStyle = 'rgba(0,170,0,0.9)';
+        ctx.setLineDash([12, 8]);
+        ctx.strokeRect(slot.x + CARD_SAFE_RECT.x, slot.y + CARD_SAFE_RECT.y, CARD_SAFE_RECT.w, CARD_SAFE_RECT.h);
+      }
+    }
+    ctx.setLineDash([]);
+    // Red: the printer's cut. Orange: where staff cut by hand with the trimmer.
     ctx.strokeStyle = 'rgba(230,0,0,0.95)';
     ctx.beginPath();
     ctx.moveTo(0, CUT_Y);
     ctx.lineTo(SHEET_W, CUT_Y);
     ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,140,0,0.95)';
+    for (const [y0, y1] of [[0, CUT_Y], [CUT_Y, SHEET_H]]) {
+      ctx.beginPath();
+      ctx.moveTo(CENTER_X, y0);
+      ctx.lineTo(CENTER_X, y1);
+      ctx.stroke();
+    }
     ctx.restore();
   }
   return sheet;
 }
 
-/** What the guest sees and shares: front and back side by side, upright, trimmed. The white is only the background around the cards. */
+/**
+ * What the guest sees and shares: ONE card, front and back side by side, upright, trimmed (never the two-copy print
+ * sheet). The white is only the background around the cards.
+ */
 export function composeCardPreview(env: CardCanvasEnv, front: CardCanvas, back: CardCanvas): CardCanvas {
-  const gap = 60;
-  const margin = 50;
-  const canvas = env.createCanvas(margin * 2 + CARD_W * 2 + gap, margin * 2 + CARD_H);
+  const gap = CARD_PREVIEW_GAP;
+  const margin = CARD_PREVIEW_MARGIN;
+  const canvas = env.createCanvas(CARD_PREVIEW_W, CARD_PREVIEW_H);
   const ctx = ctx2d(canvas);
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -286,9 +312,9 @@ export const browserCardEnv: CardCanvasEnv = {
 };
 
 export interface RenderedTradingCard {
-  /** Front + back side by side (JPEG data URL). Shown to the guest and shared. */
+  /** ONE card, front + back side by side (JPEG data URL). The only image the guest sees, saves, shares, texts or emails. */
   previewDataUrl: string;
-  /** The 1548 x 2138 sheet the print station prints on 5x7 (JPEG data URL). */
+  /** The 1548 x 2138 sheet the print station prints on 5x7: two copies of the card, each front | back (JPEG data URL). Print job only, never shown to guests. */
   sheetDataUrl: string;
 }
 

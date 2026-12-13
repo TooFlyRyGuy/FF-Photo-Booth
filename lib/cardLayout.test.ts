@@ -1,87 +1,127 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  CARD_BLEED, CARD_CANVAS_H, CARD_CANVAS_W, CARD_H, CARD_SAFE_RECT, CARD_W, CUT_SAFE, CUT_Y, EDGE_SAFE,
+  CARD_BLEED, CARD_CANVAS_H, CARD_CANVAS_W, CARD_COPIES_PER_SHEET, CARD_H, CARD_SAFE_INSET, CARD_SAFE_RECT, CARD_W, CENTER_X, CUT_Y,
   DEFAULT_CARD_BACK_PROMPT, DEFAULT_CARD_LAYOUT, DEFAULT_CARD_PROMPT_TEXT, PAPER_H, PAPER_W, PAPER_X, PAPER_Y,
   SHEET_H, SHEET_W,
   appendedSafeArea, safeAreaNote, stripOldSafePlaceholders,
   artFitInTrim,
-  buildCardPrompt, cardCreditCost, cardCropInfo, cardPointToSheet, cardValuesFromAnswers,
-  clampFieldAnswer, coverCrop, creditMultiplierForModes, cutEdgeForSide, defaultCardFields, getCardLayout, halfClip,
-  halfRect, isCardLayoutField, normalizeCardLayout, sanitizeCardText, setCardLayout, sheetTransform, withoutCardLayout,
+  buildCardPrompt, cardCreditCost, cardCanvasOrigin, cardCropInfo, cardPointToSheet, cardSlotRect, cardValuesFromAnswers,
+  clampFieldAnswer, coverCrop, creditMultiplierForModes, cutEdgeForSide, defaultCardFields, getCardLayout,
+  isCardLayoutField, normalizeCardLayout, pieceRect, sanitizeCardText, setCardLayout, slotClip, withoutCardLayout,
 } from './cardLayout.ts';
 import { PRINT_FLOOR_PERCENT } from './cardSafeArea.ts';
 import { isGuestVisibleField, substitutePromptVariables } from './promptVariables.ts';
 import { promptNeedsGuestInput } from './kioskPromptFlow.ts';
 
-const applyTransform = (t: { translateX: number; translateY: number; rotation: number }, cx: number, cy: number) => {
-  const cos = Math.cos(t.rotation);
-  const sin = Math.sin(t.rotation);
-  return { x: t.translateX + cx * cos - cy * sin, y: t.translateY + cx * sin + cy * cos };
-};
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-6, a + ' != ' + b);
 
-test('sheet geometry matches the DNP 5x7 print area and puts the cut in the middle of the paper', () => {
+test('sheet geometry matches the DNP 5x7 print area and puts the printer cut in the middle of the paper', () => {
   assert.equal(SHEET_W, 1548);
   assert.equal(SHEET_H, 2138);
   assert.equal(PAPER_X, 24);
   assert.equal(PAPER_Y, 19);
+  assert.equal(PAPER_W, 1500);
+  assert.equal(PAPER_H, 2100);
   assert.equal(CUT_Y, 1069);
   assert.equal(CUT_Y - PAPER_Y, PAPER_Y + PAPER_H - CUT_Y); // equal halves
-  assert.deepEqual(halfRect('front'), { x: 24, y: 19, w: CARD_H, h: CARD_W });
-  assert.deepEqual(halfRect('back'), { x: 24, y: 1069, w: CARD_H, h: CARD_W });
-  assert.equal(PAPER_W, CARD_H);
-  assert.equal(CARD_CANVAS_W, CARD_W + 2 * CARD_BLEED);
-  assert.equal(CARD_CANVAS_H, CARD_H + 2 * CARD_BLEED);
+  assert.deepEqual(pieceRect(0), { x: 24, y: 19, w: 1500, h: 1050 });
+  assert.deepEqual(pieceRect(1), { x: 24, y: 1069, w: 1500, h: 1050 });
 });
 
-test('both cards rotate 90 degrees clockwise the same way: card top faces the right side of the sheet', () => {
+test('a card is a real 2.5 x 3.5 in trading card at 300 dpi, with 24 px bleed on the canvas', () => {
+  assert.equal(CARD_W, 2.5 * 300);
+  assert.equal(CARD_H, 3.5 * 300);
+  assert.equal(CARD_BLEED, 24);
+  assert.equal(CARD_CANVAS_W, 798);
+  assert.equal(CARD_CANVAS_H, 1098);
+  assert.equal(CARD_W * 2, PAPER_W); // front + back fill the 3.5x5 piece exactly
+  assert.equal(CARD_H, PAPER_H / 2); // and one card is as tall as the piece
+  assert.equal(CARD_COPIES_PER_SHEET, 2);
+  assert.equal(CENTER_X, SHEET_W / 2); // the hand cut is the middle of the sheet
+});
+
+test('each 3.5x5 piece holds one card: front on the left, back on the right, upright; the bottom piece repeats the top', () => {
+  assert.deepEqual(cardSlotRect(0, 'front'), { x: 24, y: 19, w: 750, h: 1050 });
+  assert.deepEqual(cardSlotRect(0, 'back'), { x: 774, y: 19, w: 750, h: 1050 });
+  assert.deepEqual(cardSlotRect(1, 'front'), { x: 24, y: 1069, w: 750, h: 1050 });
+  assert.deepEqual(cardSlotRect(1, 'back'), { x: 774, y: 1069, w: 750, h: 1050 });
   for (const side of ['front', 'back'] as const) {
-    const half = halfRect(side);
-    assert.deepEqual(cardPointToSheet(side, 0, 0), { x: half.x + half.w, y: half.y });
-    assert.deepEqual(cardPointToSheet(side, 0, CARD_H), { x: half.x, y: half.y });
-    assert.deepEqual(cardPointToSheet(side, CARD_W, CARD_H), { x: half.x, y: half.y + half.h });
+    // the same card in the same place, one piece lower
+    const top = cardSlotRect(0, side), bottom = cardSlotRect(1, side);
+    assert.equal(bottom.x, top.x);
+    assert.equal(bottom.y - top.y, CUT_Y - PAPER_Y);
+    assert.deepEqual(cardPointToSheet(0, side, 0, 0), { x: top.x, y: top.y });
+    assert.deepEqual(cardPointToSheet(1, side, CARD_W, CARD_H), { x: bottom.x + CARD_W, y: bottom.y + CARD_H });
   }
-});
-
-test('sheetTransform (canvas maths, bleed included) agrees with cardPointToSheet', () => {
-  for (const side of ['front', 'back'] as const) {
-    const t = sheetTransform(side);
-    near(t.rotation, Math.PI / 2);
-    for (const [x, y] of [[0, 0], [CARD_W, 0], [0, CARD_H], [CARD_W, CARD_H], [300, 700]]) {
-      const viaCanvas = applyTransform(t, x + CARD_BLEED, y + CARD_BLEED);
-      const expected = cardPointToSheet(side, x, y);
-      near(viaCanvas.x, expected.x);
-      near(viaCanvas.y, expected.y);
-    }
-    const a = applyTransform(t, 0, 0);
-    const b = applyTransform(t, CARD_CANVAS_W, CARD_CANVAS_H);
-    near(Math.min(a.x, b.x), 0);
-    near(Math.max(a.x, b.x), SHEET_W);
-    const clip = halfClip(side);
-    assert.ok(Math.min(a.y, b.y) <= clip.y);
-    assert.ok(Math.max(a.y, b.y) >= clip.y + clip.h);
-  }
-});
-
-test('the front card right edge and the back card left edge sit on the cut line', () => {
+  // cards touch on the hand-trim line and the piece boundary is the printer cut
+  assert.equal(cardSlotRect(0, 'front').x + CARD_W, CENTER_X);
+  assert.equal(cardSlotRect(0, 'back').x, CENTER_X);
   assert.equal(cutEdgeForSide('front'), 'right');
   assert.equal(cutEdgeForSide('back'), 'left');
-  assert.equal(cardPointToSheet('front', CARD_W, 500).y, CUT_Y);
-  assert.equal(cardPointToSheet('back', 0, 500).y, CUT_Y);
-  assert.equal(halfClip('front').y + halfClip('front').h, CUT_Y);
-  assert.equal(halfClip('back').y, CUT_Y);
-  assert.equal(halfClip('back').y + halfClip('back').h, SHEET_H);
+  assert.equal(cardSlotRect(0, 'front').y + CARD_H, CUT_Y);
+  assert.equal(cardSlotRect(1, 'front').y, CUT_Y);
+  assert.equal(cardSlotRect(1, 'back').y + CARD_H, PAPER_Y + PAPER_H);
 });
 
-test('guide safe rect keeps 0.25in from the cut line and 0.125in from the paper edges', () => {
-  assert.equal(CUT_SAFE, 75);
-  assert.equal(EDGE_SAFE, 38);
-  assert.deepEqual(CARD_SAFE_RECT, { x: 75, y: 38, w: 900, h: 1424 });
+test('card canvases (bleed included) start one bleed outside their trim, and their clip never crosses a cut line', () => {
+  for (const copy of [0, 1] as const) {
+    for (const side of ['front', 'back'] as const) {
+      const slot = cardSlotRect(copy, side);
+      const origin = cardCanvasOrigin(copy, side);
+      assert.deepEqual(origin, { x: slot.x - CARD_BLEED, y: slot.y - CARD_BLEED });
+      const clip = slotClip(copy, side);
+      // the whole trim is inside the clip
+      assert.ok(slot.x >= clip.x && slot.x + slot.w <= clip.x + clip.w && slot.y >= clip.y && slot.y + slot.h <= clip.y + clip.h, copy + side);
+      // the clip stops exactly at the hand cut and the printer cut
+      if (side === 'front') assert.equal(clip.x + clip.w, CENTER_X); else assert.equal(clip.x, CENTER_X);
+      if (copy === 0) assert.equal(clip.y + clip.h, CUT_Y); else assert.equal(clip.y, CUT_Y);
+      // outer sides reach the sheet edge, so the bleed covers the overscan
+      if (side === 'front') assert.equal(clip.x, 0); else assert.equal(clip.x + clip.w, SHEET_W);
+      if (copy === 0) assert.equal(clip.y, 0); else assert.equal(clip.y + clip.h, SHEET_H);
+    }
+  }
+  // left/right bleed exactly covers the 24 px overscan on the sheet edges
+  assert.equal(cardCanvasOrigin(0, 'front').x, 0);
+  assert.equal(cardCanvasOrigin(0, 'back').x + CARD_CANVAS_W, SHEET_W);
+});
+
+test('Print Assistant split (FF-Print-Station TradingCards.Split: page(x,y) = sheet(1547 - y, bandTop + x)) keeps each front|back pair together and identical on both pages', () => {
+  const PAGE_W = 1088, PAGE_H = 1548, BAND_H = PAGE_W;
+  const bandTop = (copy: 0 | 1) => (copy === 0 ? 0 : SHEET_H - BAND_H);
+  // inverse of the page transform: where does a sheet point land on the page of its half?
+  const toPage = (copy: 0 | 1, p: { x: number; y: number }) => ({ x: p.y - bandTop(copy), y: SHEET_W - 1 - p.x });
+  const corners = (copy: 0 | 1, side: 'front' | 'back') => {
+    const pts = [[0, 0], [CARD_W - 1, 0], [0, CARD_H - 1], [CARD_W - 1, CARD_H - 1]].map(([x, y]) => toPage(copy, cardPointToSheet(copy, side, x, y)));
+    return { minX: Math.min(...pts.map(p => p.x)), maxX: Math.max(...pts.map(p => p.x)), minY: Math.min(...pts.map(p => p.y)), maxY: Math.max(...pts.map(p => p.y)) };
+  };
+  for (const copy of [0, 1] as const) {
+    for (const side of ['front', 'back'] as const) {
+      const c = corners(copy, side);
+      assert.ok(c.minX >= 0 && c.maxX < PAGE_W && c.minY >= 0 && c.maxY < PAGE_H, copy + side + ' inside the page');
+    }
+    // the card sits on the paper: 19 px page margin each side (paper 1050 wide centred in 1088), 750 tall each
+    const f = corners(copy, 'front'), b = corners(copy, 'back');
+    assert.equal(f.minX, 19); assert.equal(f.maxX, 19 + CARD_H - 1);
+    assert.equal(b.minX, 19); assert.equal(b.maxX, 19 + CARD_H - 1);
+    assert.equal(f.maxY - f.minY + 1, CARD_W);
+    assert.equal(b.maxY - b.minY + 1, CARD_W);
+    // front|back stay a pair on one page: the back is the upper 750 rows, the front the lower 750, touching at the hand cut
+    assert.equal(b.maxY + 1, f.minY);
+  }
+  // both pages are the same picture (the split does not mix up front and back between pages)
+  for (const side of ['front', 'back'] as const) {
+    assert.deepEqual(corners(0, side), corners(1, side));
+  }
+});
+
+test('guide safe rect keeps 0.125 in from every card edge, the hand-trim line included', () => {
+  assert.equal(CARD_SAFE_INSET, 38);
+  assert.deepEqual(CARD_SAFE_RECT, { x: 38, y: 38, w: 674, h: 974 });
   for (const side of ['front', 'back'] as const) {
     for (const x of [CARD_SAFE_RECT.x, CARD_SAFE_RECT.x + CARD_SAFE_RECT.w]) {
-      const p = cardPointToSheet(side, x, 200);
-      assert.ok(Math.abs(p.y - CUT_Y) >= CUT_SAFE, side + ' ' + x);
+      const p = cardPointToSheet(0, side, x, 200);
+      assert.ok(Math.abs(p.x - CENTER_X) >= CARD_SAFE_INSET, side + ' ' + x);
     }
   }
 });
@@ -102,7 +142,7 @@ test('artFitInTrim puts the whole 2:3 AI image inside the trim, undistorted and 
   assert.ok(wide.h < CARD_H);
 });
 
-test('coverCrop centres a 2:3 AI image into the 7:10 card without distortion', () => {
+test('coverCrop centres a 2:3 AI image into the card canvas without distortion', () => {
   const c = coverCrop(1696, 2528, CARD_CANVAS_W, CARD_CANVAS_H);
   near(c.sw / c.sh, CARD_CANVAS_W / CARD_CANVAS_H);
   near(c.sx, 0);
@@ -111,22 +151,19 @@ test('coverCrop centres a 2:3 AI image into the 7:10 card without distortion', (
   assert.deepEqual(coverCrop(2000, 1000, 1000, 1000), { sx: 500, sy: 0, sw: 1000, sh: 1000 });
 });
 
-test('the default safe margin keeps AI content clear of the trim, the cut line and the paper edges after the 2:3 to 7:10 crop', () => {
-  const { cropTopBottomFraction } = cardCropInfo(848, 1264);
-  assert.ok(Math.abs(cropTopBottomFraction - 0.054) < 0.005, String(cropTopBottomFraction)); // about 2.7% off each of top and bottom
-  const d = DEFAULT_CARD_LAYOUT.frontMargins;
-  // sides (the long edges, one of them is the cut line): no crop in x
-  const sidePx = (d.left / 100) * CARD_CANVAS_W - CARD_BLEED;
-  assert.ok(sidePx >= CUT_SAFE, 'side margin ' + sidePx);
-  // top and bottom (outer paper edges): the crop removes some of the margin
-  const topPx = (d.top / 100 - cropTopBottomFraction / 2) * CARD_CANVAS_H - CARD_BLEED;
-  assert.ok(topPx >= EDGE_SAFE, 'top margin ' + topPx);
-  // the smallest margins auto-detection will ever produce also clear the print edges
-  const floor = PRINT_FLOOR_PERCENT;
-  assert.ok((floor.left / 100) * CARD_CANVAS_W - CARD_BLEED >= CUT_SAFE, 'floor left');
-  assert.ok((floor.right / 100) * CARD_CANVAS_W - CARD_BLEED >= CUT_SAFE, 'floor right');
-  assert.ok((floor.top / 100 - cropTopBottomFraction / 2) * CARD_CANVAS_H - CARD_BLEED >= EDGE_SAFE, 'floor top');
-  assert.ok((floor.bottom / 100 - cropTopBottomFraction / 2) * CARD_CANVAS_H - CARD_BLEED >= EDGE_SAFE, 'floor bottom');
+test('the default and the smallest detected safe margins keep AI content at least 0.125 in inside the trim', () => {
+  // The whole 2:3 AI image is fitted inside the trim (artFitInTrim), so a margin of m% of the AI image sits
+  // (fit offset in trim) + m% of the fitted size from the trim edge.
+  const fit = artFitInTrim(848, 1264);
+  const sidePx = (pct: number) => (fit.x - CARD_BLEED) + (pct / 100) * fit.w;
+  const vertPx = (pct: number) => (fit.y - CARD_BLEED) + (pct / 100) * fit.h;
+  for (const m of [DEFAULT_CARD_LAYOUT.frontMargins, DEFAULT_CARD_LAYOUT.backMargins, PRINT_FLOOR_PERCENT]) {
+    assert.ok(sidePx(m.left) >= CARD_SAFE_INSET, 'left ' + sidePx(m.left));
+    assert.ok(sidePx(m.right) >= CARD_SAFE_INSET, 'right ' + sidePx(m.right));
+    assert.ok(vertPx(m.top) >= CARD_SAFE_INSET, 'top ' + vertPx(m.top));
+    assert.ok(vertPx(m.bottom) >= CARD_SAFE_INSET, 'bottom ' + vertPx(m.bottom));
+  }
+  assert.ok(cardCropInfo(848, 1264).cropTopBottomFraction < 0.1); // worst-case cover crop figure only
 });
 
 test('there is no app-drawn text left in the layout: no slots, no text positions', () => {

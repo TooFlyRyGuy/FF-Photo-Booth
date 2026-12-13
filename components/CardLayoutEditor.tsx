@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CreditCard, RotateCcw, Upload, X, Download } from 'lucide-react';
 import type { PromptCustomField } from '../types';
 import {
-  CARD_BLEED, CARD_CANVAS_H, CARD_CANVAS_W, CARD_SAFE_RECT, DEFAULT_CARD_BACK_PROMPT, DEFAULT_CARD_PROMPT_TEXT,
+  CARD_BLEED, CARD_CANVAS_H, CARD_CANVAS_W, CARD_H, CARD_SAFE_RECT, CARD_W, DEFAULT_CARD_BACK_PROMPT, DEFAULT_CARD_PROMPT_TEXT,
   MAX_SAFE_MARGIN_PERCENT, MIN_SAFE_MARGIN_PERCENT,
   getCardLayout, setCardLayout, withoutCardLayout,
   type CardLayoutConfig, type CardSide, type MarginSource, type SideMargins, appendedSafeArea,
@@ -241,7 +241,7 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
       <p className="text-xs text-slate-600">
         Each card is <strong>two AI images</strong>: the front (the prompt text above) and the back (the back prompt below). The AI writes all the text on both sides, using the guest's answers.
         Each guest card uses <strong>two generations' worth of credits</strong>. Both are made at the same time. If either fails, nothing is shown or printed. The booth puts your overlay PNGs on top
-        and prints front + back on one 5×7 that the printer cuts into two 3.5×5 cards.
+        and prints them on one 5×7: each 3.5×5 half holds one card with the front and back side by side (the bottom half is a second copy), so one print gives two cards. Staff cut each half down the middle with a paper trimmer and slide front and back back to back into a penny sleeve.
       </p>
 
       <div>
@@ -278,13 +278,13 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
       </div>
       <p className="text-[11px] text-slate-500 -mt-2">
         The booth looks at your overlay PNG and measures how far its solid artwork reaches in from each edge (plus a little padding), then tells the AI to keep all text and faces out of those strips.
-        Margins are percent of the image height (top, bottom) or width (left, right). Measured margins never go below the print minimum (7% top and bottom, 10% left and right) because of the cut line, the paper edge and the 2:3 to 7:10 trim.
+        Margins are percent of the image height (top, bottom) or width (left, right). Measured margins never go below the print minimum (7% top and bottom, 10% left and right) because of the hand-trim line, the paper edge and the 2:3 art fitted inside the 2.5×3.5 card.
         Change any number by hand if you like (it then shows "set by hand"), or press Re-detect after editing the PNG.
         At generation the booth always adds the margins as their own paragraph at the end of the front and back prompts, so you never need to put them in the prompt text. Older margin placeholders such as {'{safe_margin}'} are removed automatically.
       </p>
 
       <p className="text-xs text-slate-600">
-        Design both overlay PNGs at <strong>{CARD_CANVAS_W} × {CARD_CANVAS_H} px</strong> (3.5×5 in at 300 dpi plus {CARD_BLEED} px bleed on every side) with a transparent window, because the AI image sits underneath.
+        Design both overlay PNGs at <strong>{CARD_CANVAS_W} × {CARD_CANVAS_H} px</strong> (a 2.5×3.5 in card at 300 dpi = {CARD_W} × {CARD_H} px, plus {CARD_BLEED} px bleed on every side) with a transparent window, because the AI image sits underneath.
         Keep frame details that matter inside the green safe box: {CARD_BLEED + CARD_SAFE_RECT.x} px from the left and right of the PNG and {CARD_BLEED + CARD_SAFE_RECT.y} px from the top and bottom.
         A per-event prompt overlay (Events → prompt → Custom overlay) replaces the front overlay for that event.
       </p>
@@ -309,7 +309,7 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
           {sheetUrl && (
             <div>
               <img src={sheetUrl} alt="5x7 print sheet with cut line" className="w-full max-w-xs border border-slate-200 rounded" />
-              <p className="text-[11px] text-slate-500 mt-1">5×7 print sheet. Red = printer cut line, blue = paper edge / card trim, green = safe area. Guides never print on guest cards.</p>
+              <p className="text-[11px] text-slate-500 mt-1">5×7 print sheet: two copies of the card, front | back. Red = printer cut line, orange = hand-trim line between front and back, blue = card trim, green = safe area. Guides never print on guest cards.</p>
               {testSheetUrl && (
                 <a href={testSheetUrl} download="trading-card-test-sheet-5x7.jpg" className="mt-1 inline-flex items-center gap-1 text-xs text-green-800 hover:underline">
                   <Download size={12} /> Download test sheet (1548 × 2138) for a test print

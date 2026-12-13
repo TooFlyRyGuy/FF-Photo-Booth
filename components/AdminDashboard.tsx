@@ -2302,7 +2302,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     </div>
                     {(editingEvent.enabledModes || []).includes('card') && (
                       <p className="mt-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2">
-                        Trading card mode prints the front and back on one 5×7 sheet that the DNP printer cuts into two 3.5×5 cards, using this event's print delivery and copy settings.{' '}
+                        Trading card mode prints 2.5×3.5 trading cards on a 5×7 sheet: the printer cuts it into two 3.5×5 halves, and each half holds one card (front and back side by side, to be trimmed apart by hand). One copy is one sheet, so each copy gives two identical cards. It uses this event's print delivery and copy settings.{' '}
                         {editingEvent.printEnabled !== true
                           ? 'Turn on printing under Printing and set Print size to 5×7 to print cards.'
                           : editingEvent.printPaperSize !== '5x7'

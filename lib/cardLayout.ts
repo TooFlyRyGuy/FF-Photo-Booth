@@ -1,4 +1,4 @@
-// Trading card mode: pure layout math and prompt helpers for a 3.5x5 card printed two-up on a DNP 5x7 sheet.
+// Trading card mode: pure layout math and prompt helpers for a 2.5x3.5 in trading card (front + back) printed on a DNP 5x7 sheet.
 // No DOM and no app imports (other than types), so it runs under node --test.
 //
 // The AI draws ALL the text and art for both sides (two separate generations: front and back).
@@ -7,9 +7,12 @@
 // Sheet geometry (DNP 5x7 print area at 300 dpi, the size FF-Print-Station prints as-is):
 //   sheet 1548 x 2138 px, paper 1500 x 2100 px centred in it (24 px / 19 px overscan),
 //   the printer's 2-up cut is the middle of the paper: y = 1069.
-// Each half is 1500 x 1050 px = a 3.5x5 card turned 90 degrees. The front goes on the top half,
-// the back on the bottom half, both rotated 90 degrees clockwise so the cut pieces turn upright
-// the same way.
+// Each half is a 3.5x5 piece lying landscape (1500 x 1050 px of paper) and holds ONE complete trading card:
+//   the FRONT on the left and the BACK on the right, each an upright portrait 2.5x3.5 card (750 x 1050 px trim).
+//   Staff cut each piece down the middle (x = 774) with a paper trimmer and slide front and back back to back into a
+//   penny sleeve. The bottom half is a second copy of the same card, so one 5x7 print gives two cards.
+// Nothing is rotated on the sheet. FF-Print-Station splits the sheet at y = 1069 and turns each half a quarter turn
+// onto a portrait 3.5x5 page (see TradingCards.cs); that does not depend on what is inside the halves.
 
 import type { PromptCustomField } from '../types.ts';
 import { substitutePromptVariables } from './promptVariables.ts';
@@ -24,14 +27,14 @@ export {
   type MarginSource, type SideMargins,
 };
 
-/** Card trim size at 300 dpi (3.5 x 5 in). */
-export const CARD_W = 1050;
-export const CARD_H = 1500;
+/** Card trim size at 300 dpi (2.5 x 3.5 in, a standard trading card). */
+export const CARD_W = 750;
+export const CARD_H = 1050;
 /** Extra art drawn around the trim so overscan and cutter drift never show white. */
 export const CARD_BLEED = 24;
 /** The card canvas (trim + bleed on every side). Overlay / template PNGs are drawn to this size. */
-export const CARD_CANVAS_W = CARD_W + CARD_BLEED * 2; // 1098
-export const CARD_CANVAS_H = CARD_H + CARD_BLEED * 2; // 1548
+export const CARD_CANVAS_W = CARD_W + CARD_BLEED * 2; // 798
+export const CARD_CANVAS_H = CARD_H + CARD_BLEED * 2; // 1098
 
 export const SHEET_W = 1548;
 export const SHEET_H = 2138;
@@ -41,13 +44,18 @@ export const PAPER_X = Math.round((SHEET_W - PAPER_W) / 2); // 24
 export const PAPER_Y = Math.round((SHEET_H - PAPER_H) / 2); // 19
 /** The printer's 3.5x5 cut: the middle of the paper. */
 export const CUT_Y = PAPER_Y + PAPER_H / 2; // 1069
+/** The hand cut (paper trimmer) between the front and the back of each piece: the middle of the sheet. */
+export const CENTER_X = PAPER_X + CARD_W; // 774
+/** One sheet prints the same card twice: top half and bottom half. */
+export const CARD_COPIES_PER_SHEET = 2;
 
-/** Keep content this far (px, trim space) from the long edges (one of them is the cut line). 0.25 in. */
-export const CUT_SAFE = 75;
-/** Keep content this far from the short edges (outer paper edges). 0.125 in. */
-export const EDGE_SAFE = 38;
+/**
+ * Keep content this far (px, trim space) from every card edge. 0.125 in covers the paper edge and the hand-trim
+ * drift on the cut side (a hand cut is good to about a millimetre, 12 px).
+ */
+export const CARD_SAFE_INSET = 38;
 /** The guide area for the print-sheet preview (green box). Same for front and back. */
-export const CARD_SAFE_RECT = { x: CUT_SAFE, y: EDGE_SAFE, w: CARD_W - CUT_SAFE * 2, h: CARD_H - EDGE_SAFE * 2 };
+export const CARD_SAFE_RECT = { x: CARD_SAFE_INSET, y: CARD_SAFE_INSET, w: CARD_W - CARD_SAFE_INSET * 2, h: CARD_H - CARD_SAFE_INSET * 2 };
 
 /** The booth's image function has no 7:10 ratio, so both sides are generated at 2:3 and cover-cropped. */
 export const CARD_AI_ASPECT = '2:3' as const;
@@ -333,8 +341,8 @@ export function coverCrop(srcW: number, srcH: number, dstW: number, dstH: number
 }
 
 /**
- * Share of the 2:3 AI image's height that the 7:10 card crop removes (top and bottom together),
- * and how far from each edge a point at "marginPercent" of the AI image ends up on the card.
+ * Share of the 2:3 AI image's height that a cover-crop to the card canvas would remove (top and bottom together).
+ * Guest cards are not cover-cropped (the whole image is fitted inside the trim, see artFitInTrim); this is only a worst-case figure.
  */
 export function cardCropInfo(aiW: number, aiH: number): { cropTopBottomFraction: number } {
   const c = coverCrop(aiW, aiH, CARD_CANVAS_W, CARD_CANVAS_H);
@@ -352,33 +360,56 @@ export function artFitInTrim(srcW: number, srcH: number): Rect {
   return { x: CARD_BLEED + (CARD_W - w) / 2, y: CARD_BLEED + (CARD_H - h) / 2, w, h };
 }
 
-/** The half of the paper each side prints on (sheet px). Front = top, back = bottom. */
-export function halfRect(side: CardSide): Rect {
-  return { x: PAPER_X, y: side === 'front' ? PAPER_Y : CUT_Y, w: PAPER_W, h: PAPER_H / 2 };
+/**
+ * The guest-facing image: ONE card, front and back side by side, upright, on white. This is what the guest sees on the
+ * result screen and what is saved, shared, texted and emailed. The two-copy print sheet is never shown or shared.
+ */
+export const CARD_PREVIEW_MARGIN = 50;
+export const CARD_PREVIEW_GAP = 60;
+export const CARD_PREVIEW_W = CARD_PREVIEW_MARGIN * 2 + CARD_W * 2 + CARD_PREVIEW_GAP; // 1660
+export const CARD_PREVIEW_H = CARD_PREVIEW_MARGIN * 2 + CARD_H; // 1150
+
+/** Which 3.5x5 piece of the sheet: 0 = top, 1 = bottom. Both hold the same card. */
+export type CardCopy = 0 | 1;
+export const CARD_COPY_INDEXES: readonly CardCopy[] = [0, 1];
+
+/** The 3.5x5 piece the printer cuts out (lying landscape), paper pixels only. */
+export function pieceRect(copy: CardCopy): Rect {
+  return { x: PAPER_X, y: copy === 0 ? PAPER_Y : CUT_Y, w: PAPER_W, h: PAPER_H / 2 };
 }
 
-/** The part of the sheet a side may paint (its half, up to the cut line, overscan included). */
-export function halfClip(side: CardSide): Rect {
-  return side === 'front' ? { x: 0, y: 0, w: SHEET_W, h: CUT_Y } : { x: 0, y: CUT_Y, w: SHEET_W, h: SHEET_H - CUT_Y };
+/** Where one card's trim (the kept part after cutting) sits on the sheet. Front = left, back = right. */
+export function cardSlotRect(copy: CardCopy, side: CardSide): Rect {
+  const piece = pieceRect(copy);
+  return { x: piece.x + (side === 'front' ? 0 : CARD_W), y: piece.y, w: CARD_W, h: CARD_H };
 }
 
 /**
- * Canvas transform that draws a card canvas (CARD_CANVAS_W x CARD_CANVAS_H, bleed included) onto its
- * half, rotated 90 degrees clockwise: ctx.translate(translateX, translateY); ctx.rotate(rotation);
- * ctx.drawImage(card, 0, 0).
+ * The part of the sheet one card may paint: its own side of the hand cut and its own side of the printer cut,
+ * overscan included. The bleed past the cut lines is clipped so the neighbouring card is never painted over.
  */
-export function sheetTransform(side: CardSide): { translateX: number; translateY: number; rotation: number } {
-  const half = halfRect(side);
-  return { translateX: half.x + half.w + CARD_BLEED, translateY: half.y - CARD_BLEED, rotation: Math.PI / 2 };
+export function slotClip(copy: CardCopy, side: CardSide): Rect {
+  const x = side === 'front' ? 0 : CENTER_X;
+  const y = copy === 0 ? 0 : CUT_Y;
+  return { x, y, w: side === 'front' ? CENTER_X : SHEET_W - CENTER_X, h: copy === 0 ? CUT_Y : SHEET_H - CUT_Y };
 }
 
-/** Where a card point (trim coordinates) lands on the sheet. Same maths as sheetTransform. */
-export function cardPointToSheet(side: CardSide, x: number, y: number): { x: number; y: number } {
-  const half = halfRect(side);
-  return { x: half.x + half.w - y, y: half.y + x };
+/**
+ * Top-left of a card canvas (CARD_CANVAS_W x CARD_CANVAS_H, bleed included) on the sheet: ctx.drawImage(card, x, y).
+ * No rotation: both cards stand upright on the sheet.
+ */
+export function cardCanvasOrigin(copy: CardCopy, side: CardSide): { x: number; y: number } {
+  const slot = cardSlotRect(copy, side);
+  return { x: slot.x - CARD_BLEED, y: slot.y - CARD_BLEED };
 }
 
-/** Which card edge (trim coordinates) lies on the printer's cut line. */
+/** Where a card point (trim coordinates) lands on the sheet. */
+export function cardPointToSheet(copy: CardCopy, side: CardSide, x: number, y: number): { x: number; y: number } {
+  const slot = cardSlotRect(copy, side);
+  return { x: slot.x + x, y: slot.y + y };
+}
+
+/** Which card edge (trim coordinates) is cut by hand at the middle of the piece. */
 export function cutEdgeForSide(side: CardSide): 'left' | 'right' {
   return side === 'front' ? 'right' : 'left';
 }
