@@ -70,14 +70,14 @@ export const DEFAULT_CARD_POSITIONS = [
 ];
 
 /**
- * Front prompt (the prompt's normal promptText). Variables: the prompt's guest fields plus {safe_area_note}
- * (a sentence with the four per-side margins). Old prompts can still use {safe_margin} (the largest side).
+ * Front prompt (the prompt's normal promptText). Variables: the prompt's guest fields. The safe-area instruction
+ * is not part of the prompt: the booth appends it as a separate paragraph when the card is generated.
  */
 export const DEFAULT_CARD_PROMPT_TEXT =
   'the FRONT of a professional baseball trading card. Show this person as a {position} for the {team}, wearing a {team} baseball uniform with the number {jersey_number}, in a dynamic action pose or confident portrait (waist-up) at a ballpark with stadium lights, vivid colour, sharp detail. ' +
   'Include classic card lettering on the artwork: the player name "{player_name}" in large bold letters, with "{team}" and "{position}" smaller underneath, and the jersey number {jersey_number} in a small badge. Spell every word exactly as written in quotes and make all lettering crisp and fully legible. ' +
   'If reference images are supplied, follow them for the visual style of the card art. ' +
-  '{safe_area_note} Do not draw a card border or frame of your own.';
+  'Do not draw a card border or frame of your own.';
 
 /** Back prompt, stored in the hidden card-layout entry. The booth sends the guest photo and the prompt's reference images with it. */
 export const DEFAULT_CARD_BACK_PROMPT =
@@ -86,7 +86,7 @@ export const DEFAULT_CARD_BACK_PROMPT =
   'Below the header: a neat stats table titled "Season Stats" with the columns AVG, HR, RBI and SB and a few plausible fun made-up rows, then a "Scouting Report" box with two short upbeat family-friendly sentences about {player_name}. At the very bottom a thin footer line: "Official AI Trading Card". ' +
   'If reference images are supplied, use them as the style guide for this card back: match their colours, paper texture, typography and overall design feel (style only, never copy a face from them). ' +
   'Spell every word exactly as written and keep all lettering crisp and legible. ' +
-  '{safe_area_note} Do not draw a frame of your own.';
+  'Do not draw a frame of your own.';
 
 export interface CardLayoutConfig {
   version: 2;
@@ -270,30 +270,29 @@ export function safeAreaNote(margins: SideMargins): string {
 
 type SideLayout = Pick<CardLayoutConfig, 'frontMargins' | 'backMargins'>;
 
-/**
- * The extra variables card prompts can use: {safe_area_note} (the per-side sentence), {safe_top}, {safe_right},
- * {safe_bottom}, {safe_left} (each like "12%"), and for old prompts {safe_margin} (the largest of the four sides)
- * and {bottom_band_note} (now always empty, the bottom margin covers it).
- */
-export function cardPromptVariables(layout: SideLayout, side: CardSide): Record<string, string> {
-  const m = normalizeSideMargins(side === 'front' ? layout.frontMargins : layout.backMargins);
-  return {
-    safe_area_note: safeAreaNote(m),
-    safe_top: m.top + '%',
-    safe_right: m.right + '%',
-    safe_bottom: m.bottom + '%',
-    safe_left: m.left + '%',
-    safe_margin: Math.max(m.top, m.right, m.bottom, m.left) + '%',
-    bottom_band_note: '',
-  };
+/** Placeholders that older card prompts used for the margins. They are removed before the prompt is sent. */
+const OLD_SAFE_PLACEHOLDER = /\{\s*(safe_area_note|safe_margin|safe_top|safe_right|safe_bottom|safe_left|bottom_band_note)\s*\}/g;
+
+/** Remove the old margin placeholders and tidy the spaces and blank lines they leave behind. */
+export function stripOldSafePlaceholders(template: string): string {
+  return (template || '')
+    .replace(OLD_SAFE_PLACEHOLDER, '')
+    .split('\n')
+    .map(line => line.replace(/[ \t]+/g, ' ').replace(/ +([.,;:!?])/g, '$1').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
-const SAFE_AREA_VARIABLE = /\{(safe_area_note|safe_margin|safe_top|safe_right|safe_bottom|safe_left)\}/;
+/** The safe-area paragraph the booth appends to one side's prompt (that side's own margins). */
+export function appendedSafeArea(layout: SideLayout, side: CardSide): string {
+  return safeAreaNote(side === 'front' ? layout.frontMargins : layout.backMargins);
+}
 
 /**
- * Final text sent to the image model for one side: the guest's values and the card variables are
- * substituted. If the text mentions none of the safe-area variables, the safe-area sentence is appended
- * so the margins always apply, even to a prompt that was edited by hand.
+ * Final text sent to the image model for one side: the prompt with the guest's values filled in, then ALWAYS the
+ * per-side safe-area instruction as its own paragraph at the end. Old margin placeholders inside the prompt are
+ * removed, so the appended paragraph is the only place the margins appear.
  */
 export function buildCardPrompt(
   template: string,
@@ -301,10 +300,13 @@ export function buildCardPrompt(
   layout: SideLayout,
   side: CardSide,
 ): string {
-  const vars = cardPromptVariables(layout, side);
-  let text = substitutePromptVariables(template || '', { ...values, ...vars });
-  if (!SAFE_AREA_VARIABLE.test(template || '')) text = text.trim() + ' ' + vars.safe_area_note;
-  return text.replace(/\s+/g, ' ').trim();
+  const body = substitutePromptVariables(stripOldSafePlaceholders(template), values || {})
+    .split('\n')
+    .map(line => line.replace(/[ \t]+/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return (body ? body + '\n\n' : '') + appendedSafeArea(layout, side);
 }
 
 /** Credits for one card: two generations' worth. */
