@@ -165,12 +165,13 @@ test('end to end: guest name plus three random fields', () => {
   );
 });
 
-test('isGuestVisibleField hides random and AI-generated fields only', () => {
+test('isGuestVisibleField hides random fields only (AI fields are guest-visible)', () => {
   assert.equal(isGuestVisibleField({ type: 'text' }), true);
   assert.equal(isGuestVisibleField({ type: 'select' }), true);
   assert.equal(isGuestVisibleField({}), true);
   assert.equal(isGuestVisibleField({ type: 'random' }), false);
-  assert.equal(isGuestVisibleField({ type: 'text', aiGenerated: true }), false);
+  assert.equal(isGuestVisibleField({ type: 'text', aiGenerated: true }), true);
+  assert.equal(isGuestVisibleField({ type: 'card_layout', aiGenerated: true }), false);
   assert.equal(isGuestVisibleField(null), false);
 });
 

@@ -1,8 +1,8 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { RefreshCw, WifiOff, Smartphone, Send, Download, Check, ArrowRight, SwitchCamera, Maximize, Minimize, Images, MessageCircle, Mail, Lock, X, Printer, QrCode } from 'lucide-react';
+import { RefreshCw, WifiOff, Smartphone, Send, Download, Check, ArrowRight, SwitchCamera, Maximize, Minimize, Images, MessageCircle, Mail, Lock, X, Printer, QrCode, Sparkles } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Event, Prompt, GeneratedImage, UserSettings, GlobalSettings, PromptCustomField } from '../types';
-import { generateBoothImage, substitutePromptVariables, resolveCustomFields } from '../services/geminiService';
+import { generateBoothImage, substitutePromptVariables, resolveCustomFields, expandCustomFieldWithAi } from '../services/geminiService';
 import { sendSms, sendEmail, saveGeneratedImage, saveEventPhotoRecord, updateEventPhotoOverlayUrl, getUserSettingsByUserId, getGlobalSettings, checkDeviceLimit, incrementDeviceUsage, getPromptTranslationsBatch, getKioskTextOverrides, saveDisclaimerAcknowledgment } from '../services/backendService';
 import { uploadImageToDropbox } from '../services/dropboxService';
 import { uploadToSmugMug } from '../services/smugmugService';
@@ -253,6 +253,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [creditRetryAttempt, setCreditRetryAttempt] = useState(1);
   const [guestAnswers, setGuestAnswers] = useState<Record<string, string>>({});
   const [customizeErrors, setCustomizeErrors] = useState<Record<string, boolean>>({});
+  // One field at a time can be expanded by AI; per-field flag records the last failure.
+  const [aiExpandingField, setAiExpandingField] = useState<string | null>(null);
+  const [aiExpandErrors, setAiExpandErrors] = useState<Record<string, boolean>>({});
 
   const requestFullscreen = useCallback(async () => {
     try {
@@ -2476,6 +2479,34 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   if (view === 'prompt-customize' && selectedPrompt) {
     const visibleFields = (selectedPrompt.customFields || []).filter(isGuestVisibleField);
 
+    const handleExpandWithAi = async (field: PromptCustomField) => {
+      if (aiExpandingField) return;
+      setAiExpandingField(field.placeholder);
+      setAiExpandErrors(prev => ({ ...prev, [field.placeholder]: false }));
+      try {
+        const otherAnswers: Record<string, string> = {};
+        (selectedPrompt.customFields || []).forEach(f => {
+          if (f.placeholder && f.placeholder !== field.placeholder && guestAnswers[f.placeholder]?.trim()) {
+            otherAnswers[f.label || f.placeholder] = guestAnswers[f.placeholder].trim();
+          }
+        });
+        const expanded = await expandCustomFieldWithAi({
+          fieldLabel: field.label,
+          guestInput: guestAnswers[field.placeholder]?.trim() || '',
+          promptTemplate: selectedPrompt.promptText,
+          otherAnswers,
+          authorInstructions: field.aiPrompt || '',
+        });
+        setGuestAnswers(prev => ({ ...prev, [field.placeholder]: clampFieldAnswer(field, expanded) }));
+        setCustomizeErrors(prev => ({ ...prev, [field.placeholder]: false }));
+      } catch (err) {
+        console.error('Expand with AI failed:', err);
+        setAiExpandErrors(prev => ({ ...prev, [field.placeholder]: true }));
+      } finally {
+        setAiExpandingField(null);
+      }
+    };
+
     const handleCustomizeContinue = () => {
       const errors: Record<string, boolean> = {};
       visibleFields.forEach(f => {
@@ -2526,6 +2557,31 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     rows={3}
                     className={`w-full px-4 py-3 border-2 rounded-lg text-base focus:outline-none focus:border-green-700 ${customizeErrors[field.placeholder] ? 'border-red-400 bg-red-50' : 'border-slate-300'}`}
                   />
+                )}
+                {field.aiGenerated && (field.type === 'text' || field.type === 'textarea') && (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      onClick={() => handleExpandWithAi(field)}
+                      disabled={aiExpandingField !== null}
+                      className="inline-flex items-center gap-1.5 bg-white/80 backdrop-blur-sm border border-slate-200 shadow-sm rounded-full text-slate-600 hover:text-slate-900 hover:bg-white text-xs md:text-sm font-medium px-4 py-2.5 min-h-[44px] transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      {aiExpandingField === field.placeholder ? (
+                        <>
+                          <div className="w-3.5 h-3.5 border-2 border-slate-300 border-t-slate-600 rounded-full animate-spin" />
+                          {t('kiosk.aiExpandWorking')}
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles size={14} className="text-amber-500" />
+                          {t('kiosk.aiExpandButton')}
+                        </>
+                      )}
+                    </button>
+                    {aiExpandErrors[field.placeholder] && (
+                      <p className="text-red-500 text-xs mt-1.5">{t('kiosk.aiExpandFailed')}</p>
+                    )}
+                  </div>
                 )}
                 {field.type === 'number' && (
                   <input

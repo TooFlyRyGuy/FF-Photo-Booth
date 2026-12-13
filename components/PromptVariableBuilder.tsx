@@ -281,7 +281,7 @@ const PromptVariableBuilder: React.FC<PromptVariableBuilderProps> = ({
                 className="w-full px-2 py-1.5 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-green-700"
               />
               <p className="text-[10px] text-slate-400 mt-0.5">
-                Guests won't see this field. The AI generates it before the photo using their other answers.
+                Guests see this field with an "Expand with AI" sparkle button. Their answer (or an AI expansion of it, using their other answers) is used in the photo.
               </p>
             </div>
           )}

@@ -18,12 +18,13 @@ export const isRandomField = (field: { type?: string | null } | null | undefined
   field?.type === 'random';
 
 /**
- * Fields the guest fills in on the kiosk. AI-generated and Random Selection fields are
- * resolved behind the scenes, so guests never see them.
+ * Fields the guest fills in on the kiosk. AI-generated fields are visible too — the guest
+ * types (or taps "Expand with AI") and their answer is used as written. Random Selection
+ * fields are resolved behind the scenes, so guests never see those.
  */
 export const isGuestVisibleField = (
   field: { type?: string | null; aiGenerated?: boolean | null } | null | undefined
-): boolean => !!field && !field.aiGenerated && !isRandomField(field) && field.type !== 'card_layout';
+): boolean => !!field && !isRandomField(field) && field.type !== 'card_layout';
 
 /** Trimmed, non-blank options (the author types one per line, so blank lines are ignored). */
 export const cleanOptions = (options: readonly string[] | null | undefined): string[] =>
