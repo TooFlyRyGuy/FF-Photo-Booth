@@ -853,6 +853,8 @@ const PromptLibrary: React.FC<PromptLibraryProps> = ({ userId, onClose, eventId,
               <CardLayoutEditor
                 fields={editingPrompt.customFields || []}
                 onFieldsChange={(fields) => setEditingPrompt({ ...editingPrompt, customFields: fields })}
+                promptText={editingPrompt.promptText || ''}
+                onPromptTextChange={(text) => setEditingPrompt({ ...editingPrompt, promptText: text })}
                 promptId={editingPrompt.id || undefined}
               />
             )}
