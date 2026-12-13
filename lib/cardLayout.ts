@@ -13,6 +13,16 @@
 
 import type { PromptCustomField } from '../types.ts';
 import { substitutePromptVariables } from './promptVariables.ts';
+import {
+  DEFAULT_SAFE_MARGIN_PERCENT, MAX_SAFE_MARGIN_PERCENT, MIN_SAFE_MARGIN_PERCENT,
+  clampMarginPercent, defaultSideMargins, hasSideMargins, normalizeSideMargins,
+  type MarginSource, type SideMargins,
+} from './cardSafeArea.ts';
+
+export {
+  DEFAULT_SAFE_MARGIN_PERCENT, MAX_SAFE_MARGIN_PERCENT, MIN_SAFE_MARGIN_PERCENT,
+  type MarginSource, type SideMargins,
+};
 
 /** Card trim size at 300 dpi (3.5 x 5 in). */
 export const CARD_W = 1050;
@@ -48,10 +58,9 @@ export const CARD_LAYOUT_FIELD_ID = '__card_layout__';
 /** A card is two AI generations (front + back), so it costs two photos' worth of credits. */
 export const CARD_GENERATIONS = 2;
 
-export const MIN_SAFE_MARGIN_PERCENT = 4;
-export const MAX_SAFE_MARGIN_PERCENT = 20;
-export const DEFAULT_SAFE_MARGIN_PERCENT = 10;
-export const MAX_BOTTOM_BAND_PERCENT = 30;
+/** Old layouts (before per-side margins) stored one margin of 4-20% and a front bottom band of 0-30%. */
+const LEGACY_MAX_MARGIN_PERCENT = 20;
+const LEGACY_MAX_BOTTOM_BAND_PERCENT = 30;
 
 export type CardSide = 'front' | 'back';
 
@@ -61,22 +70,23 @@ export const DEFAULT_CARD_POSITIONS = [
 ];
 
 /**
- * Front prompt (the prompt's normal promptText). Variables: the prompt's guest fields plus
- * {safe_margin} (e.g. "10%") and {bottom_band_note} (empty unless a bottom band is set).
+ * Front prompt (the prompt's normal promptText). Variables: the prompt's guest fields plus {safe_area_note}
+ * (a sentence with the four per-side margins). Old prompts can still use {safe_margin} (the largest side).
  */
 export const DEFAULT_CARD_PROMPT_TEXT =
   'the FRONT of a professional baseball trading card. Show this person as a {position} for the {team}, wearing a {team} baseball uniform with the number {jersey_number}, in a dynamic action pose or confident portrait (waist-up) at a ballpark with stadium lights, vivid colour, sharp detail. ' +
   'Include classic card lettering on the artwork: the player name "{player_name}" in large bold letters, with "{team}" and "{position}" smaller underneath, and the jersey number {jersey_number} in a small badge. Spell every word exactly as written in quotes and make all lettering crisp and fully legible. ' +
-  'SAFE AREA: keep every letter and all important content (face, hands, bat, glove, lettering) at least {safe_margin} of the image width and height away from all four edges. The outer {safe_margin} on every side is plain background only, because a card frame will cover it. {bottom_band_note}' +
-  'Do not draw a card border or frame of your own.';
+  'If reference images are supplied, follow them for the visual style of the card art. ' +
+  '{safe_area_note} Do not draw a card border or frame of your own.';
 
-/** Back prompt, stored in the hidden card-layout entry. The booth sends the guest photo with it too. */
+/** Back prompt, stored in the hidden card-layout entry. The booth sends the guest photo and the prompt's reference images with it. */
 export const DEFAULT_CARD_BACK_PROMPT =
   'the BACK of a classic vintage baseball trading card for this same player, in a flat vertical card-back layout on cream cardboard stock with navy blue and red ink. Top: a header band with the player name "{player_name}" in bold letters, and under it "{position} • {team} • #{jersey_number}". ' +
   'Place a small round headshot of the person from Image 1 (keep their face accurate) in the top-right of the header; this small headshot is the only photograph on the card. ' +
   'Below the header: a neat stats table titled "Season Stats" with the columns AVG, HR, RBI and SB and a few plausible fun made-up rows, then a "Scouting Report" box with two short upbeat family-friendly sentences about {player_name}. At the very bottom a thin footer line: "Official AI Trading Card". ' +
+  'If reference images are supplied, use them as the style guide for this card back: match their colours, paper texture, typography and overall design feel (style only, never copy a face from them). ' +
   'Spell every word exactly as written and keep all lettering crisp and legible. ' +
-  'SAFE AREA: keep all text, the table, the headshot and every important element at least {safe_margin} of the image width and height away from all four edges; the outer {safe_margin} on every side is plain card stock only. Do not draw a frame of your own.';
+  '{safe_area_note} Do not draw a frame of your own.';
 
 export interface CardLayoutConfig {
   version: 2;
@@ -86,10 +96,13 @@ export interface CardLayoutConfig {
   backTemplateUrl?: string | null;
   /** Prompt for the AI back image. The front prompt is the prompt's own promptText. */
   backPrompt: string;
-  /** How far in from every edge the AI must keep text and key content (percent of width/height). */
-  safeMarginPercent: number;
-  /** Extra band at the bottom of the FRONT to keep empty (percent of height), 0 = none. */
-  frontBottomBandPercent: number;
+  /** FRONT: how far in from each edge the AI must keep text and key content (percent; top/bottom of height, left/right of width). */
+  frontMargins: SideMargins;
+  /** BACK: same, for the back image. */
+  backMargins: SideMargins;
+  /** Where the front margins came from: measured from the overlay, typed in, an old layout, or the default. */
+  frontMarginsSource: MarginSource;
+  backMarginsSource: MarginSource;
   /** Colours for the built-in placeholder frames. */
   primaryColor: string;
   accentColor: string;
@@ -101,8 +114,10 @@ export const DEFAULT_CARD_LAYOUT: CardLayoutConfig = {
   frontOverlayUrl: null,
   backTemplateUrl: null,
   backPrompt: DEFAULT_CARD_BACK_PROMPT,
-  safeMarginPercent: DEFAULT_SAFE_MARGIN_PERCENT,
-  frontBottomBandPercent: 0,
+  frontMargins: defaultSideMargins(),
+  backMargins: defaultSideMargins(),
+  frontMarginsSource: 'default',
+  backMarginsSource: 'default',
   primaryColor: '#0b2545',
   accentColor: '#c1121f',
   borderColor: '#ffffff',
@@ -150,6 +165,27 @@ const str = (value: unknown, fallback: string): string => (typeof value === 'str
 const clampNumber = (value: unknown, min: number, max: number, fallback: number): number =>
   typeof value === 'number' && Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
 
+const MARGIN_SOURCES: readonly MarginSource[] = ['default', 'legacy', 'detected', 'manual'];
+
+/**
+ * Margins for one side of a saved layout. New layouts store four values. Old layouts stored one margin (and a
+ * front bottom band), which map to the same value on every side (the front bottom adds the band).
+ */
+function readSideMargins(src: Record<string, unknown>, side: CardSide): { margins: SideMargins; source: MarginSource } {
+  const saved = src[side === 'front' ? 'frontMargins' : 'backMargins'];
+  if (hasSideMargins(saved)) {
+    const raw = src[side === 'front' ? 'frontMarginsSource' : 'backMarginsSource'];
+    const source = MARGIN_SOURCES.includes(raw as MarginSource) ? (raw as MarginSource) : 'manual';
+    return { margins: normalizeSideMargins(saved), source };
+  }
+  if (typeof src.safeMarginPercent === 'number' && Number.isFinite(src.safeMarginPercent)) {
+    const margin = clampNumber(src.safeMarginPercent, MIN_SAFE_MARGIN_PERCENT, LEGACY_MAX_MARGIN_PERCENT, DEFAULT_SAFE_MARGIN_PERCENT);
+    const band = side === 'front' ? clampNumber(src.frontBottomBandPercent, 0, LEGACY_MAX_BOTTOM_BAND_PERCENT, 0) : 0;
+    return { margins: { top: margin, right: margin, bottom: clampMarginPercent(margin + band), left: margin }, source: 'legacy' };
+  }
+  return { margins: defaultSideMargins(), source: 'default' };
+}
+
 /**
  * Fill in anything missing or invalid with the defaults. Layouts saved by the first version of card
  * mode (text slots, no back prompt) load fine: the slots are ignored and the default back prompt is used.
@@ -157,13 +193,17 @@ const clampNumber = (value: unknown, min: number, max: number, fallback: number)
 export function normalizeCardLayout(raw: unknown): CardLayoutConfig {
   const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const url = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value.trim() : null);
+  const front = readSideMargins(src, 'front');
+  const back = readSideMargins(src, 'back');
   return {
     version: 2,
     frontOverlayUrl: url(src.frontOverlayUrl),
     backTemplateUrl: url(src.backTemplateUrl),
     backPrompt: str(src.backPrompt, DEFAULT_CARD_BACK_PROMPT),
-    safeMarginPercent: clampNumber(src.safeMarginPercent, MIN_SAFE_MARGIN_PERCENT, MAX_SAFE_MARGIN_PERCENT, DEFAULT_SAFE_MARGIN_PERCENT),
-    frontBottomBandPercent: clampNumber(src.frontBottomBandPercent, 0, MAX_BOTTOM_BAND_PERCENT, 0),
+    frontMargins: front.margins,
+    backMargins: back.margins,
+    frontMarginsSource: front.source,
+    backMarginsSource: back.source,
     primaryColor: str(src.primaryColor, DEFAULT_CARD_LAYOUT.primaryColor),
     accentColor: str(src.accentColor, DEFAULT_CARD_LAYOUT.accentColor),
     borderColor: str(src.borderColor, DEFAULT_CARD_LAYOUT.borderColor),
@@ -217,34 +257,53 @@ export function cardValuesFromAnswers(
   return out;
 }
 
-/** The extra variables card prompts can use: {safe_margin} ("10%") and {bottom_band_note}. */
-export function cardPromptVariables(layout: Pick<CardLayoutConfig, 'safeMarginPercent' | 'frontBottomBandPercent'>, side: CardSide): Record<string, string> {
-  const margin = clampNumber(layout.safeMarginPercent, MIN_SAFE_MARGIN_PERCENT, MAX_SAFE_MARGIN_PERCENT, DEFAULT_SAFE_MARGIN_PERCENT);
-  const band = clampNumber(layout.frontBottomBandPercent, 0, MAX_BOTTOM_BAND_PERCENT, 0);
+/** The four margins as one instruction, e.g. "keep ... at least 12% of the image height down from the top edge, ...". */
+export function safeAreaNote(margins: SideMargins): string {
+  const m = normalizeSideMargins(margins);
+  return 'SAFE AREA: a card frame covers the edges of this image, so keep every letter, face and other important element inside the safe area: ' +
+    'at least ' + m.top + '% of the image height down from the top edge, ' +
+    m.bottom + '% of the image height up from the bottom edge, ' +
+    m.left + '% of the image width in from the left edge and ' +
+    m.right + '% of the image width in from the right edge. ' +
+    'The outer strips beyond those distances are plain background only.';
+}
+
+type SideLayout = Pick<CardLayoutConfig, 'frontMargins' | 'backMargins'>;
+
+/**
+ * The extra variables card prompts can use: {safe_area_note} (the per-side sentence), {safe_top}, {safe_right},
+ * {safe_bottom}, {safe_left} (each like "12%"), and for old prompts {safe_margin} (the largest of the four sides)
+ * and {bottom_band_note} (now always empty, the bottom margin covers it).
+ */
+export function cardPromptVariables(layout: SideLayout, side: CardSide): Record<string, string> {
+  const m = normalizeSideMargins(side === 'front' ? layout.frontMargins : layout.backMargins);
   return {
-    safe_margin: margin + '%',
-    bottom_band_note: side === 'front' && band > 0
-      ? 'In addition, keep the bottom ' + (margin + band) + '% of the image height completely empty plain background (no text, no important content), because a nameplate frame covers that band. '
-      : '',
+    safe_area_note: safeAreaNote(m),
+    safe_top: m.top + '%',
+    safe_right: m.right + '%',
+    safe_bottom: m.bottom + '%',
+    safe_left: m.left + '%',
+    safe_margin: Math.max(m.top, m.right, m.bottom, m.left) + '%',
+    bottom_band_note: '',
   };
 }
 
+const SAFE_AREA_VARIABLE = /\{(safe_area_note|safe_margin|safe_top|safe_right|safe_bottom|safe_left)\}/;
+
 /**
  * Final text sent to the image model for one side: the guest's values and the card variables are
- * substituted. If the text never mentions {safe_margin}, a safe-area sentence is appended so the
- * setting always applies, even to a prompt that was edited by hand.
+ * substituted. If the text mentions none of the safe-area variables, the safe-area sentence is appended
+ * so the margins always apply, even to a prompt that was edited by hand.
  */
 export function buildCardPrompt(
   template: string,
   values: Record<string, string>,
-  layout: Pick<CardLayoutConfig, 'safeMarginPercent' | 'frontBottomBandPercent'>,
+  layout: SideLayout,
   side: CardSide,
 ): string {
   const vars = cardPromptVariables(layout, side);
   let text = substitutePromptVariables(template || '', { ...values, ...vars });
-  if (!/\{safe_margin\}/.test(template || '')) {
-    text = text.trim() + ' SAFE AREA: keep all text and important content at least ' + vars.safe_margin + ' of the image width and height away from every edge.' + (vars.bottom_band_note ? ' ' + vars.bottom_band_note.trim() : '');
-  }
+  if (!SAFE_AREA_VARIABLE.test(template || '')) text = text.trim() + ' ' + vars.safe_area_note;
   return text.replace(/\s+/g, ' ').trim();
 }
 

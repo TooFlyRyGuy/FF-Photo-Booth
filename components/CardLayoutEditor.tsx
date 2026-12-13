@@ -3,10 +3,12 @@ import { CreditCard, RotateCcw, Upload, X, Download } from 'lucide-react';
 import type { PromptCustomField } from '../types';
 import {
   CARD_BLEED, CARD_CANVAS_H, CARD_CANVAS_W, CARD_SAFE_RECT, DEFAULT_CARD_BACK_PROMPT, DEFAULT_CARD_PROMPT_TEXT,
-  MAX_BOTTOM_BAND_PERCENT, MAX_SAFE_MARGIN_PERCENT, MIN_SAFE_MARGIN_PERCENT,
+  MAX_SAFE_MARGIN_PERCENT, MIN_SAFE_MARGIN_PERCENT,
   getCardLayout, setCardLayout, withoutCardLayout,
-  type CardLayoutConfig,
+  type CardLayoutConfig, type CardSide, type MarginSource, type SideMargins,
 } from '../lib/cardLayout';
+import { defaultSideMargins, type DetectedSafeMargins } from '../lib/cardSafeArea';
+import { detectOverlayMargins } from '../services/cardOverlayMargins';
 import { browserCardEnv, buildTradingCard, drawSampleArt } from '../services/cardComposer';
 import { uploadEventPromptOverlay } from '../services/backendService';
 
@@ -20,7 +22,14 @@ interface CardLayoutEditorProps {
 
 type CanvasEl = HTMLCanvasElement;
 
-/** Prompt-level settings for Trading card mode: the back prompt, the safe-area margin, overlay PNGs and a sheet preview. */
+const SOURCE_LABEL: Record<MarginSource, string> = {
+  default: 'default (no overlay measured)',
+  legacy: 'from an older layout',
+  detected: 'measured from the overlay',
+  manual: 'set by hand',
+};
+
+/** Prompt-level settings for Trading card mode: the back prompt, per-side safe-area margins (auto-detected from the overlay PNGs), overlay PNGs and a sheet preview. */
 const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsChange, promptText, onPromptTextChange, promptId }) => {
   const layout = useMemo(() => getCardLayout(fields), [fields]);
   const [uploading, setUploading] = useState<'front' | 'back' | null>(null);
@@ -29,9 +38,65 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
   const [previewUrl, setPreviewUrl] = useState('');
   const [previewError, setPreviewError] = useState('');
   const renderId = useRef(0);
+  const [detecting, setDetecting] = useState<CardSide | null>(null);
+  const [detectNote, setDetectNote] = useState<Record<CardSide, string>>({ front: '', back: '' });
+  // Async work (uploads, detection) must build on the latest fields, not the ones from when it started.
+  const fieldsRef = useRef(fields);
+  fieldsRef.current = fields;
+  const autoDetected = useRef(new Set<string>());
 
   const update = (changes: Partial<CardLayoutConfig>) => {
-    onFieldsChange(setCardLayout(fields, { ...layout, ...changes }));
+    const next = setCardLayout(fieldsRef.current, { ...getCardLayout(fieldsRef.current), ...changes });
+    fieldsRef.current = next;
+    onFieldsChange(next);
+  };
+
+  const overlayUrlFor = (side: CardSide, l: CardLayoutConfig = layout) => (side === 'front' ? l.frontOverlayUrl : l.backTemplateUrl);
+
+  const noteFor = (result: DetectedSafeMargins): string => {
+    if (result.status === 'empty') return 'The overlay has no visible artwork, so the 10% default is used.';
+    if (result.status === 'opaque') return 'The overlay has no transparent window to measure, so the 10% default is used.';
+    return '';
+  };
+
+  /** Measure the overlay and store the four margins for that side. If the PNG cannot be read the margins stay as they are. */
+  const detectFor = async (side: CardSide, url: string) => {
+    setDetecting(side);
+    try {
+      const result = await detectOverlayMargins(url);
+      const current = getCardLayout(fieldsRef.current);
+      if (overlayUrlFor(side, current) !== url) return; // overlay changed while measuring
+      update(side === 'front'
+        ? { frontMargins: result.margins, frontMarginsSource: result.status === 'detected' ? 'detected' : 'default' }
+        : { backMargins: result.margins, backMarginsSource: result.status === 'detected' ? 'detected' : 'default' });
+      setDetectNote(n => ({ ...n, [side]: noteFor(result) }));
+    } catch (err) {
+      console.error('Overlay margin detection failed:', err);
+      setDetectNote(n => ({ ...n, [side]: 'Could not read that overlay to measure it. Set the margins by hand.' }));
+    } finally {
+      setDetecting(null);
+    }
+  };
+
+  // An overlay that loads without measured margins (older layouts, or margins never detected) is measured once.
+  useEffect(() => {
+    for (const side of ['front', 'back'] as CardSide[]) {
+      const url = overlayUrlFor(side);
+      const source = side === 'front' ? layout.frontMarginsSource : layout.backMarginsSource;
+      const key = side + '|' + url;
+      if (url && (source === 'default' || source === 'legacy') && !autoDetected.current.has(key)) {
+        autoDetected.current.add(key);
+        void detectFor(side, url);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layout.frontOverlayUrl, layout.backTemplateUrl, layout.frontMarginsSource, layout.backMarginsSource]);
+
+  const setMargin = (side: CardSide, edge: keyof SideMargins, value: number) => {
+    const current = side === 'front' ? layout.frontMargins : layout.backMargins;
+    update(side === 'front'
+      ? { frontMargins: { ...current, [edge]: value }, frontMarginsSource: 'manual' }
+      : { backMargins: { ...current, [edge]: value }, backMarginsSource: 'manual' });
   };
 
   const variables = useMemo(
@@ -69,6 +134,8 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
     try {
       const url = await uploadEventPromptOverlay(file, promptId || 'new', which === 'front' ? 'card-front' : 'card-back');
       update(which === 'front' ? { frontOverlayUrl: url } : { backTemplateUrl: url });
+      autoDetected.current.add(which + '|' + url);
+      void detectFor(which, url); // a new overlay: measure it right away
     } catch (err) {
       console.error('Card template upload failed:', err);
       alert('Upload failed. Please try again.');
@@ -86,7 +153,12 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
         {url ? (
           <div className="flex items-center gap-3">
             <img src={url} alt={title} className="h-24 w-auto border border-slate-200 rounded bg-[repeating-conic-gradient(#e2e8f0_0_25%,#fff_0_50%)] bg-[length:16px_16px]" />
-            <button type="button" onClick={() => update(which === 'front' ? { frontOverlayUrl: null } : { backTemplateUrl: null })} className="inline-flex items-center gap-1 text-xs text-red-700 hover:underline">
+            <button type="button" onClick={() => {
+              update(which === 'front'
+                ? { frontOverlayUrl: null, frontMargins: defaultSideMargins(), frontMarginsSource: 'default' }
+                : { backTemplateUrl: null, backMargins: defaultSideMargins(), backMarginsSource: 'default' });
+              setDetectNote(n => ({ ...n, [which]: '' }));
+            }} className="inline-flex items-center gap-1 text-xs text-red-700 hover:underline">
               <X size={14} /> Remove (use built-in placeholder)
             </button>
           </div>
@@ -115,9 +187,46 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
       max={max}
       value={value}
       onChange={(e) => { const n = parseInt(e.target.value, 10); if (Number.isFinite(n)) onChange(Math.min(max, Math.max(min, n))); }}
-      className="w-20 px-2 py-1 text-sm border-2 border-slate-300 rounded-md focus:outline-none focus:border-green-700"
+      className="w-full px-2 py-1 text-sm border-2 border-slate-300 rounded-md focus:outline-none focus:border-green-700"
     />
   );
+
+  const marginPanel = (side: CardSide) => {
+    const margins = side === 'front' ? layout.frontMargins : layout.backMargins;
+    const source = side === 'front' ? layout.frontMarginsSource : layout.backMarginsSource;
+    const url = overlayUrlFor(side);
+    const edges: { key: keyof SideMargins; label: string }[] = [
+      { key: 'top', label: 'Top' }, { key: 'right', label: 'Right' }, { key: 'bottom', label: 'Bottom' }, { key: 'left', label: 'Left' },
+    ];
+    return (
+      <div className="p-3 border-2 border-slate-200 rounded-lg bg-white">
+        <div className="flex items-center justify-between mb-2">
+          <p className="text-sm font-semibold text-slate-800">{side === 'front' ? 'Front' : 'Back'} safe-area margins</p>
+          <button
+            type="button"
+            disabled={!url || detecting !== null}
+            onClick={() => url && detectFor(side, url)}
+            title={url ? 'Measure the overlay PNG again' : 'Upload an overlay PNG first'}
+            className="inline-flex items-center gap-1 text-xs text-slate-700 hover:text-slate-900 disabled:opacity-40"
+          >
+            <RotateCcw size={12} /> {detecting === side ? 'Measuring…' : 'Re-detect from overlay'}
+          </button>
+        </div>
+        <div className="grid grid-cols-4 gap-2">
+          {edges.map(({ key, label }) => (
+            <label key={key} className="text-[11px] text-slate-600">
+              {label} %
+              {numberInput(margins[key], MIN_SAFE_MARGIN_PERCENT, MAX_SAFE_MARGIN_PERCENT, (n) => setMargin(side, key, n))}
+            </label>
+          ))}
+        </div>
+        <p className="text-[11px] text-slate-500 mt-1">
+          {SOURCE_LABEL[source]}{!url && source === 'default' ? '. Upload an overlay to measure it.' : ''}
+          {detectNote[side] && <span className="block text-amber-700">{detectNote[side]}</span>}
+        </p>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-4 p-4 border-2 border-amber-300 bg-amber-50/40 rounded-xl">
@@ -145,9 +254,9 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
           className="w-full px-3 py-2 border-2 border-slate-300 rounded-lg text-sm focus:outline-none focus:border-green-700"
         />
         <p className="text-[11px] text-slate-500 mt-1">
-          The guest's photo is sent with the back prompt too, and the image model keeps that person's face, so ask for a small headshot rather than a big portrait.
+          The guest's photo and this prompt's style reference images (the same ones the front gets) are sent with the back prompt too. The image model keeps that person's face, so ask for a small headshot rather than a big portrait.
           Variables you can use in the front and back prompts: {variables.map(v => <code key={v} className="mr-1">{'{' + v + '}'}</code>)}
-          <code className="mr-1">{'{safe_margin}'}</code><code>{'{bottom_band_note}'}</code>
+          <code className="mr-1">{'{safe_area_note}'}</code><code className="mr-1">{'{safe_top}'}</code><code className="mr-1">{'{safe_right}'}</code><code className="mr-1">{'{safe_bottom}'}</code><code>{'{safe_left}'}</code>
         </p>
         <button
           type="button"
@@ -159,21 +268,14 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
         </button>
       </div>
 
-      <div className="flex flex-wrap items-center gap-6">
-        <label className="flex items-center gap-2 text-sm text-slate-800">
-          Safe-area margin
-          {numberInput(layout.safeMarginPercent, MIN_SAFE_MARGIN_PERCENT, MAX_SAFE_MARGIN_PERCENT, (n) => update({ safeMarginPercent: n }))}
-          %
-        </label>
-        <label className="flex items-center gap-2 text-sm text-slate-800">
-          Front bottom band kept clear
-          {numberInput(layout.frontBottomBandPercent, 0, MAX_BOTTOM_BAND_PERCENT, (n) => update({ frontBottomBandPercent: n }))}
-          %
-        </label>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {marginPanel('front')}
+        {marginPanel('back')}
       </div>
       <p className="text-[11px] text-slate-500 -mt-2">
-        The AI is told to keep all text and important content this far from every edge ({'{safe_margin}'}), because your overlay frame covers the edges. The bottom band adds extra empty space at the bottom of the front for a nameplate frame (0 = none).
-        If a prompt does not use {'{safe_margin}'}, a safe-area sentence is added automatically. The 2:3 AI image is trimmed to the 7:10 card, losing about 2.7% at the top and bottom, so the default 10% keeps text clear of the trim and the 0.25 in cut margin.
+        The booth looks at your overlay PNG and measures how far its solid artwork reaches in from each edge (plus a little padding), then tells the AI to keep all text and faces out of those strips.
+        Margins are percent of the image height (top, bottom) or width (left, right). Measured margins never go below the print minimum (7% top and bottom, 10% left and right) because of the cut line, the paper edge and the 2:3 to 7:10 trim.
+        Change any number by hand if you like (it then shows "set by hand"), or press Re-detect after editing the PNG. Use {'{safe_area_note}'} in a prompt for the full per-side sentence; if a prompt has no safe-area variable, the sentence is added automatically.
       </p>
 
       <p className="text-xs text-slate-600">

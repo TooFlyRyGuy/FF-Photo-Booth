@@ -717,13 +717,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       let genImage: string;
       let cardBackImage: string | null = null;
       if (isCardMode && cardLayout) {
-        // Two separate AI generations, fired together so the wait is not doubled. Both get the guest photo.
+        // Two separate AI generations, fired together so the wait is not doubled. Both get the guest photo and the prompt's reference images.
         // If either fails the whole card fails (Promise.all rejects) and nothing half-finished is shown or printed.
         const frontPrompt = buildCardPrompt(selectedPrompt.promptText, cardValues, cardLayout, 'front');
         const backPrompt = buildCardPrompt(cardLayout.backPrompt, cardValues, cardLayout, 'back');
         [genImage, cardBackImage] = await Promise.all([
           generateWith(frontPrompt, referenceImageUrl, referenceImages),
-          generateWith(backPrompt, undefined, undefined),
+          generateWith(backPrompt, referenceImageUrl, referenceImages),
         ]);
       } else {
         genImage = await generateWith(finalPromptText, referenceImageUrl, referenceImages);

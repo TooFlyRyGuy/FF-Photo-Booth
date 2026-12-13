@@ -8,6 +8,7 @@ import {
   clampFieldAnswer, coverCrop, creditMultiplierForModes, cutEdgeForSide, defaultCardFields, getCardLayout, halfClip,
   halfRect, isCardLayoutField, normalizeCardLayout, sanitizeCardText, setCardLayout, sheetTransform, withoutCardLayout,
 } from './cardLayout.ts';
+import { PRINT_FLOOR_PERCENT } from './cardSafeArea.ts';
 import { isGuestVisibleField, substitutePromptVariables } from './promptVariables.ts';
 import { promptNeedsGuestInput } from './kioskPromptFlow.ts';
 
@@ -95,13 +96,19 @@ test('coverCrop centres a 2:3 AI image into the 7:10 card without distortion', (
 test('the default safe margin keeps AI content clear of the trim, the cut line and the paper edges after the 2:3 to 7:10 crop', () => {
   const { cropTopBottomFraction } = cardCropInfo(848, 1264);
   assert.ok(Math.abs(cropTopBottomFraction - 0.054) < 0.005, String(cropTopBottomFraction)); // about 2.7% off each of top and bottom
-  const m = DEFAULT_CARD_LAYOUT.safeMarginPercent / 100;
+  const d = DEFAULT_CARD_LAYOUT.frontMargins;
   // sides (the long edges, one of them is the cut line): no crop in x
-  const sidePx = m * CARD_CANVAS_W - CARD_BLEED;
+  const sidePx = (d.left / 100) * CARD_CANVAS_W - CARD_BLEED;
   assert.ok(sidePx >= CUT_SAFE, 'side margin ' + sidePx);
   // top and bottom (outer paper edges): the crop removes some of the margin
-  const topPx = (m - cropTopBottomFraction / 2) * CARD_CANVAS_H - CARD_BLEED;
+  const topPx = (d.top / 100 - cropTopBottomFraction / 2) * CARD_CANVAS_H - CARD_BLEED;
   assert.ok(topPx >= EDGE_SAFE, 'top margin ' + topPx);
+  // the smallest margins auto-detection will ever produce also clear the print edges
+  const floor = PRINT_FLOOR_PERCENT;
+  assert.ok((floor.left / 100) * CARD_CANVAS_W - CARD_BLEED >= CUT_SAFE, 'floor left');
+  assert.ok((floor.right / 100) * CARD_CANVAS_W - CARD_BLEED >= CUT_SAFE, 'floor right');
+  assert.ok((floor.top / 100 - cropTopBottomFraction / 2) * CARD_CANVAS_H - CARD_BLEED >= EDGE_SAFE, 'floor top');
+  assert.ok((floor.bottom / 100 - cropTopBottomFraction / 2) * CARD_CANVAS_H - CARD_BLEED >= EDGE_SAFE, 'floor bottom');
 });
 
 test('there is no app-drawn text left in the layout: no slots, no text positions', () => {
@@ -116,46 +123,54 @@ test('default prompts use the guest fields, a safe area, and the back asks for a
     assert.ok(DEFAULT_CARD_PROMPT_TEXT.includes('{' + name + '}'), 'front ' + name);
     assert.ok(DEFAULT_CARD_BACK_PROMPT.includes('{' + name + '}'), 'back ' + name);
   }
-  assert.match(DEFAULT_CARD_PROMPT_TEXT, /\{safe_margin\}/);
-  assert.match(DEFAULT_CARD_BACK_PROMPT, /\{safe_margin\}/);
-  assert.match(DEFAULT_CARD_PROMPT_TEXT, /\{bottom_band_note\}/);
+  assert.match(DEFAULT_CARD_PROMPT_TEXT, /\{safe_area_note\}/);
+  assert.match(DEFAULT_CARD_BACK_PROMPT, /\{safe_area_note\}/);
   assert.match(DEFAULT_CARD_BACK_PROMPT, /small round headshot/);
   assert.match(DEFAULT_CARD_BACK_PROMPT, /Image 1/);
+  // both prompts tell the model what to do with the style reference image(s)
+  assert.match(DEFAULT_CARD_BACK_PROMPT, /reference images are supplied, use them as the style guide/);
+  assert.match(DEFAULT_CARD_PROMPT_TEXT, /reference images are supplied, follow them/);
 });
 
-test('buildCardPrompt fills guest values into BOTH prompts and injects the safe-area margin', () => {
+test('buildCardPrompt fills guest values into BOTH prompts and injects the per-side safe area', () => {
   const values = { player_name: 'Jordan Rivera', team: 'Comets', position: 'Shortstop', jersey_number: '7' };
-  const front = buildCardPrompt(DEFAULT_CARD_PROMPT_TEXT, values, DEFAULT_CARD_LAYOUT, 'front');
-  const back = buildCardPrompt(DEFAULT_CARD_LAYOUT.backPrompt, values, DEFAULT_CARD_LAYOUT, 'back');
+  const layout = { ...DEFAULT_CARD_LAYOUT, frontMargins: { top: 8, right: 11, bottom: 27, left: 12 }, backMargins: { top: 15, right: 10, bottom: 9, left: 10 } };
+  const front = buildCardPrompt(DEFAULT_CARD_PROMPT_TEXT, values, layout, 'front');
+  const back = buildCardPrompt(layout.backPrompt, values, layout, 'back');
   for (const prompt of [front, back]) {
     assert.ok(prompt.includes('Jordan Rivera'));
     assert.ok(prompt.includes('Shortstop'));
-    assert.ok(prompt.includes('10% of the image width and height'));
     assert.equal(/\{[a-z_]+\}/.test(prompt), false, prompt);
   }
+  assert.match(front, /at least 8% of the image height down from the top edge, 27% of the image height up from the bottom edge, 12% of the image width in from the left edge and 11% of the image width in from the right edge/);
+  assert.match(back, /at least 15% of the image height down from the top edge, 9% of the image height up from the bottom edge, 10% of the image width in from the left edge and 10% of the image width in from the right edge/);
+  assert.equal(front.match(/SAFE AREA/g)?.length, 1);
   assert.ok(back.includes('#7'));
   assert.ok(front.includes('"Jordan Rivera"'));
 });
 
-test('safe margin is editable and clamped; a prompt without {safe_margin} still gets a safe-area sentence', () => {
-  assert.equal(cardPromptVariables({ safeMarginPercent: 12, frontBottomBandPercent: 0 }, 'front').safe_margin, '12%');
-  assert.equal(cardPromptVariables({ safeMarginPercent: 1, frontBottomBandPercent: 0 }, 'front').safe_margin, '4%');
-  assert.equal(cardPromptVariables({ safeMarginPercent: 99, frontBottomBandPercent: 0 }, 'front').safe_margin, '20%');
-  const custom = buildCardPrompt('A card for {player_name}.', { player_name: 'Sam' }, { safeMarginPercent: 10, frontBottomBandPercent: 0 }, 'back');
-  assert.match(custom, /^A card for Sam\. SAFE AREA: .* 10% of the image width and height away from every edge\.$/);
-  // not duplicated when the prompt already mentions it
-  const own = buildCardPrompt('Keep {safe_margin} clear.', {}, { safeMarginPercent: 10, frontBottomBandPercent: 0 }, 'front');
-  assert.equal(own, 'Keep 10% clear.');
+test('per-side variables work, margins are clamped, and a prompt with no safe-area variable still gets the sentence', () => {
+  const layout = { frontMargins: { top: 12, right: 9, bottom: 20, left: 8 }, backMargins: { top: 1, right: 99, bottom: 10, left: 10 } };
+  const vars = cardPromptVariables(layout, 'front');
+  assert.deepEqual([vars.safe_top, vars.safe_right, vars.safe_bottom, vars.safe_left], ['12%', '9%', '20%', '8%']);
+  assert.equal(vars.safe_margin, '20%'); // old prompts: the largest side
+  assert.equal(vars.bottom_band_note, '');
+  const back = cardPromptVariables(layout, 'back');
+  assert.equal(back.safe_top, '4%');
+  assert.equal(back.safe_right, '40%');
+  const custom = buildCardPrompt('A card for {player_name}.', { player_name: 'Sam' }, layout, 'front');
+  assert.match(custom, /^A card for Sam\. SAFE AREA: .*12% of the image height down from the top edge.*8% of the image width in from the left edge/);
+  const own = buildCardPrompt('Keep {safe_top} at the top and {safe_bottom} at the bottom.', {}, layout, 'front');
+  assert.equal(own, 'Keep 12% at the top and 20% at the bottom.');
+  const old = buildCardPrompt('Keep {safe_margin} clear. {bottom_band_note}', {}, layout, 'front');
+  assert.equal(old, 'Keep 20% clear.');
 });
 
-test('the front bottom band only applies to the front and adds to the margin', () => {
-  const layout = { safeMarginPercent: 9, frontBottomBandPercent: 10 };
-  assert.match(cardPromptVariables(layout, 'front').bottom_band_note, /bottom 19% of the image height/);
-  assert.equal(cardPromptVariables(layout, 'back').bottom_band_note, '');
-  const none = cardPromptVariables({ safeMarginPercent: 9, frontBottomBandPercent: 0 }, 'front').bottom_band_note;
-  assert.equal(none, '');
-  assert.match(buildCardPrompt(DEFAULT_CARD_PROMPT_TEXT, {}, layout, 'front'), /bottom 19% of the image height/);
-  assert.doesNotMatch(buildCardPrompt(DEFAULT_CARD_PROMPT_TEXT, {}, layout, 'back'), /bottom 19%/);
+test('front and back use their own margins', () => {
+  const layout = { frontMargins: { top: 5, right: 5, bottom: 30, left: 5 }, backMargins: { top: 14, right: 6, bottom: 6, left: 6 } };
+  assert.match(buildCardPrompt('x', {}, layout, 'front'), /30% of the image height up from the bottom/);
+  assert.match(buildCardPrompt('x', {}, layout, 'back'), /14% of the image height down from the top/);
+  assert.doesNotMatch(buildCardPrompt('x', {}, layout, 'back'), /30%/);
 });
 
 test('guest answers are cleaned and clamped before they reach the prompts', () => {
@@ -199,13 +214,17 @@ test('the back prompt, margin and overlays round-trip through the prompt custom 
   const fields = defaultCardFields();
   const layout = getCardLayout(fields);
   assert.equal(layout.backPrompt, DEFAULT_CARD_BACK_PROMPT);
-  assert.equal(layout.safeMarginPercent, 10);
-  const changed = setCardLayout(fields, { ...layout, backPrompt: 'My back {player_name}', safeMarginPercent: 11, frontOverlayUrl: 'https://x/front.png', backTemplateUrl: 'https://x/back.png' });
+  assert.deepEqual(layout.frontMargins, { top: 10, right: 10, bottom: 10, left: 10 });
+  assert.equal(layout.frontMarginsSource, 'default');
+  const changed = setCardLayout(fields, { ...layout, backPrompt: 'My back {player_name}', frontMargins: { top: 11, right: 12, bottom: 25, left: 13 }, frontMarginsSource: 'detected', backMargins: { top: 20, right: 10, bottom: 10, left: 10 }, backMarginsSource: 'manual', frontOverlayUrl: 'https://x/front.png', backTemplateUrl: 'https://x/back.png' });
   assert.equal(changed.filter(isCardLayoutField).length, 1);
   assert.equal(withoutCardLayout(changed).length, fields.length - 1);
   const back = getCardLayout(JSON.parse(JSON.stringify(changed)));
   assert.equal(back.backPrompt, 'My back {player_name}');
-  assert.equal(back.safeMarginPercent, 11);
+  assert.deepEqual(back.frontMargins, { top: 11, right: 12, bottom: 25, left: 13 });
+  assert.equal(back.frontMarginsSource, 'detected');
+  assert.deepEqual(back.backMargins, { top: 20, right: 10, bottom: 10, left: 10 });
+  assert.equal(back.backMarginsSource, 'manual');
   assert.equal(back.frontOverlayUrl, 'https://x/front.png');
   assert.equal(back.backTemplateUrl, 'https://x/back.png');
   assert.equal(getCardLayout(null).backPrompt, DEFAULT_CARD_BACK_PROMPT);
@@ -218,5 +237,24 @@ test('layouts saved by the first card mode (text slots, no back prompt) still lo
   assert.equal(layout.frontOverlayUrl, 'https://x/f.png');
   assert.equal(layout.primaryColor, '#111111');
   assert.equal(layout.backPrompt, DEFAULT_CARD_BACK_PROMPT);
-  assert.equal(layout.frontBottomBandPercent, 0);
+  assert.deepEqual(layout.frontMargins, { top: 10, right: 10, bottom: 10, left: 10 });
+  assert.equal(layout.frontMarginsSource, 'default');
+});
+
+test('layouts saved with one margin and a bottom band map onto the per-side margins', () => {
+  const old = { version: 2, frontOverlayUrl: 'https://x/f.png', backTemplateUrl: 'https://x/b.png', safeMarginPercent: 9, frontBottomBandPercent: 10, backPrompt: 'b' };
+  const layout = normalizeCardLayout(old);
+  assert.deepEqual(layout.frontMargins, { top: 9, right: 9, bottom: 19, left: 9 });
+  assert.deepEqual(layout.backMargins, { top: 9, right: 9, bottom: 9, left: 9 });
+  assert.equal(layout.frontMarginsSource, 'legacy');
+  assert.equal(layout.backMarginsSource, 'legacy');
+  // out-of-range old values are clamped like before
+  assert.deepEqual(normalizeCardLayout({ safeMarginPercent: 99, frontBottomBandPercent: 99 }).frontMargins, { top: 20, right: 20, bottom: 40, left: 20 });
+  // new values win over old ones; unlabelled saved margins count as set by hand
+  const mixed = normalizeCardLayout({ ...old, frontMargins: { top: 6, right: 7, bottom: 8, left: 9 } });
+  assert.deepEqual(mixed.frontMargins, { top: 6, right: 7, bottom: 8, left: 9 });
+  assert.equal(mixed.frontMarginsSource, 'manual');
+  assert.equal(mixed.backMarginsSource, 'legacy');
+  // a saved layout survives a JSON round trip unchanged
+  assert.deepEqual(normalizeCardLayout(JSON.parse(JSON.stringify(mixed))), mixed);
 });
