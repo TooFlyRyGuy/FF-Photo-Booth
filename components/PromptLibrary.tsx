@@ -9,6 +9,8 @@ import { getGlobalSettings, getPromptTranslations, savePromptTranslationsBatch, 
 import { SUPPORTED_LANGUAGES, LanguageCode } from '../lib/i18n';
 import { PromptTranslation, PromptCustomField } from '../types';
 import PromptEditor from './PromptEditor';
+import CardLayoutEditor from './CardLayoutEditor';
+import { DEFAULT_CARD_PROMPT_TEXT, defaultCardFields, isCardLayoutField, withoutCardLayout } from '../lib/cardLayout';
 
 const DEMO_TENANT_ID = '00000000-0000-0000-0000-000000000001';
 
@@ -28,7 +30,7 @@ interface Prompt {
   userId?: string | null;
   isPublic?: boolean;
   customFields?: PromptCustomField[];
-  mode?: 'photo' | 'sticker' | 'video';
+  mode?: 'photo' | 'sticker' | 'video' | 'card';
   subcategory?: string;
 }
 
@@ -799,11 +801,27 @@ const PromptLibrary: React.FC<PromptLibraryProps> = ({ userId, onClose, eventId,
                 <label className="block text-sm font-bold text-slate-900 mb-2">Mode</label>
                 <select
                   value={editingPrompt.mode || 'photo'}
-                  onChange={(e) => setEditingPrompt({ ...editingPrompt, mode: e.target.value as 'photo' | 'sticker' | 'video' })}
+                  onChange={(e) => {
+                    const mode = e.target.value as 'photo' | 'sticker' | 'video' | 'card';
+                    if (mode === 'card' && !(editingPrompt.customFields || []).some(isCardLayoutField)) {
+                      // First switch to Trading card: start from the default card fields and layout.
+                      const existing = withoutCardLayout(editingPrompt.customFields || []);
+                      const defaults = defaultCardFields();
+                      setEditingPrompt({
+                        ...editingPrompt,
+                        mode,
+                        customFields: existing.length > 0 ? [...existing, ...defaults.filter(isCardLayoutField)] : defaults,
+                        promptText: editingPrompt.promptText?.trim() ? editingPrompt.promptText : DEFAULT_CARD_PROMPT_TEXT,
+                      });
+                      return;
+                    }
+                    setEditingPrompt({ ...editingPrompt, mode });
+                  }}
                   className="w-full px-4 py-3 border-2 border-slate-300 rounded-lg focus:outline-none focus:border-green-700 bg-white"
                 >
                   <option value="photo">Photo</option>
                   <option value="sticker">Sticker</option>
+                  <option value="card">Trading card</option>
                   <option value="video">Video (coming soon)</option>
                 </select>
                 <p className="text-xs text-slate-500 mt-1">Determines which kiosk mode this prompt appears in. Sticker prompts produce transparent PNGs with no background.</p>
@@ -830,6 +848,14 @@ const PromptLibrary: React.FC<PromptLibraryProps> = ({ userId, onClose, eventId,
                 onPromptTextChange={(text) => setEditingPrompt({ ...editingPrompt, promptText: text })}
               />
             </div>
+
+            {editingPrompt.mode === 'card' && (
+              <CardLayoutEditor
+                fields={editingPrompt.customFields || []}
+                onFieldsChange={(fields) => setEditingPrompt({ ...editingPrompt, customFields: fields })}
+                promptId={editingPrompt.id || undefined}
+              />
+            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div>
