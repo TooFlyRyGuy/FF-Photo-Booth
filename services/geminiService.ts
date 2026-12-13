@@ -55,27 +55,33 @@ export const generateBoothImage = async (
   }
 };
 
-export const generateCustomFieldText = async (
-  instruction: string,
-  context: Record<string, string>
-): Promise<string> => {
-  const { data, error } = await supabase.functions.invoke('gemini-generate-text', {
-    body: { instruction, context }
+/**
+ * Expands one guest customization field through the shared `prompt-assistant` edge function.
+ * Returns the AI text (2–3 sentences, card's voice) or throws so the caller can show a
+ * friendly retry message.
+ */
+export const expandCustomFieldWithAi = async (payload: {
+  fieldLabel: string;
+  guestInput: string;
+  promptTemplate: string;
+  otherAnswers: Record<string, string>;
+  authorInstructions: string;
+}): Promise<string> => {
+  const { data, error } = await supabase.functions.invoke('prompt-assistant', {
+    body: { type: 'expandField', ...payload },
   });
 
   if (error) {
-    console.error("gemini-generate-text error:", error);
-    throw new Error(error.message || "Failed to generate text");
+    console.error('prompt-assistant error:', error);
+    throw new Error(error.message || 'Failed to expand field');
   }
 
-  if (!data?.success) {
-    throw new Error(data?.error || "Failed to generate text");
+  const text = typeof data?.text === 'string' ? data.text.trim() : '';
+  if (!text) {
+    throw new Error('prompt-assistant returned no text');
   }
-
-  return data.generatedText || '';
+  return text;
 };
-
-export { substitutePromptVariables };
 
 export const resolveCustomFields = async (
   fields: PromptCustomField[],
@@ -84,20 +90,17 @@ export const resolveCustomFields = async (
   const resolved: Record<string, string> = { ...guestAnswers };
 
   // Random Selection fields: a fresh uniform pick every generation (retakes included).
-  // Guest answers are never overwritten. Picked before AI fields so they can use {reward} etc.
+  // Guest answers are never overwritten.
   const { values: randomValues, picks } = resolveRandomFields(fields, resolved);
   Object.assign(resolved, randomValues);
   if (picks.length > 0) {
     console.log('🎲 Random selections for this generation:', Object.fromEntries(picks.map(p => [p.placeholder, p.value])));
   }
 
-  for (const field of fields) {
-    if (field.aiGenerated && field.aiPrompt) {
-      const instruction = substitutePromptVariables(field.aiPrompt, resolved);
-      const generated = await generateCustomFieldText(instruction, resolved);
-      resolved[field.placeholder] = generated.trim();
-    }
-  }
+  // AI-generated fields are guest-owned on the kiosk: whatever the guest typed or expanded
+  // with AI is already in guestAnswers and is used as written. Nothing is auto-generated here.
 
   return resolved;
 };
+
+export { substitutePromptVariables };

@@ -198,6 +198,9 @@ const enUS: TranslationDict = {
   'kiosk.tellUsAboutYou': 'Customize Your Image',
   'kiosk.continue': 'Continue',
   'kiosk.requiredField': 'This field is required',
+  'kiosk.aiExpandButton': 'Expand with AI',
+  'kiosk.aiExpandWorking': 'Writing…',
+  'kiosk.aiExpandFailed': "Couldn't generate that right now — you can type it yourself and try again in a moment.",
   'kiosk.aiGenerating': 'AI is writing this for you...',
 };
 
@@ -358,6 +361,9 @@ const es: TranslationDict = {
   'kiosk.tellUsAboutYou': 'Cuéntanos Sobre Ti',
   'kiosk.continue': 'Continuar',
   'kiosk.requiredField': 'Este campo es obligatorio',
+  'kiosk.aiExpandButton': 'Expandir con IA',
+  'kiosk.aiExpandWorking': 'Escribiendo…',
+  'kiosk.aiExpandFailed': 'No pudimos generar eso en este momento — puedes escribirlo tú y volver a intentarlo en un momento.',
   'kiosk.aiGenerating': 'La IA está escribiendo esto para ti...',
 };
 
@@ -518,6 +524,9 @@ const fr: TranslationDict = {
   'kiosk.tellUsAboutYou': 'Parlez-nous de Vous',
   'kiosk.continue': 'Continuer',
   'kiosk.requiredField': 'Ce champ est obligatoire',
+  'kiosk.aiExpandButton': 'Développer avec l\'IA',
+  'kiosk.aiExpandWorking': 'Rédaction…',
+  'kiosk.aiExpandFailed': "Nous n'avons pas pu générer ce texte pour le moment — vous pouvez l'écrire vous-même et réessayer dans un instant.",
   'kiosk.aiGenerating': "L'IA écrit ceci pour vous...",
 };
 
@@ -678,6 +687,9 @@ const de: TranslationDict = {
   'kiosk.tellUsAboutYou': 'Erzähl uns über dich',
   'kiosk.continue': 'Weiter',
   'kiosk.requiredField': 'Dieses Feld ist erforderlich',
+  'kiosk.aiExpandButton': 'Mit KI erweitern',
+  'kiosk.aiExpandWorking': 'Schreibt…',
+  'kiosk.aiExpandFailed': 'Das konnte gerade nicht generiert werden — du kannst es selbst eingeben und es gleich noch einmal versuchen.',
   'kiosk.aiGenerating': 'Die KI schreibt dies für dich...',
 };
 
@@ -838,6 +850,9 @@ const pt: TranslationDict = {
   'kiosk.tellUsAboutYou': 'Conte-nos Sobre Você',
   'kiosk.continue': 'Continuar',
   'kiosk.requiredField': 'Este campo é obrigatório',
+  'kiosk.aiExpandButton': 'Expandir com IA',
+  'kiosk.aiExpandWorking': 'Escrevendo…',
+  'kiosk.aiExpandFailed': 'Não conseguimos gerar isso agora — você pode digitar você mesmo e tentar novamente em instantes.',
   'kiosk.aiGenerating': 'A IA está escrevendo isso para você...',
 };
 
@@ -998,6 +1013,9 @@ const zh: TranslationDict = {
   'kiosk.tellUsAboutYou': '告诉我们关于你的信息',
   'kiosk.continue': '继续',
   'kiosk.requiredField': '此字段为必填项',
+  'kiosk.aiExpandButton': 'AI 扩写',
+  'kiosk.aiExpandWorking': '正在撰写…',
+  'kiosk.aiExpandFailed': '暂时无法生成 — 您可以先自行输入，稍后再试。',
   'kiosk.aiGenerating': 'AI正在为您生成...',
 };
 
@@ -1158,6 +1176,9 @@ const ja: TranslationDict = {
   'kiosk.tellUsAboutYou': 'あなたについて教えてください',
   'kiosk.continue': '続ける',
   'kiosk.requiredField': 'この項目は必須です',
+  'kiosk.aiExpandButton': 'AIで拡張',
+  'kiosk.aiExpandWorking': '作成中…',
+  'kiosk.aiExpandFailed': 'ただいま生成できませんでした — ご自身で入力いただき、少し後でもう一度お試しください。',
   'kiosk.aiGenerating': 'AIがあなたのために書いています...',
 };
 
@@ -1318,6 +1339,9 @@ const ko: TranslationDict = {
   'kiosk.tellUsAboutYou': '당신에 대해 알려주세요',
   'kiosk.continue': '계속',
   'kiosk.requiredField': '이 필드는 필수 항목입니다',
+  'kiosk.aiExpandButton': 'AI로 확장',
+  'kiosk.aiExpandWorking': '작성 중…',
+  'kiosk.aiExpandFailed': '지금은 생성할 수 없습니다 — 직접 입력하시고 잠시 후 다시 시도해 주세요.',
   'kiosk.aiGenerating': 'AI가 당신을 위해 작성 중입니다...',
 };
 

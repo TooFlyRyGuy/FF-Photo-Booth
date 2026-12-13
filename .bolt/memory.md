@@ -3,38 +3,38 @@
 ## Product intent & audience
 
 - **AI Booth admin** for **Fun Frame Photo** — event/photo-booth management app with admin-controlled events, start/end time locks, and pass activation.
-- Public-facing marketing page with social link previews (og/twitter tags).
-- Admin-controlled **AI image generation** via a Supabase edge function calling Google Gemini.
-- Kiosk attract screen (idle/home) with "Tap to Start" headline for end-user interaction.
+- Public-facing marketing page with Fun Frame social link previews (og/twitter tags).
+- Admin-controlled **AI image generation** via Supabase edge functions (Gemini image gen; `prompt-assistant` for text helpers).
+- Kiosk flow: attract screen ("Tap to Start") → guest customization screen ("Tell us about you") whose card fields feed the image prompt.
 
 ## Brand personality & voice
 
-- Brand is **Fun Frame / Fun Frame Photo**, not Bolt. Link previews, images, titles, and descriptions must reflect Fun Frame branding.
+- Brand is **Fun Frame / Fun Frame Photo**, not Bolt; link previews, images, titles, and descriptions must reflect Fun Frame branding.
 
 ## Visual design & UX direction
 
-- Event editor uses a `TimezoneDateTimePicker` component for Start/End times.
-- Default event timezone: **America/Los_Angeles**.
-- Typed wall-clock times must round-trip exactly (save → reopen → re-save) with no shift.
-- **Attract screen bottom layout (3-zone):** Exit Kiosk link (bottom-left), language selector (bottom-center), "Share last photo" pill (bottom-right). Split prevents overlap on short landscape kiosk displays.
-- **Language selector:** frosted-white pill, thin border, rounded. Only renders when event has multiple languages and admin hasn't hidden it.
-- **"Share last photo" button:** subtle frosted translucent pill — white background, thin light-gray border, soft shadow, small medium-weight text. Slate gray tones only (no purple/indigo, no event brand colors) to stay quiet next to headline. 44px+ touch target; behavior unchanged.
-- **Pill pattern** preferred for attract-screen controls (frosted translucent white, thin border, rounded).
+- Event editor uses `TimezoneDateTimePicker` for Start/End; default tz **America/Los_Angeles**; typed wall-clock times must round-trip exactly.
+- **Attract screen bottom layout (3-zone):** Exit Kiosk (left), language selector (center), "Share last photo" pill (right) — avoids overlap on short landscape kiosks.
+- **Pill pattern** for kiosk controls: frosted translucent white, thin light-gray border, rounded, soft shadow, small medium-weight text, slate gray tones (no purple/indigo or event brand colors), 44px+ touch targets.
+- **Guest customization screen:** AI-expandable fields show a sparkle "Expand with AI" button beside/below the input in kiosk pill styling (slate/green). Busy state: "Writing…" with button disabled; failure shows plain friendly message keeping the form usable.
 
 ## Decisions, constraints & rationale
 
-- **Stack:** Vite + React; backend is **Supabase** (Postgres migrations, triggers, RPC functions, edge functions).
-- **Database conventions:**
-  - `public.is_admin()` (no-arg) and `public.is_admin(p_user_id uuid)` overload both required; trigger `prevent_start_time_change_with_activated_pass` calls `is_admin(auth.uid())`.
-  - Admin check reads `user_profiles` where `role = 'admin'`.
-  - Migrations live in `supabase/migrations/`; never duplicate an already-applied migration — use idempotent `CREATE OR REPLACE FUNCTION`.
-- **Timezone fix rationale:** `createDateTimeInTimezone` previously double-converted (browser local → target tz string → misread as UTC), causing an 8-hour shift. Correct behavior: interpret input as wall-clock in target tz and produce the matching UTC instant without involving browser local tz. `dateToLocalInputValue` was already correct and left unchanged.
-- **Link preview fix:** `index.html` og:image/twitter:image pointed to `bolt.new/static/og_default.png`; replaced with Fun Frame image and added og:title/description/url.
-- **Gemini safety settings relaxed:** Edge function `supabase/functions/gemini-generate-image/index.ts` sets all four harm categories to `"BLOCK_NONE"` in the Gemini request body. Rationale: prompts like "Snowboard surfing" were incorrectly refused; app is admin-controlled so safety filtering is unnecessary. Error message improved to surface `promptFeedback.blockReason` if a block still occurs.
-- **Attract screen layout fix:** Language selector was stacked with Exit Kiosk in bottom-left, risking overlap with "Share last photo" on short displays. Moved to bottom-center as standalone footer control.
+- **Stack:** Vite + React; backend **Supabase** (Postgres migrations, triggers, RPCs, edge functions) on one shared project used by app and kiosk.
+- **DB conventions:** both `public.is_admin()` and `is_admin(p_user_id uuid)` overloads required (trigger `prevent_start_time_change_with_activated_pass` calls `is_admin(auth.uid())`); admin check reads `user_profiles.role = 'admin'`; migrations in `supabase/migrations/`, never re-applied, idempotent `CREATE OR REPLACE FUNCTION`.
+- **Timezone fix:** `createDateTimeInTimezone` interprets input as wall-clock in target tz (was double-converting, 8-hour shift); `dateToLocalInputValue` unchanged.
+- **Gemini safety:** `gemini-generate-image` sets all four harm categories to `"BLOCK_NONE"` (admin-controlled app); surfaces `promptFeedback.blockReason`.
+- **AI-expandable fields (implemented, tests + build green):**
+  - Fields with `aiGenerated: true` are **guest-visible** text/paragraph fields with "Expand with AI" sparkle button; guest-visibility rule and "does card need guest input?" routing use the new rule; admin field-editor wording updated.
+  - Calls `prompt-assistant` edge function (live on shared Supabase project, guest access enabled — no redeploy needed) via POST JSON: `type: "expandField"`, `fieldLabel`, `guestInput`, `promptTemplate`, `otherAnswers`, optional `authorInstructions`; anon key in both `Authorization: Bearer` and `apikey` headers.
+  - Response `{ text }` fills the field; character-limit clamping applied; editable and re-tappable for a fresh version; never required to submit.
+  - **Generation overwrite removed:** photo generation previously overwrote AI fields with hidden text; now the guest's submitted value is used exactly as written.
+  - New strings ("Expand with AI", "Writing…", failure message) added to all 8 languages, registered in the customize-screen key list, anchored to existing `kiosk.aiGenerating` naming.
+  - Failure copy: "Couldn't generate that right now — you can type it yourself and try again in a moment."
+- 295 tests pass; build succeeds. Publish happens via Bolt Publish button (user action).
 
 ## Open questions & assumptions
 
-- Assumes connected Supabase project is the target environment for migration and edge-function deployment.
-- Assumes a Fun Frame OG image asset is available (e.g., `/smaller700x200_logo.png`) or a dedicated one should be created.
-- Verification still pending: timezone round-trip tests, Fun Frame og tags, Gemini generation with relaxed safety settings after redeploy, and attract-screen 3-zone layout on live kiosk after publish.
+- Kiosk and app share one Supabase project (confirmed for `prompt-assistant`); user to flag if kiosk uses a separate backend.
+- For a **required** AI-expandable field left empty, Continue blocks until text exists (hand-typed or AI-expanded) — assumed, unconfirmed.
+- Pending live verification: AI-expandable field on the real kiosk (preview test account has no events, so no visual click-through was possible); attract-screen 3-zone layout; timezone round-trip; Fun Frame og tags; Gemini relaxed safety after redeploy.

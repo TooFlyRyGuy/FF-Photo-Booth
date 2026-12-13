@@ -7,6 +7,7 @@ export interface SmugMugGalleryResult {
 
 export interface SmugMugUploadResult {
   imageUrl: string;
+  linked?: boolean;
 }
 
 export async function createSmugMugGallery(
@@ -39,7 +40,8 @@ export async function uploadToSmugMug(
   galleryKey: string,
   imageData: string,
   fileName: string,
-  anonKey: string
+  anonKey: string,
+  photoId?: string | null
 ): Promise<SmugMugUploadResult> {
   const response = await fetch(SMUGMUG_API_URL, {
     method: 'POST',
@@ -52,6 +54,7 @@ export async function uploadToSmugMug(
       galleryKey,
       imageData,
       fileName,
+      ...(photoId ? { photoId } : {}),
     }),
   });
 

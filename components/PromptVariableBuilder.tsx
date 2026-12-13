@@ -239,6 +239,22 @@ const PromptVariableBuilder: React.FC<PromptVariableBuilderProps> = ({
               />
               Required
             </label>
+            {(field.type === 'text' || field.type === 'textarea' || field.type === 'number') && (
+              <label className="flex items-center gap-1.5 text-xs text-slate-600" title="Longest answer a guest can type. Trading cards also clamp the printed text to this.">
+                Max length
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={field.maxLength ?? ''}
+                  onChange={e => {
+                    const n = parseInt(e.target.value, 10);
+                    updateField(field.id, { maxLength: Number.isFinite(n) && n > 0 ? Math.min(n, 500) : undefined });
+                  }}
+                  className="w-16 px-1.5 py-0.5 text-xs border border-slate-200 rounded focus:outline-none focus:border-green-700"
+                />
+              </label>
+            )}
             <label className="flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
               <input
                 type="checkbox"
@@ -265,7 +281,7 @@ const PromptVariableBuilder: React.FC<PromptVariableBuilderProps> = ({
                 className="w-full px-2 py-1.5 text-sm border border-slate-200 rounded-md focus:outline-none focus:border-green-700"
               />
               <p className="text-[10px] text-slate-400 mt-0.5">
-                Guests won't see this field. The AI generates it before the photo using their other answers.
+                Guests see this field with an "Expand with AI" sparkle button. Their answer (or an AI expansion of it, using their other answers) is used in the photo.
               </p>
             </div>
           )}

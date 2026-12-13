@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import LoadingButton from './LoadingButton';
 import { parseCreditLimitInput } from '../lib/eventCredits';
+import { isKnownGeminiImageModel, NANO_BANANA_3_LABEL, NANO_BANANA_3_MODEL_ID } from '../lib/geminiImageModels';
 import { PRINT_PAPER_SIZES, cutForPaperSize, parsePrintEventLimit, parsePrintMaxCopies } from '../lib/printStation';
 import { getUserProfile, getUserSettings, getUserCredits, updateUserSettings, updateGlobalSettings, getGlobalSettings, getEvents, getEventById, getEventLogoUrl, getPrompts, getPromptById, saveEvent, savePrompt, updatePrompt, deletePrompt, deleteEvent, duplicateEvent, grantEventAccess, revokeEventAccess, getEventAccessList, transferEventOwnership, getDashboardStats, getDashboardChartData, DashboardStats, ChartDataPoint, clearPromptsCache, clearGlobalSettingsCache, getAllUsers, getAllEvents, getAllPrompts, getAdminStats, getRevenueStats, getGenerationsByDateAndEvent, EventGenerationBreakdown, validateEventTimeRestrictions, syncSmugMugGallery, createSmugMugGalleryForEvent, updateSmugMugGalleryUrl, getConcurrentEventLimit, hasActivatedEventPass, completeOnboarding, getEventDeviceUsage, resetDeviceUsage, DeviceUsageEntry, generateAccessCodes, getEventAccessCodes, deleteAccessCode, deleteAllAccessCodes, getDisclaimerAcknowledgmentCount, uploadEventPromptOverlay, resetEventCreditsUsed, sendEmail, getEventEmailTestSample } from '../services/backendService';
 import { DEFAULT_SHARING_TIMEOUT_SECONDS, MAX_SHARING_TIMEOUT_SECONDS, MIN_SHARING_TIMEOUT_SECONDS, hasSharingTimeout, normalizeSharingTimeoutInput, sharingTimeoutSeconds } from '../lib/sharingScreen';
@@ -2188,11 +2189,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     >
                       <option value="">Account default</option>
                       <option value="latest">Latest</option>
+                      <option value={NANO_BANANA_3_MODEL_ID}>{NANO_BANANA_3_LABEL}</option>
                       <option value="gemini-nano-banana-2.1">Nano Banana 2.1</option>
                       <option value="gemini-3.1-flash-image">Nano Banana 2</option>
                       <option value="gemini-3-pro-image">Gemini 3 Pro Image</option>
                       <option value="gemini-2.5-flash-image">Gemini 2.5 Flash Image</option>
-                      {editingEvent.geminiModel && !['latest', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-3-pro-image', 'gemini-2.5-flash-image'].includes(editingEvent.geminiModel) && (
+                      {editingEvent.geminiModel && !isKnownGeminiImageModel(editingEvent.geminiModel) && (
                         <option value={editingEvent.geminiModel}>{editingEvent.geminiModel}</option>
                       )}
                     </select>
@@ -2257,6 +2259,58 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     <p className="text-xs text-slate-500">
                       Applied on top of generated images. Should match the event's aspect ratio ({editingEvent.aspectRatio || 'square'})
                     </p>
+                  </div>
+                  <div className="pt-4 border-t border-slate-200">
+                    <label className="block text-sm font-medium text-slate-700 mb-1">Enabled modes</label>
+                    <p className="text-xs text-slate-500 mb-2">
+                      Choose which capture modes guests can select at the kiosk. If only one mode is enabled, the mode selection screen is skipped. Sticker mode produces transparent PNG files with no background. Video mode is coming soon.
+                    </p>
+                    <div className="flex flex-wrap gap-4">
+                      {[
+                        { key: 'photo', label: 'Photo' },
+                        { key: 'sticker', label: 'Sticker' },
+                        { key: 'card', label: 'Trading card' },
+                        { key: 'video', label: 'Video (coming soon)' },
+                      ].map(mode => {
+                        const currentModes = editingEvent.enabledModes || ['photo'];
+                        const isChecked = currentModes.includes(mode.key);
+                        const isVideo = mode.key === 'video';
+                        return (
+                          <label
+                            key={mode.key}
+                            className={`flex items-center gap-2 cursor-pointer ${isVideo ? 'opacity-50' : ''}`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              disabled={isVideo}
+                              onChange={(e) => {
+                                let modes = currentModes;
+                                if (e.target.checked) {
+                                  if (!modes.includes(mode.key)) modes = [...modes, mode.key];
+                                } else {
+                                  if (modes.length > 1) modes = modes.filter(m => m !== mode.key);
+                                }
+                                setEditingEvent({ ...editingEvent, enabledModes: modes });
+                              }}
+                              className="w-5 h-5 rounded border-slate-300 bg-slate-50 text-green-700 focus:ring-2 focus:ring-green-700"
+                            />
+                            <span className="text-black font-medium">{mode.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    {(editingEvent.enabledModes || []).includes('card') && (
+                      <p className="mt-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                        Trading card mode prints 2.5×3.5 trading cards on a 5×7 sheet: the printer cuts it into two 3.5×5 halves, and each half holds one card (front and back side by side, to be trimmed apart by hand). One copy is one sheet, so each copy gives two identical cards. It uses this event's print delivery and copy settings.{' '}
+                        {editingEvent.printEnabled !== true
+                          ? 'Turn on printing under Printing and set Print size to 5×7 to print cards.'
+                          : editingEvent.printPaperSize !== '5x7'
+                            ? <strong>Set Print size to 5×7 under Printing (it is {editingEvent.printPaperSize || '4x6'} now).</strong>
+                            : 'Print size is 5×7.'}{' '}
+                        Each card is two AI generations (front and back), so it uses two photos' worth of credits. Card prompts use their own overlays and back prompt, so the event overlay is not applied to cards.
+                      </p>
+                    )}
                   </div>
                 </div>
               </CollapsibleSection>
@@ -2875,46 +2929,6 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     )}
                   </div>
 
-                  <div className="pt-4 border-t border-slate-200">
-                    <label className="block text-sm font-medium text-slate-700 mb-1">Enabled modes</label>
-                    <p className="text-xs text-slate-500 mb-2">
-                      Choose which capture modes guests can select at the kiosk. If only one mode is enabled, the mode selection screen is skipped. Sticker mode produces transparent PNG files with no background. Video mode is coming soon.
-                    </p>
-                    <div className="flex flex-wrap gap-4">
-                      {[
-                        { key: 'photo', label: 'Photo' },
-                        { key: 'sticker', label: 'Sticker' },
-                        { key: 'video', label: 'Video (coming soon)' },
-                      ].map(mode => {
-                        const currentModes = editingEvent.enabledModes || ['photo'];
-                        const isChecked = currentModes.includes(mode.key);
-                        const isVideo = mode.key === 'video';
-                        return (
-                          <label
-                            key={mode.key}
-                            className={`flex items-center gap-2 cursor-pointer ${isVideo ? 'opacity-50' : ''}`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              disabled={isVideo}
-                              onChange={(e) => {
-                                let modes = currentModes;
-                                if (e.target.checked) {
-                                  if (!modes.includes(mode.key)) modes = [...modes, mode.key];
-                                } else {
-                                  if (modes.length > 1) modes = modes.filter(m => m !== mode.key);
-                                }
-                                setEditingEvent({ ...editingEvent, enabledModes: modes });
-                              }}
-                              className="w-5 h-5 rounded border-slate-300 bg-slate-50 text-green-700 focus:ring-2 focus:ring-green-700"
-                            />
-                            <span className="text-black font-medium">{mode.label}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
                 </div>
               </CollapsibleSection>
 
@@ -3415,11 +3429,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                               >
                                 <option value="">Event / Account default</option>
                                 <option value="latest">Latest</option>
+                                <option value={NANO_BANANA_3_MODEL_ID}>{NANO_BANANA_3_LABEL}</option>
                                 <option value="gemini-nano-banana-2.1">Nano Banana 2.1</option>
                                 <option value="gemini-3.1-flash-image">Nano Banana 2</option>
                                 <option value="gemini-3-pro-image">Gemini 3 Pro Image</option>
                                 <option value="gemini-2.5-flash-image">Gemini 2.5 Flash Image</option>
-                                {editingPromptData?.geminiModel && !['latest', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-3-pro-image', 'gemini-2.5-flash-image'].includes(editingPromptData.geminiModel) && (
+                                {editingPromptData?.geminiModel && !isKnownGeminiImageModel(editingPromptData.geminiModel) && (
                                   <option value={editingPromptData.geminiModel}>{editingPromptData.geminiModel}</option>
                                 )}
                               </select>

@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
+  CARD_SHEET_FILE_PREFIX,
   STATION_QUIET_MS,
   billableCopies,
+  cardSheetFileName,
   choosePrintImageSource,
   cutForPaperSize,
   eventPrintColumns,
@@ -230,4 +232,26 @@ test('the print SQL is additive and keeps the station contract', () => {
   assert.match(sql, /retry_print_job/);
   assert.match(sql, /cancel_print_job/);
   assert.match(sql, /grant execute on function public\.enqueue_print_job\(uuid, text, uuid, text, text, integer, uuid\) to anon, authenticated/);
+});
+
+test('a trading card sheet is always uploaded fresh, even when a composited URL already exists', () => {
+  const base = { printEnabled: true, overlayApplied: true, existingHttpsUrl: 'https://x/a.jpg', cleanHttpsUrl: 'https://x/b.jpg' };
+  assert.equal(choosePrintImageSource(base), 'existing');
+  assert.equal(choosePrintImageSource({ ...base, cardSheet: true }), 'upload');
+  assert.equal(choosePrintImageSource({ ...base, overlayApplied: false, existingHttpsUrl: null, cardSheet: true }), 'upload');
+  assert.equal(choosePrintImageSource({ ...base, printEnabled: false, cardSheet: true }), 'skip');
+});
+
+test('card sheets are named card-sheet-* so the Print Assistant cuts them into two 3.5x5 cards', () => {
+  assert.equal(CARD_SHEET_FILE_PREFIX, 'card-sheet');
+  assert.equal(cardSheetFileName('jpg', 1766000000000, 'ab12cd'), 'card-sheet-1766000000000-ab12cd.jpg');
+  assert.equal(cardSheetFileName('png', 5, 'zz'), 'card-sheet-5-zz.png');
+});
+
+test('the kiosk marks only trading card sheets for printing, and the job stays 5x7 with no cut', () => {
+  const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
+  assert.match(kiosk, /cardSheet: !!cardPrintSheet/);
+  const service = readFileSync(new URL('../services/printStationService.ts', import.meta.url), 'utf8');
+  assert.match(service, /cardSheetFileName\(/);
+  assert.equal(cutForPaperSize('5x7'), 'none');
 });

@@ -53,12 +53,13 @@ test('a required guest field is not skipped', () => {
   assert.equal(route.view, 'prompt-customize');
 });
 
-test('ai-only fields do not count as guest input', () => {
+test('ai-expandable fields are guest input: the kiosk asks for them', () => {
   const route = routeAfterGuestContinues({
     prompts: [photo('ai', [{ aiGenerated: true }])],
     enabledModes: ['photo'],
   });
-  assert.equal(route.view, 'camera');
+  assert.equal(route.view, 'prompt-customize');
+  assert.equal(route.prompt?.id, 'ai');
 });
 
 test('a mix of ai and guest fields still asks the guest', () => {

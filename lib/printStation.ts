@@ -187,14 +187,30 @@ export function isHttpsUrl(value: string | null | undefined): value is string {
   }
 }
 
+/**
+ * File-name prefix of an uploaded trading card print sheet. FF-Print-Station treats a 5x7 job whose image file starts
+ * with this as a trading card sheet: it splits the sheet at the cut line into its two 3.5x5 halves (each holds one 2.5x3.5 card, front | back)
+ * and prints both on one panel.
+ * The marker lives in the file name because print_jobs.paper_size and cut are fixed by the database (the job still
+ * says 5x7 / none), so no schema change is needed. Keep in sync with TradingCards.FileMarker in FF-Print-Station.
+ */
+export const CARD_SHEET_FILE_PREFIX = 'card-sheet';
+
+export function cardSheetFileName(ext: 'png' | 'jpg', timestamp: number, random: string): string {
+  return `${CARD_SHEET_FILE_PREFIX}-${timestamp}-${random}.${ext}`;
+}
+
 /** Which already-uploaded URL can be printed, or whether a new upload is required. */
 export function choosePrintImageSource(input: {
   printEnabled: boolean;
   overlayApplied: boolean;
   existingHttpsUrl: string | null;
   cleanHttpsUrl: string | null;
+  /** A trading card sheet is always uploaded fresh, under the card-sheet file name. */
+  cardSheet?: boolean;
 }): 'skip' | 'existing' | 'clean' | 'upload' {
   if (!input.printEnabled) return 'skip';
+  if (input.cardSheet === true) return 'upload';
   if (isHttpsUrl(input.existingHttpsUrl)) return 'existing';
   if (!input.overlayApplied && isHttpsUrl(input.cleanHttpsUrl)) return 'clean';
   return 'upload';
