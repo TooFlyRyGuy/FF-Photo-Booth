@@ -2,7 +2,7 @@
 import { detectSafeMargins, type DetectedSafeMargins } from '../lib/cardSafeArea.ts';
 import { browserCardEnv, type CardCanvasEnv, type CardImage } from './cardComposer.ts';
 
-/** Pixels are measured on a copy no wider than this: plenty for percent margins and much cheaper than 1098 x 1548. */
+/** Pixels are measured on a copy no wider than this: plenty for percent margins and much cheaper than 798 x 1098. */
 const MAX_ANALYSIS_WIDTH = 400;
 
 /**

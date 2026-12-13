@@ -13,8 +13,8 @@ export const DEFAULT_SAFE_MARGIN_PERCENT = 10;
 /** Added on top of the measured artwork so text never touches the frame. */
 export const SAFE_PADDING_PERCENT = 2;
 /**
- * Detected margins never go below what the print itself needs: the 0.25 in cut margin plus the 24 px bleed on the
- * long edges (left/right of the card), and the 0.125 in paper edge plus bleed plus the 2:3 to 7:10 crop on the short edges.
+ * Detected margins never go below what the print itself needs: the 0.125 in safe inset (paper edge and hand-trim drift)
+ * on every edge of the 2.5x3.5 card, plus the 24 px bleed and the 2:3 art fitted inside the trim.
  */
 export const PRINT_FLOOR_PERCENT: SideMargins = { top: 7, right: 10, bottom: 7, left: 10 };
 

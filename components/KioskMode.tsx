@@ -740,8 +740,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       }
 
       // Trading card: frame the AI front and back (the overlay PNGs, or the built-in placeholder frames) and
-      // build the guest preview (front + back side by side) and the 1548x2138 5x7 print sheet. The preview is
-      // what the guest sees, what goes in the gallery and what is shared; only the sheet is printed.
+      // build the guest preview (ONE card: front + back side by side) and the 1548x2138 5x7 print sheet (two copies of
+      // the card). The preview is what the guest sees, what goes in the gallery and what is shared, emailed or texted.
+      // The sheet (cardPrintSheet) is used ONLY for the print job upload below and must never reach a guest surface.
       let cardPrintSheet: string | null = null;
       if (isCardMode && cardLayout && cardBackImage) {
         setUploadProgress(t('kiosk.applyingFinishingTouches'));
@@ -900,7 +901,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               existingHttpsUrl: cardPrintSheet ? null : compositedHttpsUrl,
               cleanHttpsUrl: bucketUrl,
               eventId: event.id,
-              // Named card-sheet-*: tells the Print Assistant to print front and back as two 3.5x5 cards on one panel.
+              // Named card-sheet-*: tells the Print Assistant to split the sheet at the printer's cut line and print the two 3.5x5 halves (each holds one card: front | back) on one panel.
               cardSheet: !!cardPrintSheet,
             }), { isSuccess: (url) => !!url });
           } catch (printPrepErr) {

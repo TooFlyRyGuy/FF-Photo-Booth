@@ -189,7 +189,8 @@ export function isHttpsUrl(value: string | null | undefined): value is string {
 
 /**
  * File-name prefix of an uploaded trading card print sheet. FF-Print-Station treats a 5x7 job whose image file starts
- * with this as two 3.5x5 cards (front and back), splits the sheet at the cut line and prints both on one panel.
+ * with this as a trading card sheet: it splits the sheet at the cut line into its two 3.5x5 halves (each holds one 2.5x3.5 card, front | back)
+ * and prints both on one panel.
  * The marker lives in the file name because print_jobs.paper_size and cut are fixed by the database (the job still
  * says 5x7 / none), so no schema change is needed. Keep in sync with TradingCards.FileMarker in FF-Print-Station.
  */

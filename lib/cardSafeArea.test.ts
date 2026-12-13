@@ -21,7 +21,7 @@ function makeImage(w: number, h: number, fill: Box[], hole: Box[] = [], fullOpaq
   return data;
 }
 const near = (a: number, b: number, tol = 1.2) => assert.ok(Math.abs(a - b) <= tol, a + ' vs ' + b);
-const W = 220, H = 310; // 1098 x 1548 at 1/5
+const W = 220, H = 310; // about 1/4 of the 798 x 1098 overlay (the 2.5x3.5 card)
 
 test('a top band is measured from the top edge only', () => {
   const m = measureOverlayIntrusion(makeImage(W, H, [{ x0: 0, y0: 0, x1: 100, y1: 18 }]), W, H);
