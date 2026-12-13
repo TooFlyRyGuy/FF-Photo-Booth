@@ -900,6 +900,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               existingHttpsUrl: cardPrintSheet ? null : compositedHttpsUrl,
               cleanHttpsUrl: bucketUrl,
               eventId: event.id,
+              // Named card-sheet-*: tells the Print Assistant to print front and back as two 3.5x5 cards on one panel.
+              cardSheet: !!cardPrintSheet,
             }), { isSuccess: (url) => !!url });
           } catch (printPrepErr) {
             console.error('Could not prepare the photo for printing:', printPrepErr);
