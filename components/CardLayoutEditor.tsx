@@ -51,12 +51,14 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
     onFieldsChange(next);
   };
 
-  const overlayUrlFor = (side: CardSide, l: CardLayoutConfig = layout) => (side === 'front' ? l.frontOverlayUrl : l.backTemplateUrl);
+  const overlayUrlFor = (side: CardSide, l: CardLayoutConfig = getCardLayout(fieldsRef.current)) => (side === 'front' ? l.frontOverlayUrl : l.backTemplateUrl);
+
+  const detectedLine = (m: SideMargins) => 'Detected: top ' + m.top + '%, right ' + m.right + '%, bottom ' + m.bottom + '%, left ' + m.left + '%.';
 
   const noteFor = (result: DetectedSafeMargins): string => {
-    if (result.status === 'empty') return 'The overlay has no visible artwork, so the 10% default is used.';
-    if (result.status === 'opaque') return 'The overlay has no transparent window to measure, so the 10% default is used.';
-    return '';
+    if (result.status === 'empty') return 'Detected: the overlay has no visible artwork, so the 10% default is used.';
+    if (result.status === 'opaque') return 'Detected: the overlay has no transparent window to measure, so the 10% default is used.';
+    return detectedLine(result.margins);
   };
 
   /** Measure the overlay and store the four margins for that side. If the PNG cannot be read the margins stay as they are. */
@@ -72,7 +74,8 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
       setDetectNote(n => ({ ...n, [side]: noteFor(result) }));
     } catch (err) {
       console.error('Overlay margin detection failed:', err);
-      setDetectNote(n => ({ ...n, [side]: 'Could not read that overlay to measure it. Set the margins by hand.' }));
+      const why = err instanceof Error && err.message && !/Failed to load image/.test(err.message) ? err.message : 'The overlay image could not be loaded.';
+      setDetectNote(n => ({ ...n, [side]: 'Re-detect failed: ' + why + ' The margins were not changed; set them by hand if needed.' }));
     } finally {
       setDetecting(null);
     }
@@ -205,7 +208,7 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
           <button
             type="button"
             disabled={!url || detecting !== null}
-            onClick={() => url && detectFor(side, url)}
+            onClick={() => { const latest = overlayUrlFor(side); if (latest) void detectFor(side, latest); }}
             title={url ? 'Measure the overlay PNG again' : 'Upload an overlay PNG first'}
             className="inline-flex items-center gap-1 text-xs text-slate-700 hover:text-slate-900 disabled:opacity-40"
           >
@@ -222,7 +225,7 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
         </div>
         <p className="text-[11px] text-slate-500 mt-1">
           {SOURCE_LABEL[source]}{!url && source === 'default' ? '. Upload an overlay to measure it.' : ''}
-          {detectNote[side] && <span className="block text-amber-700">{detectNote[side]}</span>}
+          {detectNote[side] && <span className={'block ' + (/failed|Could not/.test(detectNote[side]) ? 'text-red-700' : 'text-green-800')}>{detectNote[side]}</span>}
         </p>
         <p className="text-[11px] text-slate-500 mt-2 italic">Added to the end of the {side} prompt: {appendedSafeArea(layout, side)}</p>
       </div>

@@ -77,10 +77,11 @@ test('lettering cut out of a band, small gaps and rounded corners do not shorten
     { x0: 0, y0: 100, x1: 3, y1: 100 },
   ]);
   near(measureOverlayIntrusion(band, W, H).bottom, 22);
-  // corner ornaments only, not a band: the middle of each edge is clear
+  // corner ornaments are artwork too: each edge is measured to the deepest ornament on it
   const corners = makeImage(W, H, [{ x0: 0, y0: 0, x1: 12, y1: 8 }, { x0: 88, y0: 92, x1: 100, y1: 100 }]);
   const c = measureOverlayIntrusion(corners, W, H);
-  assert.deepEqual([c.top, c.right, c.bottom, c.left], [0, 0, 0, 0]);
+  // the ornaments sit inside the top/bottom artwork, so top and bottom cover them; the sides stay clear
+  near(c.top, 8); near(c.bottom, 8); assert.equal(c.left, 0); assert.equal(c.right, 0);
 });
 
 test('artwork floating away from the edge is not treated as a frame', () => {
@@ -96,6 +97,39 @@ test('the result does not depend on the pixel size of the overlay', () => {
   const big = detectSafeMargins(makeImage(549, 774, box, hole), 549, 774).margins;
   // pixel rounding can move a side by 1%, no more
   for (const edge of ['top', 'right', 'bottom', 'left'] as const) near(small[edge], big[edge], 1);
+});
+
+test('a small flag in the top margin (30% wide, 0-12% tall, centred) sets the top margin to the flag bottom + padding', () => {
+  const flag = makeImage(W, H, [{ x0: 35, y0: 0, x1: 65, y1: 12 }]);
+  const d = detectSafeMargins(flag, W, H);
+  assert.equal(d.status, 'detected');
+  near(d.margins.top, 14, 1);
+  assert.deepEqual([d.margins.right, d.margins.bottom, d.margins.left], [PRINT_FLOOR_PERCENT.right, PRINT_FLOOR_PERCENT.bottom, PRINT_FLOOR_PERCENT.left]);
+});
+
+test('small or off-centre flags and logos near an edge are measured; specks of noise are ignored', () => {
+  const small = detectSafeMargins(makeImage(W, H, [{ x0: 5, y0: 1, x1: 20, y1: 11 }]), W, H);
+  near(small.margins.top, 13, 1);
+  assert.equal(small.margins.left, PRINT_FLOOR_PERCENT.left); // it sits within the top artwork, which the top margin covers
+  const right = detectSafeMargins(makeImage(W, H, [{ x0: 80, y0: 2, x1: 97, y1: 10 }]), W, H);
+  near(right.margins.top, 12, 1);
+  assert.equal(right.margins.right, PRINT_FLOOR_PERCENT.right);
+  // a logo on the left edge, halfway down, sets the left margin
+  const leftLogo = detectSafeMargins(makeImage(W, H, [{ x0: 0, y0: 45, x1: 16, y1: 55 }]), W, H);
+  near(leftLogo.margins.left, 18, 1);
+  assert.equal(leftLogo.margins.top, PRINT_FLOOR_PERCENT.top);
+  const inset = detectSafeMargins(makeImage(W, H, [{ x0: 40, y0: 4, x1: 60, y1: 14 }]), W, H);
+  near(inset.margins.top, 16, 1);
+  const bottomLogo = detectSafeMargins(makeImage(W, H, [{ x0: 42, y0: 86, x1: 58, y1: 97 }]), W, H);
+  near(bottomLogo.margins.bottom, 16, 1);
+  // a couple of stray pixels do not count as artwork
+  const noise = makeImage(W, H, [{ x0: 50, y0: 15, x1: 50.5, y1: 15.5 }]);
+  const n = detectSafeMargins(noise, W, H);
+  assert.deepEqual([n.margins.top, n.margins.bottom], [PRINT_FLOOR_PERCENT.top, PRINT_FLOOR_PERCENT.bottom]);
+  // faint anti-aliased art (alpha 64) still counts
+  const faint = makeImage(W, H, [{ x0: 35, y0: 0, x1: 65, y1: 12 }]);
+  for (let i = 3; i < faint.length; i += 4) if (faint[i] > 0) faint[i] = 64;
+  near(detectSafeMargins(faint, W, H).margins.top, 14, 1);
 });
 
 test('bad input does not throw', () => {

@@ -45,10 +45,10 @@ export const hasSideMargins = (raw: unknown): boolean => {
 };
 
 export interface MeasureOptions {
-  /** A pixel counts as artwork when its alpha is at least this (0-255). */
+  /** A pixel counts as artwork when its alpha is above this (0-255). */
   alphaThreshold?: number;
-  /** A row/column counts as solid when at least this share of its sampled pixels is artwork. */
-  solidShare?: number;
+  /** A row/column needs at least this many artwork pixels to count (ignores stray noise pixels). */
+  minPixels?: number;
 }
 
 export interface OverlayIntrusion extends SideMargins {
@@ -59,68 +59,85 @@ export interface OverlayIntrusion extends SideMargins {
 }
 
 /**
- * How far solid artwork reaches in from each edge, in percent of the image size (not padded or clamped).
+ * How far artwork reaches in from each edge, in percent of the image size (not padded or clamped).
  *
- * Rows are judged on the middle 40% of the columns and columns on the middle 40% of the rows, so a top or
- * bottom band is found even when it has a window or lettering cut out, and side borders are not confused
- * by the bands. Scanning goes inward from the edge: the first run of solid rows (it must start close to the
- * edge) is the frame, and gaps of up to 7% of the image inside it (lettering cut-outs, an inner keyline, anti-aliasing) do not end it.
+ * For each edge, every row (top/bottom) or column (left/right) across the WHOLE edge is checked, so small art
+ * such as a flag or logo in one part of the top margin counts. A row/column counts as artwork when it has at
+ * least a few pixels with alpha above ~32. Starting at the edge, the deepest artwork row/column before a clear
+ * gap of 20% of the image is the intrusion, so art that sits a little in from the edge still counts, while art in
+ * the middle of the card does not.
  */
 export function measureOverlayIntrusion(
   data: ArrayLike<number>, width: number, height: number, options: MeasureOptions = {},
 ): OverlayIntrusion {
-  const alphaThreshold = options.alphaThreshold ?? 128;
-  const solidShare = options.solidShare ?? 0.5;
+  const alphaThreshold = options.alphaThreshold ?? 32;
   if (!(width > 0) || !(height > 0) || data.length < width * height * 4) {
     return { top: 0, right: 0, bottom: 0, left: 0, empty: true, opaque: false };
   }
+  const isArt = (i: number) => data[i * 4 + 3] > alphaThreshold;
 
   let opaqueCount = 0;
-  for (let i = 3; i < width * height * 4; i += 4) if (data[i] >= alphaThreshold) opaqueCount += 1;
+  for (let i = 0; i < width * height; i += 1) if (isArt(i)) opaqueCount += 1;
   const total = width * height;
   if (opaqueCount === 0) return { top: 0, right: 0, bottom: 0, left: 0, empty: true, opaque: false };
   if (opaqueCount / total > 0.92) return { top: 0, right: 0, bottom: 0, left: 0, empty: false, opaque: true };
 
-  const x0 = Math.floor(width * 0.3), x1 = Math.max(x0 + 1, Math.ceil(width * 0.7));
-  const y0 = Math.floor(height * 0.3), y1 = Math.max(y0 + 1, Math.ceil(height * 0.7));
-  const rowShare = new Float64Array(height);
-  const colShare = new Float64Array(width);
-  for (let y = 0; y < height; y += 1) {
-    let n = 0;
-    for (let x = x0; x < x1; x += 1) if (data[(y * width + x) * 4 + 3] >= alphaThreshold) n += 1;
-    rowShare[y] = n / (x1 - x0);
-  }
-  for (let x = 0; x < width; x += 1) {
-    let n = 0;
-    for (let y = y0; y < y1; y += 1) if (data[(y * width + x) * 4 + 3] >= alphaThreshold) n += 1;
-    colShare[x] = n / (y1 - y0);
-  }
-
-  /** Depth (percent) of the solid run that starts at index 0 of `profile` (flip for the far edge). */
-  const depth = (profile: ArrayLike<number>, flip: boolean): number => {
-    const n = profile.length;
-    const at = (i: number) => (flip ? profile[n - 1 - i] : profile[i]);
-    const startTolerance = Math.max(2, Math.round(n * 0.03));
-    const gapTolerance = Math.max(2, Math.round(n * 0.07)); // lettering knocked out of a band, or an inner keyline
-    let first = -1;
-    for (let i = 0; i < n; i += 1) if (at(i) >= solidShare) { first = i; break; }
-    if (first < 0 || first > startTolerance) return 0;
-    let last = first;
-    for (let i = first; i < n; i += 1) {
-      if (at(i) >= solidShare) last = i;
-      else if (i - last > gapTolerance) break;
+  /**
+   * Depth (as a fraction 0-1) of the edge artwork along one line of pixels running inward from an edge:
+   * art may start up to 20% in from the edge, and gaps of up to 7% inside it (lettering knocked out, keylines)
+   * do not end it. Returns 0 when the line has no edge artwork. `count` = pixels with enough art to count.
+   */
+  const lineDepth = (art: (i: number) => boolean, n: number, count: number): number => {
+    const leadLimit = Math.max(2, Math.round(n * 0.2));
+    const gapTolerance = Math.max(2, Math.round(n * 0.07));
+    let last = -1;
+    let gap = 0;
+    let found = 0;
+    for (let i = 0; i < n; i += 1) {
+      if (art(i)) {
+        found += 1;
+        if (found >= count || last >= 0) { last = i; gap = 0; }
+        continue;
+      }
+      if (last < 0) found = 0;
+      gap += 1;
+      if (last < 0 ? gap > leadLimit : gap > gapTolerance) break;
     }
-    return ((last + 1) / n) * 100;
+    return last < 0 ? 0 : (last + 1) / n;
+  };
+  const minPixels = (n: number) => options.minPixels ?? Math.max(3, Math.round(n * 0.005));
+
+  const maxOver = (lines: number, depthOf: (line: number) => number): number => {
+    let best = 0;
+    for (let l = 0; l < lines; l += 1) best = Math.max(best, depthOf(l));
+    return best * 100;
   };
 
-  return {
-    top: depth(rowShare, false),
-    bottom: depth(rowShare, true),
-    left: depth(colShare, false),
-    right: depth(colShare, true),
-    empty: false,
-    opaque: false,
-  };
+  const colArt = new Int32Array(width);
+  for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) if (isArt(y * width + x)) colArt[x] += 1;
+  // Left/right: each row is a line. Rows that are (almost) fully covered across the width are horizontal bands
+  // (a top/bottom band or nameplate), not side artwork, so they are not counted for the sides.
+  const rowArt = new Int32Array(height);
+  for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) if (isArt(y * width + x)) rowArt[y] += 1;
+  // Only rows between the top and bottom artwork can hold side artwork: a bottom nameplate that does not span
+  // the full width (or has a hole) must not be read as a deep left/right border.
+  // First pass over the columns that are not side borders, to know where the top/bottom artwork ends.
+  const roughColumn = (cx: number) => colArt[cx] < height * 0.85;
+  const top0 = maxOver(width, cx => (roughColumn(cx) ? lineDepth(i => isArt(i * width + cx), height, minPixels(height)) : 0));
+  const bottom0 = maxOver(width, cx => (roughColumn(cx) ? lineDepth(i => isArt((height - 1 - i) * width + cx), height, minPixels(height)) : 0));
+  const topEnd = Math.round((top0 / 100) * height), bottomStart = height - Math.round((bottom0 / 100) * height);
+  const sideRow = (y: number) => rowArt[y] < width * 0.85 && y >= topEnd && y < bottomStart;
+  const left = maxOver(height, y => (sideRow(y) ? lineDepth(i => isArt(y * width + i), width, minPixels(width)) : 0));
+  const right = maxOver(height, y => (sideRow(y) ? lineDepth(i => isArt(y * width + (width - 1 - i)), width, minPixels(width)) : 0));
+
+  // Top/bottom: each column is a line running down (or up) from the edge.
+  // Columns that are (almost) fully covered are side borders, not top/bottom artwork.
+  const leftEnd = Math.round((left / 100) * width), rightStart = width - Math.round((right / 100) * width);
+  const endColumn = (x: number) => colArt[x] < height * 0.85 && x >= leftEnd && x < rightStart;
+  const top = maxOver(width, x => (endColumn(x) ? lineDepth(i => isArt(i * width + x), height, minPixels(height)) : 0));
+  const bottom = maxOver(width, x => (endColumn(x) ? lineDepth(i => isArt((height - 1 - i) * width + x), height, minPixels(height)) : 0));
+
+  return { top, right, bottom, left, empty: false, opaque: false };
 }
 
 export interface DetectedSafeMargins {
