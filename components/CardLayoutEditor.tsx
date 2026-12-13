@@ -5,7 +5,7 @@ import {
   CARD_BLEED, CARD_CANVAS_H, CARD_CANVAS_W, CARD_SAFE_RECT, DEFAULT_CARD_BACK_PROMPT, DEFAULT_CARD_PROMPT_TEXT,
   MAX_SAFE_MARGIN_PERCENT, MIN_SAFE_MARGIN_PERCENT,
   getCardLayout, setCardLayout, withoutCardLayout,
-  type CardLayoutConfig, type CardSide, type MarginSource, type SideMargins,
+  type CardLayoutConfig, type CardSide, type MarginSource, type SideMargins, appendedSafeArea,
 } from '../lib/cardLayout';
 import { defaultSideMargins, type DetectedSafeMargins } from '../lib/cardSafeArea';
 import { detectOverlayMargins } from '../services/cardOverlayMargins';
@@ -224,6 +224,7 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
           {SOURCE_LABEL[source]}{!url && source === 'default' ? '. Upload an overlay to measure it.' : ''}
           {detectNote[side] && <span className="block text-amber-700">{detectNote[side]}</span>}
         </p>
+        <p className="text-[11px] text-slate-500 mt-2 italic">Added to the end of the {side} prompt: {appendedSafeArea(layout, side)}</p>
       </div>
     );
   };
@@ -256,7 +257,7 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
         <p className="text-[11px] text-slate-500 mt-1">
           The guest's photo and this prompt's style reference images (the same ones the front gets) are sent with the back prompt too. The image model keeps that person's face, so ask for a small headshot rather than a big portrait.
           Variables you can use in the front and back prompts: {variables.map(v => <code key={v} className="mr-1">{'{' + v + '}'}</code>)}
-          <code className="mr-1">{'{safe_area_note}'}</code><code className="mr-1">{'{safe_top}'}</code><code className="mr-1">{'{safe_right}'}</code><code className="mr-1">{'{safe_bottom}'}</code><code>{'{safe_left}'}</code>
+          You do not need any margin variable: the safe-area instruction for each side is added automatically as a separate paragraph at the end of the prompt when the card is made.
         </p>
         <button
           type="button"
@@ -275,7 +276,8 @@ const CardLayoutEditor: React.FC<CardLayoutEditorProps> = ({ fields, onFieldsCha
       <p className="text-[11px] text-slate-500 -mt-2">
         The booth looks at your overlay PNG and measures how far its solid artwork reaches in from each edge (plus a little padding), then tells the AI to keep all text and faces out of those strips.
         Margins are percent of the image height (top, bottom) or width (left, right). Measured margins never go below the print minimum (7% top and bottom, 10% left and right) because of the cut line, the paper edge and the 2:3 to 7:10 trim.
-        Change any number by hand if you like (it then shows "set by hand"), or press Re-detect after editing the PNG. Use {'{safe_area_note}'} in a prompt for the full per-side sentence; if a prompt has no safe-area variable, the sentence is added automatically.
+        Change any number by hand if you like (it then shows "set by hand"), or press Re-detect after editing the PNG.
+        At generation the booth always adds the margins as their own paragraph at the end of the front and back prompts, so you never need to put them in the prompt text. Older margin placeholders such as {'{safe_margin}'} are removed automatically.
       </p>
 
       <p className="text-xs text-slate-600">

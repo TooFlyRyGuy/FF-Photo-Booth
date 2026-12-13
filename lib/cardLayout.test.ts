@@ -4,7 +4,8 @@ import {
   CARD_BLEED, CARD_CANVAS_H, CARD_CANVAS_W, CARD_H, CARD_SAFE_RECT, CARD_W, CUT_SAFE, CUT_Y, EDGE_SAFE,
   DEFAULT_CARD_BACK_PROMPT, DEFAULT_CARD_LAYOUT, DEFAULT_CARD_PROMPT_TEXT, PAPER_H, PAPER_W, PAPER_X, PAPER_Y,
   SHEET_H, SHEET_W,
-  buildCardPrompt, cardCreditCost, cardCropInfo, cardPointToSheet, cardPromptVariables, cardValuesFromAnswers,
+  appendedSafeArea, safeAreaNote, stripOldSafePlaceholders,
+  buildCardPrompt, cardCreditCost, cardCropInfo, cardPointToSheet, cardValuesFromAnswers,
   clampFieldAnswer, coverCrop, creditMultiplierForModes, cutEdgeForSide, defaultCardFields, getCardLayout, halfClip,
   halfRect, isCardLayoutField, normalizeCardLayout, sanitizeCardText, setCardLayout, sheetTransform, withoutCardLayout,
 } from './cardLayout.ts';
@@ -118,13 +119,13 @@ test('there is no app-drawn text left in the layout: no slots, no text positions
   assert.equal(layout.version, 2);
 });
 
-test('default prompts use the guest fields, a safe area, and the back asks for a small headshot', () => {
+test('default prompts use the guest fields, and the back asks for a small headshot', () => {
   for (const name of ['player_name', 'team', 'position', 'jersey_number']) {
     assert.ok(DEFAULT_CARD_PROMPT_TEXT.includes('{' + name + '}'), 'front ' + name);
     assert.ok(DEFAULT_CARD_BACK_PROMPT.includes('{' + name + '}'), 'back ' + name);
   }
-  assert.match(DEFAULT_CARD_PROMPT_TEXT, /\{safe_area_note\}/);
-  assert.match(DEFAULT_CARD_BACK_PROMPT, /\{safe_area_note\}/);
+  // defaults carry no margin placeholders: the margins are appended at generation time
+  for (const p of [DEFAULT_CARD_PROMPT_TEXT, DEFAULT_CARD_BACK_PROMPT]) assert.equal(/safe|bottom_band/.test(p), false, p);
   assert.match(DEFAULT_CARD_BACK_PROMPT, /small round headshot/);
   assert.match(DEFAULT_CARD_BACK_PROMPT, /Image 1/);
   // both prompts tell the model what to do with the style reference image(s)
@@ -145,32 +146,39 @@ test('buildCardPrompt fills guest values into BOTH prompts and injects the per-s
   assert.match(front, /at least 8% of the image height down from the top edge, 27% of the image height up from the bottom edge, 12% of the image width in from the left edge and 11% of the image width in from the right edge/);
   assert.match(back, /at least 15% of the image height down from the top edge, 9% of the image height up from the bottom edge, 10% of the image width in from the left edge and 10% of the image width in from the right edge/);
   assert.equal(front.match(/SAFE AREA/g)?.length, 1);
+  assert.equal(back.match(/SAFE AREA/g)?.length, 1);
+  assert.ok(front.endsWith('\n\n' + safeAreaNote(layout.frontMargins)));
+  assert.ok(back.endsWith('\n\n' + safeAreaNote(layout.backMargins)));
+  assert.doesNotMatch(front, /15% of the image height down/);
   assert.ok(back.includes('#7'));
   assert.ok(front.includes('"Jordan Rivera"'));
 });
 
-test('per-side variables work, margins are clamped, and a prompt with no safe-area variable still gets the sentence', () => {
+test('the safe-area paragraph is appended once at the end, with each side\'s own margins, and margins are clamped', () => {
   const layout = { frontMargins: { top: 12, right: 9, bottom: 20, left: 8 }, backMargins: { top: 1, right: 99, bottom: 10, left: 10 } };
-  const vars = cardPromptVariables(layout, 'front');
-  assert.deepEqual([vars.safe_top, vars.safe_right, vars.safe_bottom, vars.safe_left], ['12%', '9%', '20%', '8%']);
-  assert.equal(vars.safe_margin, '20%'); // old prompts: the largest side
-  assert.equal(vars.bottom_band_note, '');
-  const back = cardPromptVariables(layout, 'back');
-  assert.equal(back.safe_top, '4%');
-  assert.equal(back.safe_right, '40%');
-  const custom = buildCardPrompt('A card for {player_name}.', { player_name: 'Sam' }, layout, 'front');
-  assert.match(custom, /^A card for Sam\. SAFE AREA: .*12% of the image height down from the top edge.*8% of the image width in from the left edge/);
-  const own = buildCardPrompt('Keep {safe_top} at the top and {safe_bottom} at the bottom.', {}, layout, 'front');
-  assert.equal(own, 'Keep 12% at the top and 20% at the bottom.');
-  const old = buildCardPrompt('Keep {safe_margin} clear. {bottom_band_note}', {}, layout, 'front');
-  assert.equal(old, 'Keep 20% clear.');
+  const front = buildCardPrompt('A card for {player_name}.', { player_name: 'Sam' }, layout, 'front');
+  assert.equal(front, 'A card for Sam.\n\n' + safeAreaNote(layout.frontMargins));
+  const back = buildCardPrompt('Back card.', {}, layout, 'back');
+  assert.ok(back.startsWith('Back card.\n\nSAFE AREA:'));
+  assert.match(back, /at least 4% of the image height down from the top edge/); // clamped from 1
+  assert.match(back, /40% of the image width in from the right edge/); // clamped from 99
+  assert.equal(appendedSafeArea(layout, 'back'), safeAreaNote(layout.backMargins));
+  assert.equal(buildCardPrompt('', {}, layout, 'front'), safeAreaNote(layout.frontMargins));
 });
 
-test('front and back use their own margins', () => {
-  const layout = { frontMargins: { top: 5, right: 5, bottom: 30, left: 5 }, backMargins: { top: 14, right: 6, bottom: 6, left: 6 } };
-  assert.match(buildCardPrompt('x', {}, layout, 'front'), /30% of the image height up from the bottom/);
-  assert.match(buildCardPrompt('x', {}, layout, 'back'), /14% of the image height down from the top/);
-  assert.doesNotMatch(buildCardPrompt('x', {}, layout, 'back'), /30%/);
+test('old margin placeholders inside a prompt are removed so the instruction is not duplicated', () => {
+  const layout = { frontMargins: { top: 8, right: 11, bottom: 27, left: 12 }, backMargins: { top: 15, right: 10, bottom: 9, left: 10 } };
+  const oldFront = 'Card for {player_name}.  SAFE AREA: keep content at least {safe_margin} away. {bottom_band_note}Do not draw a frame.';
+  const out = buildCardPrompt(oldFront, { player_name: 'Sam' }, layout, 'front');
+  assert.equal(/\{(safe_area_note|safe_margin|safe_top|safe_right|safe_bottom|safe_left|bottom_band_note)\}/.test(out), false);
+  assert.ok(out.startsWith('Card for Sam. SAFE AREA: keep content at least away. Do not draw a frame.\n\n'), out);
+  assert.equal(out.match(/SAFE AREA: a card frame covers/g)?.length, 1);
+  assert.ok(out.endsWith(safeAreaNote(layout.frontMargins)));
+  assert.equal(stripOldSafePlaceholders('Line one {safe_area_note}\n\n\n\nLine {safe_top} two {safe_left} .'), 'Line one\n\nLine two.');
+  const v2Default = 'Art. {safe_area_note} Do not draw a card border or frame of your own.';
+  assert.equal(stripOldSafePlaceholders(v2Default), 'Art. Do not draw a card border or frame of your own.');
+  // guest answers are never re-scanned for placeholders
+  assert.ok(buildCardPrompt('Name: {player_name}', { player_name: '{safe_margin}' }, layout, 'front').startsWith('Name: {safe_margin}'));
 });
 
 test('guest answers are cleaned and clamped before they reach the prompts', () => {
