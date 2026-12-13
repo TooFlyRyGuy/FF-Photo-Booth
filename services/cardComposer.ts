@@ -5,7 +5,8 @@
 
 import {
   CARD_BLEED, CARD_CANVAS_H, CARD_CANVAS_W, CARD_H, CARD_SAFE_RECT, CARD_W, CUT_Y, PAPER_H, PAPER_W, PAPER_X, PAPER_Y,
-  SHEET_H, SHEET_W, coverCrop, halfClip, sheetTransform,
+  SHEET_H, SHEET_W, halfClip, sheetTransform,
+  artFitInTrim,
   type CardLayoutConfig, type CardSide,
 } from '../lib/cardLayout.ts';
 
@@ -33,6 +34,11 @@ export interface TradingCardInput {
   frontOverlayUrl?: string | null;
   /** Draw cut line and safe-area guides (admin preview / test sheet only, never on a guest print). */
   guides?: boolean;
+  /**
+   * Draw the built-in placeholder frame when no overlay is uploaded. Off by default, so guest cards show the AI art
+   * edge to edge (the AI draws its own card border). Only the admin preview / sample sheet turns it on.
+   */
+  placeholderFrame?: boolean;
 }
 
 export interface TradingCardCanvases {
@@ -51,7 +57,7 @@ const ctx2d = (canvas: CardCanvas): CanvasRenderingContext2D => {
 // Trim coordinates -> card canvas coordinates.
 const B = CARD_BLEED;
 
-/** Built-in placeholder frame (used until a front overlay / back template PNG is uploaded). No text. */
+/** Built-in placeholder frame for the admin preview / sample sheet only (never on guest cards). No text. */
 function drawPlaceholderFrame(ctx: CanvasRenderingContext2D, layout: CardLayoutConfig, side: CardSide) {
   const border = 30;
   ctx.fillStyle = side === 'front' ? layout.borderColor : layout.primaryColor;
@@ -80,14 +86,55 @@ async function loadOverlay(env: CardCanvasEnv, src: string | null | undefined): 
   try {
     return await env.loadImage(src);
   } catch (err) {
-    console.warn('Trading card overlay failed to load, using the placeholder instead:', src.slice(0, 80), err);
+    console.warn('Trading card overlay failed to load, drawing the art without it:', src.slice(0, 80), err);
     return null;
   }
 }
 
 /**
- * One side of the card on a CARD_CANVAS_W x CARD_CANVAS_H canvas (trim + bleed): the AI image cover-cropped
- * to the card shape, with the overlay PNG (or the built-in placeholder frame) on top.
+ * Draw the AI image so that ALL of it lands inside the trim (the part that is kept after cutting), undistorted:
+ * scaled to fit the trim, centred, with the leftover strips and the bleed filled by stretching the art's own
+ * edge pixels outward (so an edge border just continues). Nothing of the AI image (including a border it drew at its edges) is cropped or hidden in the bleed.
+ */
+export function drawArtFitted(env: CardCanvasEnv, ctx: CanvasRenderingContext2D, art: CardImage) {
+  const fit = artFitInTrim(art.width, art.height);
+  // The art alone on its own canvas, so the mirrored strips can be copied from it.
+  const layer = env.createCanvas(CARD_CANVAS_W, CARD_CANVAS_H);
+  const lctx = ctx2d(layer);
+  lctx.drawImage(art, fit.x, fit.y, fit.w, fit.h);
+  // Copy exact edge pixels: smoothing would blend them with the empty (transparent) canvas beside the art.
+  lctx.imageSmoothingEnabled = false;
+  // Whole pixels, rounded inward, so every strip boundary is a clean pixel edge.
+  const L = Math.ceil(fit.x), T = Math.ceil(fit.y), R = Math.floor(fit.x + fit.w), Bt = Math.floor(fit.y + fit.h);
+  // Fill a strip by stretching the single row/column of art pixels next to it (the art's outer edge colour),
+  // so a border the AI drew at its edge simply continues outward instead of being mirrored into a double border.
+  const stretch = (sx: number, sy: number, sw: number, sh: number, dx: number, dy: number, dw: number, dh: number) => {
+    if (dw <= 0.01 || dh <= 0.01) return;
+    lctx.drawImage(layer as unknown as CanvasImageSource, sx, sy, sw, sh, dx, dy, dw, dh);
+  };
+  const px = 1;
+  // Left/right strips beside the art, then any top/bottom strip (only for art wider than the trim).
+  const leftGap = L - B, rightGap = CARD_CANVAS_W - B - R;
+  // Cover the rounded-off slivers between the art and the strips.
+  if (fit.x < L) stretch(L, T, px, Bt - T, fit.x, T, L - fit.x, Bt - T);
+  if (fit.x + fit.w > R) stretch(R - px, T, px, Bt - T, R, T, fit.x + fit.w - R, Bt - T);
+  stretch(L, T, px, Bt - T, B, T, leftGap, Bt - T);
+  stretch(R - px, T, px, Bt - T, R, T, rightGap, Bt - T);
+  const topGap = T - B, bottomGap = CARD_CANVAS_H - B - Bt;
+  stretch(B, T, CARD_W, px, B, B, CARD_W, topGap);
+  stretch(B, Bt - px, CARD_W, px, B, Bt, CARD_W, bottomGap);
+  // Bleed: continue the trim's outer pixels outward (top/bottom across the trim width, then left/right full height, corners included).
+  stretch(B, B, CARD_W, px, B, 0, CARD_W, B);
+  stretch(B, CARD_CANVAS_H - B - px, CARD_W, px, B, CARD_CANVAS_H - B, CARD_W, B);
+  stretch(B, 0, px, CARD_CANVAS_H, 0, 0, B, CARD_CANVAS_H);
+  stretch(CARD_CANVAS_W - B - px, 0, px, CARD_CANVAS_H, CARD_CANVAS_W - B, 0, B, CARD_CANVAS_H);
+  ctx.drawImage(layer as unknown as CanvasImageSource, 0, 0);
+}
+
+/**
+ * One side of the card on a CARD_CANVAS_W x CARD_CANVAS_H canvas (trim + bleed): the whole AI image fitted inside
+ * the trim with its edge pixels stretched into the rest, and the overlay PNG on top when one is uploaded. Without an
+ * overlay nothing is drawn over the art, unless placeholderFrame is set (admin preview / sample sheet only).
  */
 export async function drawCardSide(env: CardCanvasEnv, side: CardSide, input: TradingCardInput): Promise<CardCanvas> {
   const canvas = env.createCanvas(CARD_CANVAS_W, CARD_CANVAS_H);
@@ -96,14 +143,11 @@ export async function drawCardSide(env: CardCanvasEnv, side: CardSide, input: Tr
   ctx.fillStyle = side === 'front' ? layout.primaryColor : '#f4ecd8';
   ctx.fillRect(0, 0, CARD_CANVAS_W, CARD_CANVAS_H);
   const art = await loadArt(env, side === 'front' ? input.frontArt : input.backArt);
-  if (art) {
-    const c = coverCrop(art.width, art.height, CARD_CANVAS_W, CARD_CANVAS_H);
-    ctx.drawImage(art, c.sx, c.sy, c.sw, c.sh, 0, 0, CARD_CANVAS_W, CARD_CANVAS_H);
-  }
+  if (art && art.width > 0 && art.height > 0) drawArtFitted(env, ctx, art);
   const overlaySrc = side === 'front' ? (input.frontOverlayUrl || layout.frontOverlayUrl) : layout.backTemplateUrl;
   const overlay = await loadOverlay(env, overlaySrc);
   if (overlay) ctx.drawImage(overlay, 0, 0, CARD_CANVAS_W, CARD_CANVAS_H);
-  else drawPlaceholderFrame(ctx, layout, side);
+  else if (input.placeholderFrame === true && !art) drawPlaceholderFrame(ctx, layout, side);
   if (input.guides) drawCardGuides(ctx);
   return canvas;
 }
@@ -153,7 +197,7 @@ export function composeCardSheet(env: CardCanvasEnv, front: CardCanvas, back: Ca
   return sheet;
 }
 
-/** What the guest sees and shares: front and back side by side, upright, trimmed. */
+/** What the guest sees and shares: front and back side by side, upright, trimmed. The white is only the background around the cards. */
 export function composeCardPreview(env: CardCanvasEnv, front: CardCanvas, back: CardCanvas): CardCanvas {
   const gap = 60;
   const margin = 50;

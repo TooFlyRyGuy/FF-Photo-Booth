@@ -5,6 +5,7 @@ import {
   DEFAULT_CARD_BACK_PROMPT, DEFAULT_CARD_LAYOUT, DEFAULT_CARD_PROMPT_TEXT, PAPER_H, PAPER_W, PAPER_X, PAPER_Y,
   SHEET_H, SHEET_W,
   appendedSafeArea, safeAreaNote, stripOldSafePlaceholders,
+  artFitInTrim,
   buildCardPrompt, cardCreditCost, cardCropInfo, cardPointToSheet, cardValuesFromAnswers,
   clampFieldAnswer, coverCrop, creditMultiplierForModes, cutEdgeForSide, defaultCardFields, getCardLayout, halfClip,
   halfRect, isCardLayoutField, normalizeCardLayout, sanitizeCardText, setCardLayout, sheetTransform, withoutCardLayout,
@@ -83,6 +84,22 @@ test('guide safe rect keeps 0.25in from the cut line and 0.125in from the paper 
       assert.ok(Math.abs(p.y - CUT_Y) >= CUT_SAFE, side + ' ' + x);
     }
   }
+});
+
+test('artFitInTrim puts the whole 2:3 AI image inside the trim, undistorted and centred (nothing cropped, nothing in the bleed)', () => {
+  for (const [w, h] of [[848, 1264], [1696, 2528], [1024, 1536]]) {
+    const f = artFitInTrim(w, h);
+    near(f.w / f.h, w / h);
+    assert.ok(f.x >= CARD_BLEED - 1e-9 && f.y >= CARD_BLEED - 1e-9, 'inside trim top/left');
+    assert.ok(f.x + f.w <= CARD_CANVAS_W - CARD_BLEED + 1e-9 && f.y + f.h <= CARD_CANVAS_H - CARD_BLEED + 1e-9, 'inside trim bottom/right');
+    near(f.x - CARD_BLEED, CARD_CANVAS_W - CARD_BLEED - (f.x + f.w)); // centred
+    near(f.h, CARD_H); // 2:3 is narrower than the trim, so it fits by height
+    assert.ok(f.w < CARD_W && CARD_W - f.w < 60, 'small side slack ' + (CARD_W - f.w));
+  }
+  // art wider than the trim fits by width and leaves top/bottom slack instead
+  const wide = artFitInTrim(1500, 1500);
+  near(wide.w, CARD_W);
+  assert.ok(wide.h < CARD_H);
 });
 
 test('coverCrop centres a 2:3 AI image into the 7:10 card without distortion', () => {

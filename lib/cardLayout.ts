@@ -341,6 +341,17 @@ export function cardCropInfo(aiW: number, aiH: number): { cropTopBottomFraction:
   return { cropTopBottomFraction: 1 - c.sh / aiH };
 }
 
+/**
+ * Where the whole AI image goes on the card canvas so that all of it (its own border included) is inside the
+ * trim: scaled to fit the trim rectangle without distortion, centred. Leftover strips are filled by mirroring.
+ */
+export function artFitInTrim(srcW: number, srcH: number): Rect {
+  const scale = Math.min(CARD_W / srcW, CARD_H / srcH);
+  const w = srcW * scale;
+  const h = srcH * scale;
+  return { x: CARD_BLEED + (CARD_W - w) / 2, y: CARD_BLEED + (CARD_H - h) / 2, w, h };
+}
+
 /** The half of the paper each side prints on (sheet px). Front = top, back = bottom. */
 export function halfRect(side: CardSide): Rect {
   return { x: PAPER_X, y: side === 'front' ? PAPER_Y : CUT_Y, w: PAPER_W, h: PAPER_H / 2 };
