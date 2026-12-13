@@ -2884,6 +2884,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                       {[
                         { key: 'photo', label: 'Photo' },
                         { key: 'sticker', label: 'Sticker' },
+                        { key: 'card', label: 'Trading card' },
                         { key: 'video', label: 'Video (coming soon)' },
                       ].map(mode => {
                         const currentModes = editingEvent.enabledModes || ['photo'];
@@ -2914,6 +2915,17 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                         );
                       })}
                     </div>
+                    {(editingEvent.enabledModes || []).includes('card') && (
+                      <p className="mt-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                        Trading card mode prints the front and back on one 5×7 sheet that the DNP printer cuts into two 3.5×5 cards, using this event's print delivery and copy settings.{' '}
+                        {editingEvent.printEnabled !== true
+                          ? 'Turn on printing under Printing and set Print size to 5×7 to print cards.'
+                          : editingEvent.printPaperSize !== '5x7'
+                            ? <strong>Set Print size to 5×7 under Printing (it is {editingEvent.printPaperSize || '4x6'} now).</strong>
+                            : 'Print size is 5×7.'}{' '}
+                        Card prompts use their own card layout, so the event overlay is not applied to cards.
+                      </p>
+                    )}
                   </div>
                 </div>
               </CollapsibleSection>

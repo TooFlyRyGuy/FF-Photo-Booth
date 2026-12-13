@@ -22,6 +22,8 @@ import { cutForPaperSize, printEnqueueDecision, readEventPrintSettings, shouldAu
 import { smugmugDirectImageUrl } from '../lib/smugmugImage';
 import { isValidGuestEmail, queuedSendChannels, sentDeliveryMessageKey } from '../lib/kioskSend';
 import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStationService';
+import { CARD_AI_ASPECT, cardValuesFromAnswers, clampFieldAnswer, getCardLayout, isCardPrompt } from '../lib/cardLayout';
+import { renderTradingCard } from '../services/cardComposer';
 import { getTimezoneAbbreviation } from '../services/timezoneService';
 import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingCountdownShouldTick, sharingTimeoutSeconds, showSharingCountdown, showStartOverControls, THANK_YOU_HOLD_SECONDS, type SharingLayout } from '../lib/sharingScreen';
 import { canRestoreRecentPhoto, recentPhotoRemainingMs, snapshotRecentKioskPhoto, type RecentKioskPhoto } from '../lib/recentKioskPhotos';
@@ -328,6 +330,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
   const enabledModes = (event.enabledModes && event.enabledModes.length > 0) ? event.enabledModes : ['photo'];
   const isStickerMode = selectedMode === 'sticker' || selectedPrompt?.mode === 'sticker';
+  // Trading card mode: the card prompt's fields and layout drive a front + back card printed on one 5x7.
+  const isCardMode = isCardPrompt(selectedPrompt);
 
   const applyPromptRoute = (route: ReturnType<typeof routeAfterGuestContinues<Prompt>>) => {
     if (route.mode) setSelectedMode(route.mode);
@@ -673,9 +677,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       let referenceImages = selectedPrompt.referenceImages;
 
       let finalPromptText = selectedPrompt.promptText;
+      // Kept for trading cards: the card text is drawn from the same values the prompt used.
+      let resolvedFieldValues: Record<string, string> = { ...guestAnswers };
       if (selectedPrompt.customFields && selectedPrompt.customFields.length > 0) {
         setUploadProgress(t('kiosk.personalizingPrompt'));
         const resolved = await resolveCustomFields(selectedPrompt.customFields, guestAnswers);
+        resolvedFieldValues = resolved;
         finalPromptText = substitutePromptVariables(selectedPrompt.promptText, resolved);
       }
 
@@ -694,7 +701,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         uploadedImageUrl,
         finalPromptText,
         referenceImageUrl,
-        event.aspectRatio,
+        isCardMode ? CARD_AI_ASPECT : event.aspectRatio,
         selectedPrompt.geminiModel || event.geminiModel || undefined,
         event.imageResolution || globalSettings.geminiResolution,
         referenceImages,
@@ -720,7 +727,22 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
       // 3. Apply overlay: the prompt's own overlay (custom), none, or the event overlay (default).
       // Sticker mode never gets an overlay — stickers must remain transparent.
-      const promptOverlayUrl = resolveOverlayForPrompt(event, selectedPrompt, isStickerMode);
+      // Trading cards skip the regular overlay: the card renderer draws the front frame (the prompt's own
+      // overlay for this event if it has one, else the card layout's front overlay, else a built-in
+      // placeholder), the back template, the guest's text, and the 5x7 print sheet.
+      const promptOverlayUrl = isCardMode ? null : resolveOverlayForPrompt(event, selectedPrompt, isStickerMode);
+      let cardPrintSheet: string | null = null;
+      if (isCardMode) {
+        setUploadProgress(t('kiosk.applyingFinishingTouches'));
+        const card = await renderTradingCard({
+          layout: getCardLayout(selectedPrompt.customFields),
+          values: cardValuesFromAnswers(selectedPrompt.customFields, resolvedFieldValues),
+          frontArt: genImage,
+          frontOverlayUrl: selectedPrompt.eventOverlayMode === 'custom' ? selectedPrompt.eventOverlayUrl || null : null,
+        });
+        genImage = card.previewDataUrl;
+        cardPrintSheet = card.sheetDataUrl;
+      }
       if (promptOverlayUrl) {
         setUploadProgress(t('kiosk.applyingFinishingTouches'));
         // The overlay comes from memory (loaded at kiosk start). Try a few times before giving up so a
@@ -850,9 +872,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           try {
             printableUrl = await retryAsync(() => resolvePrintableImageUrl({
               printEnabled: true,
-              overlayApplied: !!promptOverlayUrl,
-              compositedImage: finalComposite,
-              existingHttpsUrl: compositedHttpsUrl,
+              overlayApplied: !!promptOverlayUrl || !!cardPrintSheet,
+              // Trading cards print the 1548x2138 two-up sheet, never the on-screen preview.
+              compositedImage: cardPrintSheet ?? finalComposite,
+              existingHttpsUrl: cardPrintSheet ? null : compositedHttpsUrl,
               cleanHttpsUrl: bucketUrl,
               eventId: event.id,
             }), { isSuccess: (url) => !!url });
@@ -2321,8 +2344,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     const modeCards = [
       { key: 'photo', label: 'Photo', icon: '\u{1F4F7}', desc: 'AI-enhanced photos', enabled: enabledModes.includes('photo') },
       { key: 'sticker', label: 'Sticker', icon: '\u{1F389}', desc: 'Die-cut stickers with transparent background', enabled: enabledModes.includes('sticker') },
+      { key: 'card', label: 'Trading Card', icon: '\u{26BE}', desc: 'Your own AI baseball card', enabled: enabledModes.includes('card') },
       { key: 'video', label: 'Video', icon: '\u{1F3AC}', desc: 'Coming soon', enabled: false },
-    ];
+    // The card tile only shows on events with Trading card on, and then replaces the "coming soon" video tile.
+    ].filter(card => (card.key === 'card' ? card.enabled : !(card.key === 'video' && enabledModes.includes('card'))));
 
     const handleModeSelect = (modeKey: string) => {
       applyPromptRoute(routeAfterModeSelected({
@@ -2456,7 +2481,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     type="text"
                     value={guestAnswers[field.placeholder] || ''}
                     onChange={e => {
-                      setGuestAnswers({ ...guestAnswers, [field.placeholder]: e.target.value });
+                      setGuestAnswers({ ...guestAnswers, [field.placeholder]: clampFieldAnswer(field, e.target.value) });
                       if (customizeErrors[field.placeholder]) {
                         setCustomizeErrors({ ...customizeErrors, [field.placeholder]: false });
                       }
@@ -2468,7 +2493,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   <textarea
                     value={guestAnswers[field.placeholder] || ''}
                     onChange={e => {
-                      setGuestAnswers({ ...guestAnswers, [field.placeholder]: e.target.value });
+                      setGuestAnswers({ ...guestAnswers, [field.placeholder]: clampFieldAnswer(field, e.target.value) });
                       if (customizeErrors[field.placeholder]) {
                         setCustomizeErrors({ ...customizeErrors, [field.placeholder]: false });
                       }
@@ -2482,7 +2507,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     type="number"
                     value={guestAnswers[field.placeholder] || ''}
                     onChange={e => {
-                      setGuestAnswers({ ...guestAnswers, [field.placeholder]: e.target.value });
+                      setGuestAnswers({ ...guestAnswers, [field.placeholder]: clampFieldAnswer(field, e.target.value) });
                       if (customizeErrors[field.placeholder]) {
                         setCustomizeErrors({ ...customizeErrors, [field.placeholder]: false });
                       }
@@ -2495,7 +2520,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   <select
                     value={guestAnswers[field.placeholder] || ''}
                     onChange={e => {
-                      setGuestAnswers({ ...guestAnswers, [field.placeholder]: e.target.value });
+                      setGuestAnswers({ ...guestAnswers, [field.placeholder]: clampFieldAnswer(field, e.target.value) });
                       if (customizeErrors[field.placeholder]) {
                         setCustomizeErrors({ ...customizeErrors, [field.placeholder]: false });
                       }
@@ -2528,7 +2553,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                       type="text"
                       value={guestAnswers[field.placeholder] || ''}
                       onChange={e => {
-                        setGuestAnswers({ ...guestAnswers, [field.placeholder]: e.target.value });
+                        setGuestAnswers({ ...guestAnswers, [field.placeholder]: clampFieldAnswer(field, e.target.value) });
                         if (customizeErrors[field.placeholder]) {
                           setCustomizeErrors({ ...customizeErrors, [field.placeholder]: false });
                         }
