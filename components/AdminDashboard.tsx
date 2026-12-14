@@ -730,6 +730,8 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       timezone: defaultTz,
       sharingScreenTimeout: 30,
       hideSkipStartOver: false,
+      // New events default to Latest (Nano Banana 3).
+      geminiModel: 'latest',
     });
     draftEventIdRef.current = generateEventId();
     setEmailTestBaseline({ name: '', subject: '', body: '' });
@@ -1089,6 +1091,8 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       promptText: 'Add your AI prompt text here',
       category: 'Custom',
       previewImage: 'https://via.placeholder.com/400x300?text=Add+Preview+Image',
+      // New prompts default to Latest (Nano Banana 3).
+      geminiModel: 'latest',
     };
 
     try {
@@ -2199,7 +2203,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                       )}
                     </select>
                     <p className="text-xs text-slate-500">
-                      Account default saves no model and uses Global Settings. Latest uses Nano Banana 2.1 when a photo is generated.
+                      Account default saves no model and uses Global Settings. Latest uses Nano Banana 3 when a photo is generated.
                     </p>
                   </div>
                 </div>

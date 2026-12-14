@@ -686,7 +686,7 @@ const Settings: React.FC<SettingsProps> = ({
                   )}
                 </select>
                 <p className="text-xs text-slate-600 mt-2">
-                  Select which Gemini model to use for AI image generation. Latest uses Nano Banana 2.1. An event can override this.
+                  Select which Gemini model to use for AI image generation. Latest uses Nano Banana 3. An event can override this.
                 </p>
               </div>
 
