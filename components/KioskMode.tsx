@@ -2388,14 +2388,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       <div className="h-[100dvh] w-full bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 flex flex-col p-4 md:p-8 overflow-hidden">
         <h2 className="text-2xl md:text-4xl font-display text-slate-900 mb-4 md:mb-6 text-center flex-shrink-0">Choose Your Mode</h2>
 
-        <div className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 pb-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 md:gap-8 w-full max-w-4xl mx-auto justify-items-center">
+        {/* Compact cards: icon-left rows on phones, compact tiles in a grid on wider screens, sized to the screen so every mode fits without scrolling. */}
+        <div className="flex-1 min-h-0 pb-2 flex items-center justify-center">
+          <div className={`grid grid-cols-1 ${modeCards.length >= 4 ? 'sm:grid-cols-2 sm:max-w-2xl' : 'sm:grid-cols-3 sm:max-w-4xl'} auto-rows-fr gap-3 sm:gap-6 w-full mx-auto max-h-full`}>
             {modeCards.map(card => (
               <button
                 key={card.key}
                 onClick={() => card.enabled && handleModeSelect(card.key)}
                 disabled={!card.enabled}
-                className={`relative group rounded-2xl overflow-hidden border-2 transition-all transform w-full max-w-[300px] aspect-square flex flex-col items-center justify-center gap-3 p-6 ${
+                className={`relative group rounded-2xl overflow-hidden border-2 transition-all transform w-full mx-auto max-w-md sm:max-w-[300px] min-h-[64px] max-h-[7.5rem] sm:max-h-[15rem] flex flex-row sm:flex-col items-center justify-start sm:justify-center text-left sm:text-center gap-4 sm:gap-2 px-5 py-2 sm:p-4 ${
                   card.enabled
                     ? 'border-slate-300 hover:scale-105 active:scale-95 cursor-pointer'
                     : 'border-slate-200 cursor-not-allowed opacity-60'
@@ -2404,11 +2405,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                 onMouseEnter={(e) => { if (card.enabled) e.currentTarget.style.borderColor = colors.accent; }}
                 onMouseLeave={(e) => { if (card.enabled) e.currentTarget.style.borderColor = '#cbd5e1'; }}
               >
-                <span className="text-5xl md:text-6xl">{card.icon}</span>
-                <h3 className="text-xl md:text-2xl font-bold text-slate-900">{card.label}</h3>
-                <p className="text-sm md:text-base text-slate-600 text-center">{card.desc}</p>
+                <span className="text-4xl sm:text-5xl flex-shrink-0 leading-none">{card.icon}</span>
+                <span className="flex flex-col min-w-0 sm:items-center">
+                  <h3 className="text-lg sm:text-2xl font-bold text-slate-900 leading-tight">{card.label}</h3>
+                  <p className="text-sm sm:text-base text-slate-600 leading-snug">{card.desc}</p>
+                </span>
                 {!card.enabled && (
-                  <span className="absolute top-3 right-3 bg-slate-200 text-slate-600 text-xs font-semibold px-2 py-1 rounded-full">Soon</span>
+                  <span className="absolute top-2 right-3 bg-slate-200 text-slate-600 text-xs font-semibold px-2 py-1 rounded-full">Soon</span>
                 )}
               </button>
             ))}
