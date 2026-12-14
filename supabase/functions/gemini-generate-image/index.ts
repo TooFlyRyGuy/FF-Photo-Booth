@@ -305,13 +305,14 @@ Deno.serve(async (req: Request) => {
     };
 
     const NANO_BANANA_21 = 'gemini-nano-banana-2.1';
+    const NANO_BANANA_3 = 'gemini-nano-banana-3';
     const NANO_BANANA_2 = 'gemini-3.1-flash-image';
 
     const normalizeModelName = (name: string | null | undefined): string | null => {
       if (name == null) return null;
       const trimmed = String(name).trim();
       if (!trimmed) return null;
-      if (trimmed.toLowerCase() === 'latest') return NANO_BANANA_21;
+      if (trimmed.toLowerCase() === 'latest') return NANO_BANANA_3;
       return trimmed;
     };
 
