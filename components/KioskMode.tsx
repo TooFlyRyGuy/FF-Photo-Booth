@@ -2544,6 +2544,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                       if (customizeErrors[field.placeholder]) {
                         setCustomizeErrors({ ...customizeErrors, [field.placeholder]: false });
                       }
+                      if (aiExpandErrors[field.placeholder]) {
+                        setAiExpandErrors({ ...aiExpandErrors, [field.placeholder]: false });
+                      }
                     }}
                     className={`w-full px-4 py-3 border-2 rounded-lg text-base focus:outline-none focus:border-green-700 ${customizeErrors[field.placeholder] ? 'border-red-400 bg-red-50' : 'border-slate-300'}`}
                   />
@@ -2556,18 +2559,25 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                       if (customizeErrors[field.placeholder]) {
                         setCustomizeErrors({ ...customizeErrors, [field.placeholder]: false });
                       }
+                      if (aiExpandErrors[field.placeholder]) {
+                        setAiExpandErrors({ ...aiExpandErrors, [field.placeholder]: false });
+                      }
                     }}
                     rows={3}
                     className={`w-full px-4 py-3 border-2 rounded-lg text-base focus:outline-none focus:border-green-700 ${customizeErrors[field.placeholder] ? 'border-red-400 bg-red-50' : 'border-slate-300'}`}
                   />
                 )}
                 {field.aiGenerated && (field.type === 'text' || field.type === 'textarea') && (
-                  <div className="mt-2">
+                  <div className="mt-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2.5">
+                    <p className="text-xs md:text-sm text-slate-600 leading-relaxed">
+                      <Sparkles size={13} className="inline-block mr-1.5 -mt-0.5 text-amber-500" />
+                      {t('kiosk.aiExpandHint')}
+                    </p>
                     <button
                       type="button"
                       onClick={() => handleExpandWithAi(field)}
                       disabled={aiExpandingField !== null}
-                      className="inline-flex items-center gap-1.5 bg-white/80 backdrop-blur-sm border border-slate-200 shadow-sm rounded-full text-slate-600 hover:text-slate-900 hover:bg-white text-xs md:text-sm font-medium px-4 py-2.5 min-h-[44px] transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                      className="mt-2 inline-flex items-center gap-1.5 bg-white/80 backdrop-blur-sm border border-slate-200 shadow-sm rounded-full text-slate-600 hover:text-slate-900 hover:bg-white text-xs md:text-sm font-medium px-4 py-2.5 min-h-[44px] transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                     >
                       {aiExpandingField === field.placeholder ? (
                         <>
@@ -2577,7 +2587,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                       ) : (
                         <>
                           <Sparkles size={14} className="text-amber-500" />
-                          {t('kiosk.aiExpandButton')}
+                          {guestAnswers[field.placeholder]?.trim() ? t('kiosk.aiExpandButton') : t('kiosk.aiCreateButton')}
                         </>
                       )}
                     </button>
