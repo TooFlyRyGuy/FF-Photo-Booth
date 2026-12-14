@@ -2,7 +2,7 @@
  * Gemini image model ids an admin can store on an account, event, or prompt.
  *
  * "latest" is stored as that literal. gemini-generate-image resolves it to
- * Nano Banana 2.1 (gemini-nano-banana-2.1). Do not retarget it here.
+ * Nano Banana 3 (gemini-nano-banana-3).
  */
 export const NANO_BANANA_3_MODEL_ID = 'gemini-nano-banana-3';
 export const NANO_BANANA_3_LABEL = 'Nano Banana 3';

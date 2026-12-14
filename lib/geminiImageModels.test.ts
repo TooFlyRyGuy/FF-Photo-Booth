@@ -10,7 +10,7 @@ import {
 
 const OPTION = `<option value={NANO_BANANA_3_MODEL_ID}>{NANO_BANANA_3_LABEL}</option>`;
 
-test('Nano Banana 3 is a known selectable id and does not replace Latest', () => {
+test('Nano Banana 3 is a known selectable id alongside Latest', () => {
   assert.equal(NANO_BANANA_3_MODEL_ID, 'gemini-nano-banana-3');
   assert.equal(NANO_BANANA_3_LABEL, 'Nano Banana 3');
   assert.equal(isKnownGeminiImageModel(NANO_BANANA_3_MODEL_ID), true);
@@ -60,15 +60,16 @@ test('saved model strings still pass through to gemini-generate-image', () => {
   assert.match(request, /if \(modelName\) \{\s*body\.modelName = modelName;/);
 });
 
-test('Latest still resolves to Nano Banana 2.1 inside gemini-generate-image', () => {
+test('Latest resolves to Nano Banana 3 inside gemini-generate-image', () => {
   const fn = readFileSync(
     new URL('../supabase/functions/gemini-generate-image/index.ts', import.meta.url),
     'utf8'
   );
   assert.match(fn, /const NANO_BANANA_21 = 'gemini-nano-banana-2\.1';/);
-  assert.match(fn, /if \(trimmed\.toLowerCase\(\) === 'latest'\) return NANO_BANANA_21;/);
+  assert.match(fn, /const NANO_BANANA_3 = 'gemini-nano-banana-3';/);
+  assert.match(fn, /if \(trimmed\.toLowerCase\(\) === 'latest'\) return NANO_BANANA_3;/);
+  assert.doesNotMatch(fn, /'latest'\) return NANO_BANANA_21;/);
   assert.match(fn, /const model = requestModel \|\| eventModel \|\| globalModel \|\| NANO_BANANA_21;/);
-  assert.equal(fn.includes(NANO_BANANA_3_MODEL_ID), false);
 
   const requestBody = between(fn, 'const requestBody = {', "console.log('Request body");
   for (const key of ['temperature', 'topP', 'topK', 'seed', 'logprobs', 'responseLogprobs', 'maxOutputTokens']) {
@@ -102,3 +103,20 @@ function nthBetween(src: string, start: string, end: string, occurrence: number)
   assert.ok(j > i, `missing ${end} after ${start} occurrence ${occurrence}`);
   return src.slice(i, j);
 }
+
+test('new events and new prompts default to Latest', () => {
+  const admin = readFileSync(new URL('../components/AdminDashboard.tsx', import.meta.url), 'utf8');
+  const newEvent = between(admin, 'setIsStartTimeLocked(false); // New events', 'draftEventIdRef.current');
+  assert.match(newEvent, /geminiModel: 'latest',/);
+  const newPrompt = between(admin, 'const handleAddNewPrompt', 'const savedPrompt = await savePrompt');
+  assert.match(newPrompt, /geminiModel: 'latest',/);
+});
+
+test('Latest is described as Nano Banana 3 in the admin copy', () => {
+  const settings = readFileSync(new URL('../components/Settings.tsx', import.meta.url), 'utf8');
+  const admin = readFileSync(new URL('../components/AdminDashboard.tsx', import.meta.url), 'utf8');
+  assert.match(settings, /Latest uses Nano Banana 3\./);
+  assert.match(admin, /Latest uses Nano Banana 3 when a photo is generated\./);
+  assert.equal(settings.includes('Latest uses Nano Banana 2.1'), false);
+  assert.equal(admin.includes('Latest uses Nano Banana 2.1'), false);
+});
