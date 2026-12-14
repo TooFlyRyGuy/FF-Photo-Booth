@@ -16,7 +16,8 @@
 - Event editor uses `TimezoneDateTimePicker` for Start/End; default tz **America/Los_Angeles**; typed wall-clock times must round-trip exactly.
 - **Attract screen bottom layout (3-zone):** Exit Kiosk (left), language selector (center), "Share last photo" pill (right) — avoids overlap on short landscape kiosks.
 - **Pill pattern** for kiosk controls: frosted translucent white, thin light-gray border, rounded, soft shadow, small medium-weight text, slate gray tones (no purple/indigo or event brand colors), 44px+ touch targets.
-- **Guest customization screen:** AI-expandable fields show a sparkle "Expand with AI" button beside/below the input in kiosk pill styling (slate/green). Busy state: "Writing…" with button disabled; failure shows plain friendly message keeping the form usable.
+- **Guest customization screen:** AI-expandable fields show a sparkle AI button in kiosk pill styling (slate/green); busy state "Writing…" with button disabled; failure shows plain friendly message keeping the form usable.
+- **AI discoverability (planned):** contextual button label — "Create with AI" when empty, "Expand with AI" when filled; short helper text explaining guests can type exactly what they want and AI only acts on explicit tap; visually distinct but subtle slate-toned AI area consistent with kiosk style.
 
 ## Decisions, constraints & rationale
 
@@ -25,12 +26,12 @@
 - **Timezone fix:** `createDateTimeInTimezone` interprets input as wall-clock in target tz (was double-converting, 8-hour shift); `dateToLocalInputValue` unchanged.
 - **Gemini safety:** `gemini-generate-image` sets all four harm categories to `"BLOCK_NONE"` (admin-controlled app); surfaces `promptFeedback.blockReason`.
 - **AI-expandable fields (implemented, tests + build green):**
-  - Fields with `aiGenerated: true` are **guest-visible** text/paragraph fields with "Expand with AI" sparkle button; guest-visibility rule and "does card need guest input?" routing use the new rule; admin field-editor wording updated.
-  - Calls `prompt-assistant` edge function (live on shared Supabase project, guest access enabled — no redeploy needed) via POST JSON: `type: "expandField"`, `fieldLabel`, `guestInput`, `promptTemplate`, `otherAnswers`, optional `authorInstructions`; anon key in both `Authorization: Bearer` and `apikey` headers.
-  - Response `{ text }` fills the field; character-limit clamping applied; editable and re-tappable for a fresh version; never required to submit.
-  - **Generation overwrite removed:** photo generation previously overwrote AI fields with hidden text; now the guest's submitted value is used exactly as written.
-  - New strings ("Expand with AI", "Writing…", failure message) added to all 8 languages, registered in the customize-screen key list, anchored to existing `kiosk.aiGenerating` naming.
-  - Failure copy: "Couldn't generate that right now — you can type it yourself and try again in a moment."
+  - Fields with `aiGenerated: true` are guest-visible text/paragraph fields; guest-visibility rule and "does card need guest input?" routing use the new rule.
+  - Calls `prompt-assistant` edge function (live on shared Supabase project, guest access enabled) via POST JSON: `type: "expandField"`, `fieldLabel`, `guestInput`, `promptTemplate`, `otherAnswers`, optional `authorInstructions`; anon key in both `Authorization: Bearer` and `apikey` headers.
+  - Response `{ text }` fills the field; character-limit clamping applied; editable and re-tappable; never required to submit.
+  - **Guest content is authoritative:** photo generation uses the guest's submitted value exactly as written — no automatic AI rewriting. AI only runs on explicit tap.
+- **Planned follow-up (user-approved plan):** add helper-text explanation + "Create with AI" (empty) / "Expand with AI" (filled) labels; recommended wording: "Type exactly what you want, or use AI to create or expand your answer. AI only changes this field when you tap the button." Presentation-only; no DB changes.
+- All kiosk strings added to all 8 languages, registered in the customize-screen key list, anchored to existing `kiosk.aiGenerating` naming.
 - 295 tests pass; build succeeds. Publish happens via Bolt Publish button (user action).
 
 ## Open questions & assumptions
