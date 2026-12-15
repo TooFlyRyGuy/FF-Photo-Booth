@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
+  CARD_SHEET_4X6_FILE_PREFIX,
   CARD_SHEET_FILE_PREFIX,
+  DEFAULT_PRINT_SETTINGS,
   STATION_QUIET_MS,
   billableCopies,
+  cardSheet4x6FileName,
   cardSheetFileName,
   choosePrintImageSource,
   cutForPaperSize,
@@ -246,12 +249,31 @@ test('card sheets are named card-sheet-* so the Print Assistant cuts them into t
   assert.equal(CARD_SHEET_FILE_PREFIX, 'card-sheet');
   assert.equal(cardSheetFileName('jpg', 1766000000000, 'ab12cd'), 'card-sheet-1766000000000-ab12cd.jpg');
   assert.equal(cardSheetFileName('png', 5, 'zz'), 'card-sheet-5-zz.png');
+  assert.equal(CARD_SHEET_4X6_FILE_PREFIX, 'card-sheet-4x6');
+  assert.equal(cardSheet4x6FileName('jpg', 1766000000000, 'ab12cd'), 'card-sheet-4x6-1766000000000-ab12cd.jpg');
+  assert.equal(cardSheet4x6FileName('png', 5, 'zz'), 'card-sheet-4x6-5-zz.png');
 });
 
-test('the kiosk marks only trading card sheets for printing, and the job stays 5x7 with no cut', () => {
+test('card sheet media reads, writes and defaults with the other print settings', () => {
+  assert.equal(DEFAULT_PRINT_SETTINGS.cardSheetMedia, '5x7');
+  assert.equal(readEventPrintSettings(null).cardSheetMedia, '5x7');
+  assert.equal(readEventPrintSettings({}).cardSheetMedia, '5x7');
+  assert.equal(readEventPrintSettings({ card_sheet_media: '4x6' }).cardSheetMedia, '4x6');
+  assert.equal(readEventPrintSettings({ cardSheetMedia: '4x6' }).cardSheetMedia, '4x6');
+  assert.equal(readEventPrintSettings({ card_sheet_media: 'bogus' }).cardSheetMedia, '5x7');
+  assert.equal(eventPrintColumns({ ...DEFAULT_PRINT_SETTINGS, cardSheetMedia: '4x6' }).card_sheet_media, '4x6');
+  assert.equal(eventPrintColumns(DEFAULT_PRINT_SETTINGS).card_sheet_media, '5x7');
+});
+
+test('the kiosk passes the event card media through render, upload and the print job', () => {
   const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
   assert.match(kiosk, /cardSheet: !!cardPrintSheet/);
+  assert.match(kiosk, /cardSheetMedia: printSettings\.cardSheetMedia/);
+  assert.match(kiosk, /media: readEventPrintSettings\(event\)\.cardSheetMedia/);
   const service = readFileSync(new URL('../services/printStationService.ts', import.meta.url), 'utf8');
   assert.match(service, /cardSheetFileName\(/);
+  assert.match(service, /cardSheet4x6FileName\(/);
+  // The job's size still comes from the event's saved print_paper_size; 4x6 means no cut.
+  assert.equal(cutForPaperSize('4x6'), 'none');
   assert.equal(cutForPaperSize('5x7'), 'none');
 });

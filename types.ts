@@ -1,4 +1,4 @@
-import type { CardLayoutConfig } from './lib/cardLayout';
+import type { CardLayoutConfig, CardSheetMedia } from './lib/cardLayout';
 export enum UserRole {
   USER = 'user',
   ADMIN = 'admin'
@@ -311,6 +311,8 @@ export interface Event {
   printDelivery?: 'button' | 'auto';
   printMaxCopies?: number;
   printEventLimit?: number | null;
+  /** Trading card sheet media. '5x7' (default): two cards per sheet, printer cuts. '4x6': one card per sheet, staff trim and fold. */
+  cardSheetMedia?: CardSheetMedia;
 }
 
 export interface EventAccessCode {

@@ -5,9 +5,11 @@
 
 import {
   CARD_BLEED, CARD_CANVAS_H, CARD_CANVAS_W, CARD_COPY_INDEXES, CARD_PREVIEW_GAP, CARD_PREVIEW_H, CARD_PREVIEW_MARGIN, CARD_PREVIEW_W, CARD_H, CARD_SAFE_RECT, CARD_W, CENTER_X, CUT_Y, PAPER_H, PAPER_W,
-  PAPER_X, PAPER_Y, SHEET_H, SHEET_W, cardCanvasOrigin, cardSlotRect, slotClip,
+  PAPER_X, PAPER_Y, SHEET_H, SHEET_W,
+  CARD_SHEET_4X6_FOLD_Y, CARD_SHEET_4X6_H, CARD_SHEET_4X6_ROTATION, CARD_SHEET_4X6_STRIP_W, CARD_SHEET_4X6_W,
+  card4x6CanvasOrigin, cardCanvasOrigin, cardSlotRect, slotClip,
   artFitInTrim,
-  type CardLayoutConfig, type CardSide,
+  type CardLayoutConfig, type CardSheetMedia, type CardSide,
 } from '../lib/cardLayout.ts';
 
 export interface CardCanvas {
@@ -39,6 +41,8 @@ export interface TradingCardInput {
    * edge to edge (the AI draws its own card border). Only the admin preview / sample sheet turns it on.
    */
   placeholderFrame?: boolean;
+  /** Print sheet media: '5x7' (default, two cards per sheet, printer cuts) or '4x6' (one card, trim and fold). */
+  media?: CardSheetMedia;
 }
 
 export interface TradingCardCanvases {
@@ -221,6 +225,52 @@ export function composeCardSheet(env: CardCanvasEnv, front: CardCanvas, back: Ca
 }
 
 /**
+ * The 4x6 card sheet (1080 x 1500, the DNP 3.6x5 area): the front|back pair rotated a quarter turn as one unit,
+ * flush left, fold line between the back (top half) and the front (bottom half). The 1 in blank to trim off the
+ * media edge is not part of this image. See lib/cardLayout.ts for the geometry.
+ */
+export function composeCard4x6Sheet(env: CardCanvasEnv, front: CardCanvas, back: CardCanvas, guides = false): CardCanvas {
+  const sheet = env.createCanvas(CARD_SHEET_4X6_W, CARD_SHEET_4X6_H);
+  const ctx = ctx2d(sheet);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, sheet.width, sheet.height);
+  for (const [side, card] of [['front', front], ['back', back]] as const) {
+    const origin = card4x6CanvasOrigin(side);
+    ctx.save();
+    ctx.translate(origin.x, origin.y);
+    ctx.rotate(CARD_SHEET_4X6_ROTATION);
+    ctx.drawImage(card as unknown as CanvasImageSource, 0, 0);
+    ctx.restore();
+  }
+  if (guides) {
+    ctx.save();
+    ctx.lineWidth = 3;
+    // Blue: each face's trim (a 3.5 x 2.5 in landscape rect on the sheet). Green: its safe area.
+    for (const y0 of [0, CARD_SHEET_4X6_FOLD_Y]) {
+      ctx.strokeStyle = 'rgba(0,90,255,0.9)';
+      ctx.setLineDash([]);
+      ctx.strokeRect(0, y0, CARD_SHEET_4X6_STRIP_W, CARD_SHEET_4X6_FOLD_Y);
+      ctx.strokeStyle = 'rgba(0,170,0,0.9)';
+      ctx.setLineDash([12, 8]);
+      ctx.strokeRect(
+        CARD_SAFE_RECT.x, y0 + CARD_SAFE_RECT.x,
+        CARD_SHEET_4X6_STRIP_W - CARD_SAFE_RECT.x * 2,
+        CARD_SHEET_4X6_FOLD_Y - CARD_SAFE_RECT.x * 2,
+      );
+    }
+    ctx.setLineDash([]);
+    // Orange: the fold between front and back (staff trim the printer's 1 in media blank first, then fold here).
+    ctx.strokeStyle = 'rgba(255,140,0,0.95)';
+    ctx.beginPath();
+    ctx.moveTo(0, CARD_SHEET_4X6_FOLD_Y);
+    ctx.lineTo(CARD_SHEET_4X6_STRIP_W, CARD_SHEET_4X6_FOLD_Y);
+    ctx.stroke();
+    ctx.restore();
+  }
+  return sheet;
+}
+
+/**
  * What the guest sees and shares: ONE card, front and back side by side, upright, trimmed (never the two-copy print
  * sheet). The white is only the background around the cards.
  */
@@ -238,10 +288,13 @@ export function composeCardPreview(env: CardCanvasEnv, front: CardCanvas, back: 
 
 export async function buildTradingCard(env: CardCanvasEnv, input: TradingCardInput): Promise<TradingCardCanvases> {
   const [front, back] = await Promise.all([drawCardSide(env, 'front', input), drawCardSide(env, 'back', input)]);
+  const guides = input.guides === true;
   return {
     front,
     back,
-    sheet: composeCardSheet(env, front, back, input.guides === true),
+    sheet: input.media === '4x6'
+      ? composeCard4x6Sheet(env, front, back, guides)
+      : composeCardSheet(env, front, back, guides),
     preview: composeCardPreview(env, front, back),
   };
 }

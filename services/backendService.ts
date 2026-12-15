@@ -87,6 +87,7 @@ const EVENT_SETTINGS_COLUMNS = [
   'skip_clean_version', 'photo_retention_days', 'sharing_screen_timeout', 'enabled_modes', 'analytics_reset_at',
   'credit_limit', 'credits_used', 'unlimited_credits',
   'print_enabled', 'print_paper_size', 'print_cut', 'print_delivery', 'print_max_copies', 'print_event_limit',
+  'card_sheet_media',
 ];
 const EVENT_IMAGE_COLUMN_LIST = Object.values(EVENT_IMAGE_COLUMNS);
 const EVENT_FULL_COLUMNS = [...EVENT_SETTINGS_COLUMNS, ...EVENT_IMAGE_COLUMN_LIST].join(', ');

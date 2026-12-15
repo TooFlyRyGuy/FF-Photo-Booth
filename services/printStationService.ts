@@ -3,12 +3,14 @@ import {
   PRINT_SCHEMA_MISSING_MESSAGE,
   PrintCut,
   PrintPaperSize,
+  cardSheet4x6FileName,
   cardSheetFileName,
   choosePrintImageSource,
   friendlyPrintError,
   isHttpsUrl,
   isMissingPrintSchema,
 } from '../lib/printStation';
+import type { CardSheetMedia } from '../lib/cardLayout';
 import { storageSpecForDataUrl } from '../lib/stickerKey';
 import { uploadGeneratedPhoto } from './storageService';
 
@@ -117,15 +119,22 @@ export async function resolvePrintableImageUrl(input: {
   existingHttpsUrl: string | null;
   cleanHttpsUrl: string | null;
   eventId: string;
-  /** compositedImage is a trading card 5x7 sheet: upload it under the card-sheet file name so the station cuts it into two cards. */
+  /** compositedImage is a trading card sheet: upload it under the card-sheet file name for its media (5x7 split, 4x6 as-is). */
   cardSheet?: boolean;
+  /** Which card sheet media compositedImage is. Default '5x7'. */
+  cardSheetMedia?: CardSheetMedia;
 }): Promise<string | null> {
   const source = choosePrintImageSource(input);
   if (source === 'skip') return null;
   if (source === 'existing' && isHttpsUrl(input.existingHttpsUrl)) return input.existingHttpsUrl;
   if (source === 'clean' && isHttpsUrl(input.cleanHttpsUrl)) return input.cleanHttpsUrl;
+  const ext = storageSpecForDataUrl(input.compositedImage).ext;
+  const now = Date.now();
+  const random = Math.random().toString(36).substring(2, 8);
   const fileName = input.cardSheet === true
-    ? cardSheetFileName(storageSpecForDataUrl(input.compositedImage).ext, Date.now(), Math.random().toString(36).substring(2, 8))
+    ? (input.cardSheetMedia === '4x6'
+      ? cardSheet4x6FileName(ext, now, random)
+      : cardSheetFileName(ext, now, random))
     : undefined;
   const uploaded = await uploadGeneratedPhoto(input.compositedImage, input.eventId, fileName);
   return isHttpsUrl(uploaded.url) ? uploaded.url : null;

@@ -755,6 +755,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           frontArt: genImage,
           backArt: cardBackImage,
           frontOverlayUrl: selectedPrompt.eventOverlayMode === 'custom' ? selectedPrompt.eventOverlayUrl || null : null,
+          media: readEventPrintSettings(event).cardSheetMedia,
         });
         genImage = card.previewDataUrl;
         cardPrintSheet = card.sheetDataUrl;
@@ -922,8 +923,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               existingHttpsUrl: cardPrintSheet ? null : compositedHttpsUrl,
               cleanHttpsUrl: bucketUrl,
               eventId: event.id,
-              // Named card-sheet-*: tells the Print Assistant to split the sheet at the printer's cut line and print the two 3.5x5 halves (each holds one card: front | back) on one panel.
+              // Named card-sheet-*: the Print Assistant splits a 5x7 sheet at the printer's cut line into two 3.5x5 halves
+              // (each holds one card: front | back) on one panel. Named card-sheet-4x6-*: print as-is on the DNP 3.6x5 area.
               cardSheet: !!cardPrintSheet,
+              cardSheetMedia: printSettings.cardSheetMedia,
             }), { isSuccess: (url) => !!url });
           } catch (printPrepErr) {
             console.error('Could not prepare the photo for printing:', printPrepErr);

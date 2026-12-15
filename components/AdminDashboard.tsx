@@ -727,6 +727,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       printDelivery: 'button',
       printMaxCopies: 1,
       printEventLimit: null,
+      cardSheetMedia: '5x7',
       timezone: defaultTz,
       sharingScreenTimeout: 30,
       hideSkipStartOver: false,
@@ -2305,15 +2306,53 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                       })}
                     </div>
                     {(editingEvent.enabledModes || []).includes('card') && (
-                      <p className="mt-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2">
-                        Trading card mode prints 2.5×3.5 trading cards on a 5×7 sheet: the printer cuts it into two 3.5×5 halves, and each half holds one card (front and back side by side, to be trimmed apart by hand). One copy is one sheet, so each copy gives two identical cards. It uses this event's print delivery and copy settings.{' '}
-                        {editingEvent.printEnabled !== true
-                          ? 'Turn on printing under Printing and set Print size to 5×7 to print cards.'
-                          : editingEvent.printPaperSize !== '5x7'
-                            ? <strong>Set Print size to 5×7 under Printing (it is {editingEvent.printPaperSize || '4x6'} now).</strong>
-                            : 'Print size is 5×7.'}{' '}
-                        Each card is two AI generations (front and back), so it uses two photos' worth of credits. Card prompts use their own overlays and back prompt, so the event overlay is not applied to cards.
-                      </p>
+                      <>
+                        <div className="mt-3 space-y-2">
+                          <label className="block text-xs font-medium text-amber-900" htmlFor="card-sheet-media">Card sheet media</label>
+                          <select
+                            id="card-sheet-media"
+                            value={editingEvent.cardSheetMedia || '5x7'}
+                            onChange={(e) => {
+                              const media = e.target.value === '4x6' ? '4x6' : '5x7';
+                              setEditingEvent({
+                                ...editingEvent,
+                                cardSheetMedia: media,
+                                // The print job's size comes from the event's saved size, and the station PC is
+                                // loaded with the matching media: 4x6 cards need the 3.6x5 driver setting on 4x6.
+                                ...(media === '4x6'
+                                  ? { printPaperSize: '4x6' as const, printCut: 'none' as const }
+                                  : { printPaperSize: '5x7' as const, printCut: 'none' as const }),
+                              });
+                            }}
+                            className="w-full max-w-xs bg-white border-2 border-amber-300 rounded-lg px-3 py-1.5 text-amber-950 focus:ring-2 focus:ring-green-700 focus:outline-none text-xs"
+                          >
+                            <option value="5x7">5×7 — two cards per sheet (printer cuts)</option>
+                            <option value="4x6">4×6 — one card per sheet (trim and fold)</option>
+                          </select>
+                          {(editingEvent.cardSheetMedia || '5x7') === '4x6' && (
+                            <p className="text-xs text-amber-900">
+                              On the print station PC, set the DNP driver's paper size to 3.6×5 (4×6 media). The printer leaves a 1-inch blank strip: trim it off the edge, then fold — the front and back both read upright.
+                            </p>
+                          )}
+                        </div>
+                        <p className="mt-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                          {(editingEvent.cardSheetMedia || '5x7') === '4x6'
+                            ? 'Trading card mode prints one 2.5×3.5 trading card per 4×6 sheet, printed on the printer\u2019s 3.6×5 area flush left. Staff trim the 1-inch blank strip off the edge, then fold. It uses this event\u2019s print delivery and copy settings.'
+                            : 'Trading card mode prints 2.5×3.5 trading cards on a 5×7 sheet: the printer cuts it into two 3.5×5 halves, and each half holds one card (front and back side by side, to be trimmed apart by hand). One copy is one sheet, so each copy gives two identical cards. It uses this event\u2019s print delivery and copy settings.'}
+                          {' '}
+                          {editingEvent.printEnabled !== true
+                            ? 'Turn on printing under Printing.'
+                            : (editingEvent.cardSheetMedia || '5x7') === '4x6'
+                              ? (editingEvent.printPaperSize !== '4x6'
+                                ? <strong>Set Print size to 4×6 under Printing (it is {editingEvent.printPaperSize || '4x6'} now).</strong>
+                                : 'Print size is 4×6.')
+                              : (editingEvent.printPaperSize !== '5x7'
+                                ? <strong>Set Print size to 5×7 under Printing (it is {editingEvent.printPaperSize || '4x6'} now).</strong>
+                                : 'Print size is 5×7.')}
+                          {' '}
+                          Each card is two AI generations (front and back), so it uses two photos' worth of credits. Card prompts use their own overlays and back prompt, so the event overlay is not applied to cards.
+                        </p>
+                      </>
                     )}
                   </div>
                 </div>

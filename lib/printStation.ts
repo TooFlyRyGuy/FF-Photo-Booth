@@ -1,5 +1,7 @@
 // Booth-side print station rules. Pure logic so it can run before the SQL exists.
 
+import type { CardSheetMedia } from './cardLayout.ts';
+
 export const PRINT_PAPER_SIZES = [
   { id: '4x6', label: '4×6' },
   { id: '2x6', label: '2×6 strips' },
@@ -29,6 +31,8 @@ export interface EventPrintSettings {
   printDelivery: PrintDelivery;
   printMaxCopies: number;
   printEventLimit: number | null;
+  /** Trading card sheet media. '5x7' (default): two cards per sheet, printer cuts. '4x6': one card, staff trim and fold. */
+  cardSheetMedia: CardSheetMedia;
 }
 
 export const DEFAULT_PRINT_SETTINGS: EventPrintSettings = {
@@ -38,6 +42,7 @@ export const DEFAULT_PRINT_SETTINGS: EventPrintSettings = {
   printDelivery: 'button',
   printMaxCopies: 1,
   printEventLimit: null,
+  cardSheetMedia: '5x7',
 };
 
 const BILLABLE_JOB_STATUSES = new Set(['queued', 'claimed', 'printing', 'done']);
@@ -101,6 +106,7 @@ export function readEventPrintSettings(source: object | null | undefined): Event
     ? DEFAULT_PRINT_SETTINGS.printMaxCopies
     : Math.min(PRINT_COPY_MAX, Math.max(1, maxRaw));
   const eventLimit = limitRaw === undefined || limitRaw === null || limitRaw < 1 ? null : Math.min(100000, limitRaw);
+  const mediaRaw = String(row.cardSheetMedia ?? row.card_sheet_media ?? DEFAULT_PRINT_SETTINGS.cardSheetMedia);
 
   return {
     printEnabled: enabled,
@@ -109,6 +115,7 @@ export function readEventPrintSettings(source: object | null | undefined): Event
     printDelivery: delivery,
     printMaxCopies: maxCopies,
     printEventLimit: eventLimit,
+    cardSheetMedia: mediaRaw === '4x6' ? '4x6' : '5x7',
   };
 }
 
@@ -119,6 +126,7 @@ export function eventPrintColumns(settings: EventPrintSettings): {
   print_delivery: PrintDelivery;
   print_max_copies: number;
   print_event_limit: number | null;
+  card_sheet_media: CardSheetMedia;
 } {
   const paperSize = normalizePaperSize(settings.printPaperSize);
   return {
@@ -130,6 +138,7 @@ export function eventPrintColumns(settings: EventPrintSettings): {
     print_event_limit: settings.printEventLimit && settings.printEventLimit >= 1
       ? Math.min(100000, Math.floor(settings.printEventLimit))
       : null,
+    card_sheet_media: settings.cardSheetMedia === '4x6' ? '4x6' : '5x7',
   };
 }
 
@@ -188,7 +197,7 @@ export function isHttpsUrl(value: string | null | undefined): value is string {
 }
 
 /**
- * File-name prefix of an uploaded trading card print sheet. FF-Print-Station treats a 5x7 job whose image file starts
+ * File-name prefix of an uploaded 5x7 trading card print sheet. FF-Print-Station treats a 5x7 job whose image file starts
  * with this as a trading card sheet: it splits the sheet at the cut line into its two 3.5x5 halves (each holds one 2.5x3.5 card, front | back)
  * and prints both on one panel.
  * The marker lives in the file name because print_jobs.paper_size and cut are fixed by the database (the job still
@@ -196,8 +205,21 @@ export function isHttpsUrl(value: string | null | undefined): value is string {
  */
 export const CARD_SHEET_FILE_PREFIX = 'card-sheet';
 
-export function cardSheetFileName(ext: 'png' | 'jpg', timestamp: number, random: string): string {
+/**
+ * File-name prefix of an uploaded 4x6 trading card sheet (one card, front above fold / back below, on the DNP
+ * 3.6x5 area). FF-Print-Station must print this image AS-IS: no split, no cut. Staff trim the printer's 1 in
+ * media blank off the long edge, then fold. Keep in sync with TradingCards.FileMarker4x6 in FF-Print-Station.
+ */
+export const CARD_SHEET_4X6_FILE_PREFIX = 'card-sheet-4x6';
+
+export type CardSheetFileNameExt = 'png' | 'jpg';
+
+export function cardSheetFileName(ext: CardSheetFileNameExt, timestamp: number, random: string): string {
   return `${CARD_SHEET_FILE_PREFIX}-${timestamp}-${random}.${ext}`;
+}
+
+export function cardSheet4x6FileName(ext: CardSheetFileNameExt, timestamp: number, random: string): string {
+  return `${CARD_SHEET_4X6_FILE_PREFIX}-${timestamp}-${random}.${ext}`;
 }
 
 /** Which already-uploaded URL can be printed, or whether a new upload is required. */

@@ -32,6 +32,7 @@ alter table public.events add column if not exists print_cut text not null defau
 alter table public.events add column if not exists print_delivery text not null default 'button';
 alter table public.events add column if not exists print_max_copies integer not null default 1;
 alter table public.events add column if not exists print_event_limit integer;
+alter table public.events add column if not exists card_sheet_media text not null default '5x7';
 
 do $$
 begin
@@ -55,8 +56,12 @@ begin
     alter table public.events add constraint events_print_event_limit_chk
       check (print_event_limit is null or (print_event_limit between 1 and 100000));
   end if;
+  if not exists (select 1 from pg_constraint where conname = 'events_card_sheet_media_chk') then
+    alter table public.events add constraint events_card_sheet_media_chk
+      check (card_sheet_media in ('5x7', '4x6'));
+  end if;
 end
-$$;
+$;
 
 comment on column public.events.print_enabled is
   'Guest printing for this event. Off by default. The kiosk shows Print only when this is true.';
@@ -70,6 +75,8 @@ comment on column public.events.print_max_copies is
   'Most copies one guest photo can send, including repeats of that generated image.';
 comment on column public.events.print_event_limit is
   'Optional cap on copies for the event. Null means no cap. Cancelled and failed jobs do not count.';
+comment on column public.events.card_sheet_media is
+  'Media for trading card print sheets. 5x7: two cards per sheet, printer cuts. 4x6: one card per sheet on the DNP 3.6x5 area, 1-inch strip trimmed before folding.';
 
 create or replace function public.prevent_anon_event_print_modification()
 returns trigger
@@ -85,7 +92,8 @@ begin
      and new.print_cut is not distinct from old.print_cut
      and new.print_delivery is not distinct from old.print_delivery
      and new.print_max_copies is not distinct from old.print_max_copies
-     and new.print_event_limit is not distinct from old.print_event_limit then
+     and new.print_event_limit is not distinct from old.print_event_limit
+     and new.card_sheet_media is not distinct from old.card_sheet_media then
     return new;
   end if;
 
@@ -116,6 +124,9 @@ create trigger trg_prevent_anon_event_print_modification
 
 revoke all on function public.prevent_anon_event_print_modification() from public;
 grant execute on function public.prevent_anon_event_print_modification() to anon, authenticated, service_role;
+
+grant select (card_sheet_media) on public.events to anon, authenticated, service_role;
+grant update (card_sheet_media) on public.events to anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
 -- Stations and jobs. A station belongs to the booth account, not one event.

@@ -6,6 +6,7 @@
 - Admin-controlled **AI image generation** via Supabase edge functions (Gemini image gen; `prompt-assistant` for text helpers).
 - Kiosk flow: attract screen ("Tap to Start") → guest customization screen whose card fields feed the image prompt.
 - Photo delivery to guests via email, SMS, WhatsApp, and QR code — all channels must deliver the **direct image file URL**, never the SmugMug gallery page URL.
+- **Trading card prints** from kiosk, with external FF-Print-Station PC app handling printer-side cutting (see Decisions).
 
 ## Brand personality & voice
 
@@ -24,28 +25,30 @@
 - **DB conventions:** both `public.is_admin()` and `is_admin(p_user_id uuid)` overloads required; admin check reads `user_profiles.role = 'admin'`; migrations in `supabase/migrations/`, idempotent `CREATE OR REPLACE FUNCTION`.
 - **Timezone fix:** `createDateTimeInTimezone` interprets input as wall-clock in target tz (was double-converting).
 - **Gemini safety:** `gemini-generate-image` sets all four harm categories to `"BLOCK_NONE"` (admin-controlled app); surfaces `promptFeedback.blockReason`.
-- **AI-expandable fields (tests + build green):** guest-visible fields with `aiGenerated: true` call `prompt-assistant` (`type: "expandField"`) with anon key in both `Authorization: Bearer` and `apikey` headers; response `{ text }` fills field, clamped, editable, re-tappable, never required. **Guest content is authoritative** in photo generation; AI only runs on explicit tap.
-- **Photo versions (implemented, 295 tests pass):**
-  - Every kiosk photo now archives **all three versions** in event storage linked to one record: guest's original camera photo, bare AI generation (clean, no overlay), and overlaid version. Migration added original-photo archive columns. Nothing back-filled for pre-existing photos.
-  - **Sharing always uses the overlaid version** from local storage immediately (no wait); if event has SmugMug, link upgrades in background to the SmugMug direct URL **only if the guest hasn't already received a link**; on SmugMug failure sharing still works from the local overlaid copy — **no clean-copy fallback for sharing anymore**.
-  - SmugMug still receives the overlaid composite (plus originals when "upload originals" is on) in background, never blocking the guest.
-- **One-year purge (implemented, cleanup deployed live):** new photo records get a hard "delete after" date one year out; cleanup purges photos on either event retention window or that deadline, deleting the record plus all three stored versions; also purges event-assets bucket files after one year alongside temp-file cleanup.
+- **AI-expandable fields:** guest-visible fields with `aiGenerated: true` call `prompt-assistant` (`type: "expandField"`) with anon key in both `Authorization: Bearer` and `apikey` headers; response `{ text }` fills field, clamped, editable, re-tappable, never required. **Guest content is authoritative** in photo generation; AI only runs on explicit tap.
+- **Photo versions (implemented):** every kiosk photo archives **all three versions** in event storage linked to one record: guest original, bare AI generation (clean), and overlaid version. Pre-existing photos not back-filled.
+  - **Sharing always uses the overlaid version** from local storage immediately; if event has SmugMug, link upgrades in background to direct SmugMug URL **only if guest hasn't already received a link**; on failure, sharing works from local overlaid copy — **no clean-copy fallback for sharing**.
+  - SmugMug receives the overlaid composite (plus originals when "upload originals" is on) in background, never blocking the guest.
+- **One-year purge (deployed live):** new photo records get a hard "delete after" date one year out; cleanup purges on event retention window or that deadline, deleting record plus all three versions; event-assets bucket files purged after one year too.
 - **SmugMug delivery — direct file URLs:**
   - Direct file URLs contain a secret token segment obtainable only from SmugMug's image API (guessed `/XL/` patterns 404 — do not retry).
-  - `smugmug-api` edge function queries SmugMug's image endpoint post-upload for the tokenized URL, saved in `smugmug_url`; fallback is the gallery page URL, never a guessed URL. Kiosk-side link rewriting removed — all channels deliver the saved URL unchanged.
-- **Photo-save failure + recovery (Holiday Sampler, resolved live):**
-  - A kiosk photo can land in storage while the record-keeping step silently fails (no DB row, no SmugMug upload); back-filled manually. Root cause not identified — may recur.
-  - **SmugMug race:** right after upload, details endpoint may not serve yet — lookup retries for several seconds before gallery-page-URL fallback.
-  - Album image internal addresses can't be guessed; resolve via the album's image list matched by photo key.
+  - `smugmug-api` edge function queries SmugMug's image endpoint post-upload for the tokenized URL, saved in `smugmug_url`; fallback is the gallery page URL, never a guessed URL. Kiosk-side link rewriting removed — channels deliver the saved URL unchanged.
+  - **Race:** right after upload, details endpoint may not serve yet — lookup retries several seconds before gallery-page-URL fallback.
   - **OAuth gotchas:** query-string params must not be in the OAuth signature; failed signature attempts can flag the connection as needing re-auth ("Connection not active") — check/restore when OAuth errors cluster.
-- **Recovered photo caveat:** the manually recovered Holiday Sampler photo's SmugMug link is the clean/no-overlay image (overlaid copy lost) — a one-off; new photos deliver the overlaid version.
 - **Kiosk ↔ event binding:** kiosk runs the event whose passcode link opened it; multiple events can be active simultaneously; testing an event requires opening its own kiosk link. Missing overlay means wrong event was active, not a generation bug.
+- **Trading cards (implemented, 298 tests pass):**
+  - **5×7 sleeve layout (default):** two cards per sheet, print station cuts.
+  - **New 4×6 option ("trim and fold"):** event editor gains "Card sheet media" choice; picking 4×6 also switches the event's print size to 4×6 and reminds staff to set the DNP driver to 3.6×5" on 4×6 media (printer leaves 1″ blank strip).
+  - Kiosk builds a 1080×1500 sheet, card rotated to run across the paper flush left into the 3.6×5 print area; trim 1″ end, fold at 2.5″. Single rotation reads upright on both faces — counter-rotation from original plan intentionally dropped (verify on printed sample). Back above the fold, front below.
+  - 4×6 sheets uploaded with `card-sheet-4x6-` file-name marker so FF-Print-Station prints as-is with no cutting; `CardSheetMedia` type added; DB setting has same protection as other print settings; print-station docs cover both file-name markers. 5×7 events behave exactly as before.
+- **Photo-save failure + recovery (Holiday Sampler, resolved live):** a kiosk photo once landed in storage while the DB row silently failed (manually back-filled; root cause unidentified, may recur). Album image addresses resolved via the album's image list matched by photo key — not guessable.
 - All kiosk strings in all 8 languages, anchored to `kiosk.aiGenerating` naming.
-- Tests pass (295); build succeeds; edge functions deployed; publish via Bolt Publish button (user action).
+- Tests pass (298; 295 baseline + 3 new 4×6 geometry tests); build succeeds; edge functions deployed; publish via Bolt Publish button (user action).
 
 ## Open questions & assumptions
 
 - For a **required** AI-expandable field left empty, Continue blocks until text exists — assumed, unconfirmed.
 - Pending live verification: fresh Holiday Sampler kiosk photo — all three copies land in storage, overlaid version delivers via email/text/QR with working direct link (and SmugMug upgrade when gallery connected).
 - Pending verification: AI-expandable field on real kiosk; attract-screen 3-zone layout; timezone round-trip; Fun Frame og tags.
+- **4×6 trading card:** print a sample to confirm the 1″ trim strip and fold orientation (single-rotation layout is the thing to eyeball on paper); FF-Print-Station PC app must be updated to handle the `card-sheet-4x6-` marker (docs written).
 - Root cause of the original silent save failure (record step) not yet identified — may recur.
