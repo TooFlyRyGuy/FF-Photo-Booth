@@ -24,33 +24,28 @@
 - **DB conventions:** both `public.is_admin()` and `is_admin(p_user_id uuid)` overloads required; admin check reads `user_profiles.role = 'admin'`; migrations in `supabase/migrations/`, idempotent `CREATE OR REPLACE FUNCTION`.
 - **Timezone fix:** `createDateTimeInTimezone` interprets input as wall-clock in target tz (was double-converting).
 - **Gemini safety:** `gemini-generate-image` sets all four harm categories to `"BLOCK_NONE"` (admin-controlled app); surfaces `promptFeedback.blockReason`.
-- **AI-expandable fields (implemented, tests + build green):**
-  - Fields with `aiGenerated: true` are guest-visible text/paragraph fields; calls `prompt-assistant` edge function (`type: "expandField"`) with anon key in both `Authorization: Bearer` and `apikey` headers.
-  - Response `{ text }` fills field, clamped to char limit; editable, re-tappable, never required.
-  - **Guest content is authoritative:** photo generation uses the guest's submitted value exactly; AI only runs on explicit tap.
-- **Photo copy flow (confirmed):**
-  - The app's own storage/DB saves the **clean photo (no overlay)** as the archival "original". The overlaid version is also saved in app records only when the event is in **private-sharing mode**.
-  - The **SmugMug gallery upload is the overlaid version** (frame baked in before upload); guest links (email/text/QR) point to the overlaid SmugMug direct file URL.
-  - **No SmugMug gallery connected:** guests get the app's clean copy instead (no overlaid SmugMug copy exists) — connecting the event's gallery fixes frameless deliveries.
-  - Offered (not yet requested): archiving the overlaid version alongside the clean one in app records.
+- **AI-expandable fields (tests + build green):** guest-visible fields with `aiGenerated: true` call `prompt-assistant` (`type: "expandField"`) with anon key in both `Authorization: Bearer` and `apikey` headers; response `{ text }` fills field, clamped, editable, re-tappable, never required. **Guest content is authoritative** in photo generation; AI only runs on explicit tap.
+- **Photo versions (implemented, 295 tests pass):**
+  - Every kiosk photo now archives **all three versions** in event storage linked to one record: guest's original camera photo, bare AI generation (clean, no overlay), and overlaid version. Migration added original-photo archive columns. Nothing back-filled for pre-existing photos.
+  - **Sharing always uses the overlaid version** from local storage immediately (no wait); if event has SmugMug, link upgrades in background to the SmugMug direct URL **only if the guest hasn't already received a link**; on SmugMug failure sharing still works from the local overlaid copy — **no clean-copy fallback for sharing anymore**.
+  - SmugMug still receives the overlaid composite (plus originals when "upload originals" is on) in background, never blocking the guest.
+- **One-year purge (implemented, cleanup deployed live):** new photo records get a hard "delete after" date one year out; cleanup purges photos on either event retention window or that deadline, deleting the record plus all three stored versions; also purges event-assets bucket files after one year alongside temp-file cleanup.
 - **SmugMug delivery — direct file URLs:**
   - Direct file URLs contain a secret token segment obtainable only from SmugMug's image API (guessed `/XL/` patterns 404 — do not retry).
-  - `smugmug-api` edge function queries SmugMug's image endpoint post-upload for the tokenized URL, saved in `smugmug_url`; fallback is the gallery page URL, never a guessed URL.
-  - Kiosk-side link rewriting removed — all channels deliver the saved URL unchanged.
+  - `smugmug-api` edge function queries SmugMug's image endpoint post-upload for the tokenized URL, saved in `smugmug_url`; fallback is the gallery page URL, never a guessed URL. Kiosk-side link rewriting removed — all channels deliver the saved URL unchanged.
 - **Photo-save failure + recovery (Holiday Sampler, resolved live):**
-  - A kiosk photo can generate and land in storage while the post-generation record-keeping step silently fails (no DB row, no SmugMug upload, no gallery entry). Orphaned storage files identified by comparing storage timestamps against photo tables; missing record, analytics row, and SmugMug upload back-filled manually.
-  - **SmugMug race:** immediately after upload, SmugMug may not yet serve the image's details, so direct-URL lookup fails. Fixed: lookup retries for several seconds before falling back to the gallery page URL.
-  - **Recovery action:** re-resolve any already-saved photo that only has a gallery page URL. Album image internal addresses (`.../image/<key>-0`) can't be guessed — resolve via the album's image list, matching entries by photo key.
-  - **OAuth gotchas:** query-string params (e.g. `?count=`) must not be included in the OAuth signature (default page size already 500); failed signature attempts can flag the SmugMug connection as needing re-auth ("Connection not active") — check/restore the connection when OAuth errors cluster.
-- **Recovered photo caveat:** the manually recovered Holiday Sampler photo's SmugMug link is the **clean/no-overlay** image (the overlaid copy was lost in the failed save) — a one-off; normal new photos deliver the overlaid version.
-- **Kiosk ↔ event binding:** the kiosk runs the event whose kiosk link (passcode URL) was used to open it. Multiple events can be active simultaneously; a tablet left on a stale link saves photos to that event with that event's settings. Testing a specific event requires opening that event's own kiosk link from its admin page.
-- Overlay presence is per-event (event's overlay image setting) — a missing overlay means the wrong event was active, not a generation bug.
+  - A kiosk photo can land in storage while the record-keeping step silently fails (no DB row, no SmugMug upload); back-filled manually. Root cause not identified — may recur.
+  - **SmugMug race:** right after upload, details endpoint may not serve yet — lookup retries for several seconds before gallery-page-URL fallback.
+  - Album image internal addresses can't be guessed; resolve via the album's image list matched by photo key.
+  - **OAuth gotchas:** query-string params must not be in the OAuth signature; failed signature attempts can flag the connection as needing re-auth ("Connection not active") — check/restore when OAuth errors cluster.
+- **Recovered photo caveat:** the manually recovered Holiday Sampler photo's SmugMug link is the clean/no-overlay image (overlaid copy lost) — a one-off; new photos deliver the overlaid version.
+- **Kiosk ↔ event binding:** kiosk runs the event whose passcode link opened it; multiple events can be active simultaneously; testing an event requires opening its own kiosk link. Missing overlay means wrong event was active, not a generation bug.
 - All kiosk strings in all 8 languages, anchored to `kiosk.aiGenerating` naming.
-- Tests pass; build succeeds; publish via Bolt Publish button (user action).
+- Tests pass (295); build succeeds; edge functions deployed; publish via Bolt Publish button (user action).
 
 ## Open questions & assumptions
 
 - For a **required** AI-expandable field left empty, Continue blocks until text exists — assumed, unconfirmed.
-- Pending verification: a **fresh** Holiday Sampler kiosk photo — should show overlay, land in Holiday Sampler's gallery, and deliver a working direct link on email/text/QR (prior recovered photo's link is the clean/no-overlay image).
+- Pending live verification: fresh Holiday Sampler kiosk photo — all three copies land in storage, overlaid version delivers via email/text/QR with working direct link (and SmugMug upgrade when gallery connected).
 - Pending verification: AI-expandable field on real kiosk; attract-screen 3-zone layout; timezone round-trip; Fun Frame og tags.
 - Root cause of the original silent save failure (record step) not yet identified — may recur.

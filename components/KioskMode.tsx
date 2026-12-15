@@ -3,7 +3,7 @@ import { RefreshCw, WifiOff, Smartphone, Send, Download, Check, ArrowRight, Swit
 import { QRCodeSVG } from 'qrcode.react';
 import { Event, Prompt, GeneratedImage, UserSettings, GlobalSettings, PromptCustomField } from '../types';
 import { generateBoothImage, substitutePromptVariables, resolveCustomFields, expandCustomFieldWithAi } from '../services/geminiService';
-import { sendSms, sendEmail, saveGeneratedImage, saveEventPhotoRecord, updateEventPhotoOverlayUrl, getUserSettingsByUserId, getGlobalSettings, checkDeviceLimit, incrementDeviceUsage, getPromptTranslationsBatch, getKioskTextOverrides, saveDisclaimerAcknowledgment } from '../services/backendService';
+import { sendSms, sendEmail, saveGeneratedImage, saveEventPhotoRecord, getUserSettingsByUserId, getGlobalSettings, checkDeviceLimit, incrementDeviceUsage, getPromptTranslationsBatch, getKioskTextOverrides, saveDisclaimerAcknowledgment } from '../services/backendService';
 import { uploadImageToDropbox } from '../services/dropboxService';
 import { uploadToSmugMug } from '../services/smugmugService';
 import { resolveOverlayForPrompt } from '../lib/overlayResolve';
@@ -159,6 +159,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [selectedMode, setSelectedMode] = useState<string | null>(null);
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
   const [capturedImageBlob, setCapturedImageBlob] = useState<Blob | null>(null);
+  const localShareUrlRef = useRef<string | null>(null);
   // The capture starts uploading as soon as the Review screen shows, so Generate rarely waits on it.
   // Keyed by the blob: a retake makes a new blob, so an older upload is simply ignored.
   const captureUploadRef = useRef<{ blob: Blob; promise: Promise<UploadImageResult> } | null>(null);
@@ -825,7 +826,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         let bucketPath = '';
         let photoRecordId: string | null = null;
         let compositedHttpsUrl: string | null = null;
+        // The overlaid version is archived for every photo; when no overlay (or card frame)
+        // was applied it is identical to the clean copy and shares its storage paths.
+        const compositeDiffers = finalComposite !== cleanImage;
+        let overlayPath = '';
+        let overlayUrl = compositeDiffers ? finalComposite : bucketUrl;
+        let originalPath = '';
+        let originalUrl = '';
 
+        // 1. Archive the bare AI generation (no overlay).
         if (!shouldSkipClean) {
           const bucketResult = await retryAsync(() => uploadGeneratedPhoto(cleanImage, event.id), {
             isSuccess: (r) => !r.error,
@@ -836,33 +845,20 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           } else {
             bucketUrl = bucketResult.url;
             bucketPath = bucketResult.path;
+            if (!compositeDiffers) {
+              overlayUrl = bucketUrl;
+              overlayPath = bucketPath;
+            }
             console.log('✅ Uploaded clean AI image (no overlay) to event-photos bucket:', bucketUrl);
           }
-          if (isCurrentPhoto()) {
-            setGeneratedImageUrl(bucketUrl);
-            if (!isPrivateMode && !event.smugmugGalleryKey) setShareUrl(bucketUrl);
-          }
-          photoRecordId = await retryAsync(() => saveEventPhotoRecord(
-            event.id,
-            selectedPrompt.id,
-            bucketPath,
-            bucketUrl,
-            null,
-            null,
-            null,
-            retentionDays
-          ), { isSuccess: (id) => !!id });
-          if (isCurrentPhoto()) setBucketPhotoId(photoRecordId);
         }
 
-        // In private sharing mode, upload the overlaid version to storage and use it for sharing
-        if (isPrivateMode) {
+        // 2. Archive the overlaid version (the guest share copy) for every photo.
+        if (compositeDiffers) {
           const overlayResult = await retryAsync(() => uploadGeneratedPhoto(finalComposite, event.id), {
             isSuccess: (r) => !r.error,
             onRetry: (n, why) => console.warn(`Overlay photo upload failed (attempt ${n}), retrying:`, why),
           });
-          let overlayUrl = finalComposite;
-          let overlayPath = '';
           if (overlayResult.error) {
             console.error('Overlay bucket upload failed, falling back to base64:', overlayResult.error);
           } else {
@@ -871,26 +867,48 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             compositedHttpsUrl = overlayResult.url;
             console.log('✅ Uploaded overlaid image to event-photos bucket:', overlayUrl);
           }
-          if (isCurrentPhoto()) {
-            setGeneratedImageUrl(overlayUrl);
-            setShareUrl(overlayUrl);
-          }
+        }
 
-          if (shouldSkipClean || !photoRecordId) {
-            photoRecordId = await retryAsync(() => saveEventPhotoRecord(
-              event.id,
-              selectedPrompt.id,
-              shouldSkipClean ? overlayPath : bucketPath,
-              shouldSkipClean ? overlayUrl : bucketUrl,
-              null,
-              overlayPath || null,
-              overlayUrl || null,
-              retentionDays
-            ), { isSuccess: (id) => !!id });
-            if (isCurrentPhoto()) setBucketPhotoId(photoRecordId);
-          } else if (photoRecordId) {
-            await updateEventPhotoOverlayUrl(photoRecordId, overlayPath, overlayUrl);
+        // 3. Archive the guest's original camera photo (best effort; sharing never waits on it).
+        try {
+          const compressedOriginal = await compressForUpload(capturedImage);
+          const originalResult = await uploadGeneratedPhoto(compressedOriginal, event.id);
+          if (originalResult.error) {
+            console.warn('Original photo archive upload failed:', originalResult.error);
+          } else {
+            originalUrl = originalResult.url;
+            originalPath = originalResult.path;
+            console.log('✅ Uploaded original camera photo to event-photos bucket:', originalUrl);
           }
+        } catch (originalErr) {
+          console.warn('Original photo could not be archived:', originalErr);
+        }
+
+        // 4. One record holds all three versions for the future gallery app.
+        photoRecordId = await retryAsync(() => saveEventPhotoRecord(
+          event.id,
+          selectedPrompt.id,
+          shouldSkipClean ? overlayPath : bucketPath,
+          shouldSkipClean ? overlayUrl : bucketUrl,
+          null,
+          {
+            overlayStoragePath: overlayPath || null,
+            overlayPublicUrl: overlayUrl || null,
+            originalStoragePath: originalPath || null,
+            originalPublicUrl: originalUrl || null,
+          },
+          retentionDays
+        ), { isSuccess: (id) => !!id });
+        if (isCurrentPhoto()) setBucketPhotoId(photoRecordId);
+
+        // Sharing: guests always get the overlaid version. Set the locally archived overlaid
+        // copy right away so sharing is instant; when the event has a SmugMug gallery its
+        // background upload upgrades the link once it lands (private mode keeps the local one).
+        const localShareUrl = overlayUrl || bucketUrl;
+        if (isCurrentPhoto()) {
+          setGeneratedImageUrl(localShareUrl);
+          setShareUrl(localShareUrl);
+          localShareUrlRef.current = localShareUrl;
         }
 
         let printableUrl: string | null = null;
@@ -958,7 +976,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
 
         // Background uploads (SmugMug, Dropbox) - same as before, they start once the photo is saved.
-        startGalleryUploads(photoRecordId, bucketUrl);
+        startGalleryUploads(photoRecordId, bucketUrl, localShareUrl);
 
         if (eventHasUnlimitedCredits(event)) {
           void logBypassedEventCreditUsage(event.id, creditCost);
@@ -995,7 +1013,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
       };
 
-      const startGalleryUploads = (photoRecordId: string | null, bucketUrl: string) => {
+      const startGalleryUploads = (photoRecordId: string | null, bucketUrl: string, localShareUrl: string) => {
         const backgroundPromises: Promise<any>[] = [];
         const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
 
@@ -1015,16 +1033,18 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             })()
               .then((result) => {
                 console.log('✅ Uploaded generated to SmugMug:', result.imageUrl);
-                if (!isPrivateMode && isCurrentPhoto()) {
+                // Upgrade sharing to the SmugMug direct URL only while it still points at the
+                // locally archived overlaid copy, so a link/QR the guest already received is
+                // not swapped out from under them (private mode keeps the local copy).
+                if (!isPrivateMode && isCurrentPhoto() && localShareUrlRef.current === localShareUrl) {
                   setShareUrl(result.imageUrl);
+                  localShareUrlRef.current = result.imageUrl;
                 }
                 // The smugmug-api function saves smugmug_url on the photo row (service role).
               })
               .catch((smugmugErr) => {
                 console.error('SmugMug upload failed for generated:', smugmugErr);
-                if (!isPrivateMode && isCurrentPhoto()) {
-                  setShareUrl(bucketUrl);
-                }
+                // Sharing keeps the locally archived overlaid copy; no clean fallback.
               })
           );
         }
@@ -1213,6 +1233,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setFinalImage(null);
     setGeneratedImageUrl(null);
     setShareUrl(null);
+    localShareUrlRef.current = null;
     setBucketPhotoId(null);
     setSelectedPrompt(null);
     setSelectedMode(null);
@@ -1248,6 +1269,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setFinalImage(photo.finalImage);
     setGeneratedImageUrl(photo.generatedImageUrl);
     setShareUrl(photo.shareUrl);
+    localShareUrlRef.current = photo.shareUrl;
     setGeneratedImageId(photo.generatedImageId);
     setBucketPhotoId(photo.bucketPhotoId);
     setSelectedPrompt(null);

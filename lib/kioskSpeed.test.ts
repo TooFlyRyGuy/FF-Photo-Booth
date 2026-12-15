@@ -37,11 +37,26 @@ test('the photo shows before anything is saved', () => {
 test('background saves retry, and a failed record is not charged', () => {
   const saveBody = between(gen, 'const savePhotoInBackground', 'const startGalleryUploads');
   assert.match(saveBody, /retryAsync\(\(\) => uploadGeneratedPhoto\(cleanImage, event\.id\)/);
+  assert.match(saveBody, /retryAsync\(\(\) => uploadGeneratedPhoto\(finalComposite, event\.id\)/);
+  assert.match(saveBody, /uploadGeneratedPhoto\(compressedOriginal, event\.id\)/);
+  assert.match(saveBody, /originalStoragePath: originalPath \|\| null/);
   assert.match(saveBody, /retryAsync\(\(\) => saveGeneratedImage\(/);
   const failed = saveBody.indexOf('if (!imageId) {');
   assert.ok(failed > 0 && failed < saveBody.indexOf('consumeCredit('), 'no charge without a record');
   assert.match(saveBody.slice(failed, saveBody.indexOf('return;', failed)), /finishEventCreditReservation\(backgroundReservationId, false\)/);
   assert.match(saveBody, /setErrorMsg\(t\('kiosk\.photoSaveFailed'\)\)/);
+});
+
+test('all three photo versions are archived and guests share the overlaid one', () => {
+  const saveBody = between(gen, 'const savePhotoInBackground', 'const startGalleryUploads');
+  // The overlaid copy is uploaded for every photo, not only private-sharing events.
+  assert.match(saveBody, /2\. Archive the overlaid version/);
+  assert.equal(saveBody.includes('if (isPrivateMode) {'), false);
+  // Sharing points at the locally archived overlaid copy, never the clean one.
+  assert.match(saveBody, /const localShareUrl = overlayUrl \|\| bucketUrl;/);
+  const smugmug = between(gen, 'const startGalleryUploads', 'if (userSettings?.dropboxEnabled');
+  assert.match(smugmug, /localShareUrlRef\.current === localShareUrl/);
+  assert.equal(smugmug.includes('setShareUrl(bucketUrl)'), false);
 });
 
 test('share state only updates for the photo still on screen', () => {

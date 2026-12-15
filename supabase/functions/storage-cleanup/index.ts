@@ -105,13 +105,14 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // --- Phase 2: Clean event-photos bucket based on retention_expires_at ---
+    // --- Phase 2: Clean event-photos bucket based on retention_expires_at / purge_after ---
     const nowIso = new Date().toISOString();
     console.log(`[event-photos] Cleaning up photos expired before: ${nowIso}`);
 
-    // Query event_photos for expired records (retention_expires_at is not null and has passed)
+    // Query event_photos for expired records: either the event's own retention window has
+    // passed, or the hard one-year purge deadline (set on every new record) has passed.
     const expiredResponse = await fetch(
-      `${supabaseUrl}/rest/v1/event_photos?select=id,storage_path,overlay_storage_path&retention_expires_at=not.is.null&retention_expires_at=lt.${nowIso}`,
+      `${supabaseUrl}/rest/v1/event_photos?select=id,storage_path,overlay_storage_path,original_storage_path&or=(retention_expires_at=not.is.null,purge_after=not.is.null)&or=(retention_expires_at.lt.${nowIso},purge_after.lt.${nowIso})`,
       {
         method: "GET",
         headers: {
@@ -130,7 +131,7 @@ Deno.serve(async (req: Request) => {
       const expiredRecords = await expiredResponse.json();
       console.log(`[event-photos] Found ${expiredRecords.length} expired photo records`);
 
-      // Collect all storage paths to delete (both clean and overlay paths)
+      // Collect all storage paths to delete (clean, overlay, and archived original)
       const pathsToDelete: string[] = [];
       const recordIdsToDelete: string[] = [];
 
@@ -141,6 +142,9 @@ Deno.serve(async (req: Request) => {
         }
         if (record.overlay_storage_path && record.overlay_storage_path !== record.storage_path) {
           pathsToDelete.push(record.overlay_storage_path);
+        }
+        if (record.original_storage_path && record.original_storage_path !== record.storage_path) {
+          pathsToDelete.push(record.original_storage_path);
         }
       }
 
@@ -195,6 +199,73 @@ Deno.serve(async (req: Request) => {
             console.error(`Failed to delete event_photos records: ${errorText}`);
           } else {
             console.log(`[event-photos] Deleted ${batch.length} expired records`);
+          }
+        }
+      }
+    }
+
+    // --- Phase 3: One-year hard purge for event-assets (overlays, logos, backgrounds) ---
+    // Event files are kept for one year after upload, matching the photo purge deadline.
+    const assetCutoff = new Date();
+    assetCutoff.setFullYear(assetCutoff.getFullYear() - 1);
+    const assetCutoffIso = assetCutoff.toISOString();
+    console.log(`[event-assets] Cleaning up files older than: ${assetCutoffIso}`);
+
+    const assetListResponse = await fetch(
+      `${supabaseUrl}/storage/v1/object/list/event-assets`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${supabaseServiceKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          prefix: "",
+          limit: 1000,
+          sortBy: { column: "created_at", order: "asc" },
+        }),
+      }
+    );
+
+    if (!assetListResponse.ok) {
+      const errorText = await assetListResponse.text();
+      stats.errors.push(`event-assets list failed: ${errorText}`);
+      console.error(`Failed to list event-assets files: ${errorText}`);
+    } else {
+      const files = await assetListResponse.json();
+      console.log(`[event-assets] Found ${files.length} files`);
+
+      const assetsToDelete: string[] = [];
+      for (const file of files) {
+        if (new Date(file.created_at) < assetCutoff) {
+          assetsToDelete.push(file.name);
+        }
+      }
+
+      console.log(`[event-assets] Deleting ${assetsToDelete.length} old files...`);
+
+      if (assetsToDelete.length > 0) {
+        const batchSize = 100;
+        for (let i = 0; i < assetsToDelete.length; i += batchSize) {
+          const batch = assetsToDelete.slice(i, i + batchSize);
+          const deleteResponse = await fetch(
+            `${supabaseUrl}/storage/v1/object/event-assets`,
+            {
+              method: "DELETE",
+              headers: {
+                Authorization: `Bearer ${supabaseServiceKey}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({ prefixes: batch }),
+            }
+          );
+          if (deleteResponse.ok) {
+            stats.deletedFiles += batch.length;
+          } else {
+            const errorText = await deleteResponse.text();
+            stats.failedDeletions += batch.length;
+            stats.errors.push(`event-assets batch deletion failed: ${errorText}`);
+            console.error(`Failed to delete event-assets batch: ${errorText}`);
           }
         }
       }

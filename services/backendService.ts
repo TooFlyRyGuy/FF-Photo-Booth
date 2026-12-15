@@ -1620,22 +1620,32 @@ export const saveGeneratedImage = async (
   return data;
 };
 
+export interface ArchivePaths {
+  overlayStoragePath: string | null;
+  overlayPublicUrl: string | null;
+  originalStoragePath: string | null;
+  originalPublicUrl: string | null;
+}
+
 export const saveEventPhotoRecord = async (
   eventId: string,
   promptId: string,
   storagePath: string,
   publicUrl: string,
   smugmugUrl: string | null = null,
-  overlayStoragePath: string | null = null,
-  overlayPublicUrl: string | null = null,
+  archive: ArchivePaths = { overlayStoragePath: null, overlayPublicUrl: null, originalStoragePath: null, originalPublicUrl: null },
   retentionDays: number | null = 30
 ): Promise<string | null> => {
+  const now = new Date();
   let retentionExpiresAt: string | null = null;
   if (retentionDays !== null) {
-    const expires = new Date();
+    const expires = new Date(now);
     expires.setDate(expires.getDate() + retentionDays);
     retentionExpiresAt = expires.toISOString();
   }
+  // Hard one-year purge deadline: photo storage never survives past a year.
+  const purgeAfter = new Date(now);
+  purgeAfter.setFullYear(purgeAfter.getFullYear() + 1);
 
   const { data, error } = await supabase
     .from('event_photos')
@@ -1645,9 +1655,12 @@ export const saveEventPhotoRecord = async (
       storage_path: storagePath,
       public_url: publicUrl,
       smugmug_url: smugmugUrl,
-      overlay_storage_path: overlayStoragePath,
-      overlay_public_url: overlayPublicUrl,
+      overlay_storage_path: archive.overlayStoragePath,
+      overlay_public_url: archive.overlayPublicUrl,
+      original_storage_path: archive.originalStoragePath,
+      original_public_url: archive.originalPublicUrl,
       retention_expires_at: retentionExpiresAt,
+      purge_after: purgeAfter.toISOString(),
     })
     .select('id')
     .maybeSingle();
@@ -1689,6 +1702,24 @@ export const updateEventPhotoOverlayUrl = async (
 
   if (error) {
     console.error('Failed to update event photo overlay URL:', error);
+  }
+};
+
+export const updateEventPhotoOriginalUrl = async (
+  photoId: string,
+  originalStoragePath: string,
+  originalPublicUrl: string
+): Promise<void> => {
+  const { error } = await supabase
+    .from('event_photos')
+    .update({
+      original_storage_path: originalStoragePath,
+      original_public_url: originalPublicUrl,
+    })
+    .eq('id', photoId);
+
+  if (error) {
+    console.error('Failed to update event photo original URL:', error);
   }
 };
 
