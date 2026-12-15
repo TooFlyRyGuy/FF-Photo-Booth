@@ -31,7 +31,7 @@
     },
     "gemini-generate-image": {
       "hasChanged": false,
-      "hash": "11874deac222b7a1ddc1340b4f7c29f504547c18927f46afeff6a258ecc9777f"
+      "hash": "b32429ef7efb0e8f1eb48bf56df99591dd892d9474c4d4b648775ad623645d64"
     },
     "gemini-generate-text": {
       "hasChanged": false,
@@ -63,7 +63,7 @@
     },
     "smugmug-api": {
       "hasChanged": false,
-      "hash": "48f071d1e741b4a7b0839bbf44090cbb2cec50b7a80f5f7967ec198daf97bebe"
+      "hash": "5f18f5484e8ce23d17700985e8685c2d63b70042f3998ca18cd2a2ea01894828"
     },
     "smugmug-oauth-callback": {
       "hasChanged": false,

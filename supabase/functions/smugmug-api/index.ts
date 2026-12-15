@@ -414,6 +414,47 @@ async function uploadImage(
   }
 }
 
+// Guests share the direct image file, not the gallery page. The upload response
+// only carries the album-page URL, so ask the SmugMug image endpoint for the
+// real photos.smugmug.com JPEG. Falls back to a URL rewrite if the lookup fails.
+async function resolveDirectImageUrl(
+  accessToken: string,
+  accessTokenSecret: string,
+  imageApiUrl: string,
+  fileName: string
+): Promise<string> {
+  try {
+    const data = await makeSmugMugRequest('GET', imageApiUrl, accessToken, accessTokenSecret);
+    const albumImage = data?.Response?.AlbumImage;
+    if (albumImage) {
+      const largeUrl = albumImage.Uris?.LargeImage?.Uri;
+      const direct = typeof largeUrl === 'string' ? largeUrl : typeof albumImage.Url === 'string' ? albumImage.Url : '';
+      if (direct) {
+        console.log(`Resolved direct image URL: ${direct}`);
+        return direct;
+      }
+      console.error(`No direct URL on AlbumImage for ${fileName}:`, Object.keys(albumImage));
+    } else {
+      console.error(`No AlbumImage in image response for ${fileName}`);
+    }
+  } catch (resolveError: any) {
+    console.error(`Failed to resolve direct image URL for ${fileName}:`, resolveError?.message || resolveError);
+  }
+
+  // The gallery page usually ends in /i-KEY; the direct file lives at
+  // https://photos.smugmug.com/photos/i-KEY/0/XL/i-KEY-XL.jpg
+  const match = imageApiUrl.match(/\/(i-[A-Za-z0-9]+)\/?$/);
+  if (match) {
+    const key = match[1];
+    const rewritten = `https://photos.smugmug.com/photos/${key}/0/XL/${key}-XL.jpg`;
+    console.log(`Falling back to rewritten image URL: ${rewritten}`);
+    return rewritten;
+  }
+
+  console.log('No image key in URL, returning original');
+  return imageApiUrl;
+}
+
 Deno.serve(async (req: Request) => {
   try {
     if (req.method === "OPTIONS") {
@@ -482,11 +523,18 @@ Deno.serve(async (req: Request) => {
         throw new Error('Missing required parameters for upload');
       }
 
-      const imageUrl = await uploadImage(
+      const uploadedUrl = await uploadImage(
         settings.smugmug_oauth_token,
         settings.smugmug_oauth_token_secret,
         galleryKey,
         imageData,
+        fileName
+      );
+
+      const imageUrl = await resolveDirectImageUrl(
+        settings.smugmug_oauth_token,
+        settings.smugmug_oauth_token_secret,
+        uploadedUrl,
         fileName
       );
 

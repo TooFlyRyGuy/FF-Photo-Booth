@@ -71,7 +71,7 @@ test('admin test email sends the sample and waits for a saved subject and body',
   assert.match(admin, /setTestEmailStatus\(ok \? 'sent' : 'failed'\)/);
 });
 
-test('kiosk email uses the direct image and sms keeps the page url', () => {
+test('kiosk sends the direct image on email and sms', () => {
   const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
   assert.match(kiosk, /sendEmail\(\s*email,\s*smugmugDirectImageUrl\(pageUrl\)/);
   assert.match(kiosk, /sendEmail\(\s*emailAddress\.trim\(\),\s*smugmugDirectImageUrl\(shareUrl\)/);
@@ -79,6 +79,6 @@ test('kiosk email uses the direct image and sms keeps the page url', () => {
   const smsCalls = [...kiosk.matchAll(/sendSms\([^)]*\)/g)].map((match) => match[0]);
   assert.ok(smsCalls.length >= 2);
   for (const call of smsCalls) {
-    assert.equal(call.includes('smugmugDirectImageUrl'), false, call);
+    assert.equal(call.includes('smugmugDirectImageUrl'), true, call);
   }
 });

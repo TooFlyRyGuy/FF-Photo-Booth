@@ -1133,7 +1133,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     beginSending('sms');
     setErrorMsg('');
     try {
-      const ok = await sendSms(phone, shareUrl, imageId, event.id);
+      const ok = await sendSms(phone, smugmugDirectImageUrl(shareUrl), imageId, event.id);
       if (deliveryEpochRef.current !== epochAtSend) return;
       if (!ok) {
         autoSendStartedRef.current.delete(`${imageId}:sms:${phone}`);
@@ -1159,9 +1159,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     if (!shareUrl) return;
 
     const template = event.smsMessage || "Here's your AI-generated photo from {event_name}! {image_url}";
+    const directUrl = smugmugDirectImageUrl(shareUrl);
     const message = template
       .replace(/\{event_name\}/g, event.name)
-      .replace(/\{image_url\}/g, shareUrl);
+      .replace(/\{image_url\}/g, directUrl);
     window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
     setWhatsappSent(true);
     setDeliveryCountdown(sharingTimeout);
@@ -1649,7 +1650,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         jobs.push({
           channel: 'sms',
           destination: phone,
-          run: () => sendSms(phone, pageUrl, imageId, event.id),
+          run: () => sendSms(phone, smugmugDirectImageUrl(pageUrl), imageId, event.id),
         });
       }
     }
@@ -3118,7 +3119,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       <div className="flex flex-col items-center text-center gap-3 md:gap-4">
         <div className="bg-white rounded-2xl border-2 border-slate-300 p-4 md:p-6">
           <QRCodeSVG
-            value={shareUrl || ''}
+            value={smugmugDirectImageUrl(shareUrl || '')}
             size={320}
             level="M"
             includeMargin={false}
