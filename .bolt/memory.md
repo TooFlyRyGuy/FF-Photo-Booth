@@ -28,17 +28,24 @@
   - Fields with `aiGenerated: true` are guest-visible text/paragraph fields; calls `prompt-assistant` edge function (`type: "expandField"`) with anon key in both `Authorization: Bearer` and `apikey` headers.
   - Response `{ text }` fills field, clamped to char limit; editable, re-tappable, never required.
   - **Guest content is authoritative:** photo generation uses the guest's submitted value exactly; AI only runs on explicit tap.
-- **SmugMug direct-URL delivery — history & current state:**
-  - First fix guessed a direct-URL pattern (`/XL/` short form) → **404**; a brief flawed deployment saved dead guessed links (e.g. the photo at 21:56). Direct file URLs contain a secret token segment obtainable **only from SmugMug's image API**.
-  - `smugmug-api` edge function now queries SmugMug's image endpoint post-upload for the tokenized direct file URL, saves it in `smugmug_url`; fallback is the gallery page URL (always works), never a guessed URL.
-  - Kiosk-side `smugmugDirectImageUrl` converter and email-only link rewriting were removed — all channels deliver the saved URL unchanged.
-  - **Repaired** the one dead saved link (21:56 photo) to its gallery page URL; older photos keep gallery-page links (still work); only new uploads get direct URLs.
-  - User has not yet tested a photo taken after the corrected fix went live.
+- **SmugMug delivery — direct file URLs:**
+  - Direct file URLs contain a secret token segment obtainable only from SmugMug's image API (guessed `/XL/` patterns 404 — do not retry).
+  - `smugmug-api` edge function queries SmugMug's image endpoint post-upload for the tokenized URL, saved in `smugmug_url`; fallback is the gallery page URL, never a guessed URL.
+  - Kiosk-side link rewriting removed — all channels deliver the saved URL unchanged.
+- **Photo-save failure + recovery ( Holiday Sampler, resolved live):**
+  - A kiosk photo can generate and land in storage while the post-generation record-keeping step silently fails (no DB row, no SmugMug upload, no gallery entry). Orphaned storage files can be identified by comparing storage timestamps against photo tables; the missing record, analytics row, and SmugMug upload can be back-filled manually.
+  - **SmugMug race:** immediately after upload, SmugMug may not yet serve the image's details, so direct-URL lookup fails. Fixed: lookup retries for several seconds before falling back to the gallery page URL.
+  - **New recovery action:** re-resolve any already-saved photo that only has a gallery page URL. Album image internal addresses end in a sequence number (`.../image/<key>-0`) that can't be guessed — resolve via the album's image list, matching entries by photo key.
+  - **OAuth gotchas:** query-string params (e.g. `?count=`) must not be included in the OAuth signature (default page size already 500); failed signature attempts can flag the SmugMug connection as needing re-authorization ("Connection not active") — check/restore the connection when OAuth errors cluster.
+- **Overlaid-vs-clean caveat:** if the record-keeping step fails, the composited (overlaid) photo was never uploaded; manual recovery uploads the clean storage file, so its saved link lacks the overlay. Normal new photos bake the overlay before upload.
+- **Kiosk ↔ event binding:** the kiosk runs the event whose kiosk link (passcode URL) was used to open it. Multiple events can be active simultaneously; a tablet left on a stale link saves photos to that event with that event's settings. Testing a specific event requires opening that event's own kiosk link from its admin page.
+- Overlay presence is per-event (event's overlay image setting) — a missing overlay means the wrong event was active, not a generation bug.
 - All kiosk strings in all 8 languages, anchored to `kiosk.aiGenerating` naming.
-- 294 tests pass; build succeeds; publish via Bolt Publish button (user action).
+- Tests pass; build succeeds; publish via Bolt Publish button (user action).
 
 ## Open questions & assumptions
 
 - For a **required** AI-expandable field left empty, Continue blocks until text exists — assumed, unconfirmed.
-- **Top priority:** live verification that a new kiosk photo (post-fix) delivers the tokenized direct file URL via SMS/QR/WhatsApp/email. If the next test still returns a gallery page, inspect the SmugMug image-lookup API response.
-- Pending verification: AI-expandable field on real kiosk; attract-screen 3-zone layout; timezone round-trip; Fun Frame og tags; Gemini relaxed safety.
+- Pending verification: a **fresh** Holiday Sampler kiosk photo — should show overlay, land in Holiday Sampler's gallery, and deliver a working direct link on email/text/QR (prior recovered photo's link is the clean/no-overlay image).
+- Pending verification: AI-expandable field on real kiosk; attract-screen 3-zone layout; timezone round-trip; Fun Frame og tags.
+- Root cause of the original silent save failure (record step) not yet identified — may recur.

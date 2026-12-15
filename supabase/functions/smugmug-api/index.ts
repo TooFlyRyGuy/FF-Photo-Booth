@@ -424,37 +424,100 @@ async function resolveDirectImageUrl(
   imageApiUri: string,
   pageUrl: string
 ): Promise<string> {
-  try {
-    const albumImageResp = await makeSmugMugRequest('GET', imageApiUri, accessToken, accessTokenSecret);
-    const albumImage = albumImageResp?.Response?.AlbumImage || albumImageResp?.Response?.Image;
-    if (!albumImage) {
-      console.error(`No AlbumImage in response for ${imageApiUri}`);
-    } else {
-      const largestUri = albumImage.Uris?.LargestImage?.Uri
-        || albumImage.Uris?.X2LargeImage?.Uri
-        || albumImage.Uris?.LargeImage?.Uri;
-      if (typeof largestUri === 'string' && largestUri) {
-        const largestResp = await makeSmugMugRequest('GET', largestUri, accessToken, accessTokenSecret);
-        const direct = largestResp?.Response?.LargestImage?.Url
-          ?? largestResp?.Response?.X2LargeImage?.Url
-          ?? largestResp?.Response?.LargeImage?.Url;
-        if (typeof direct === 'string' && direct) {
-          console.log(`Resolved direct image URL: ${direct}`);
-          return direct;
-        }
-        console.error(`No Url on size response for ${imageApiUri}:`, Object.keys(largestResp?.Response || {}));
+  // SmugMug occasionally cannot serve a freshly uploaded image's details for a
+  // few seconds, so try a few times before settling for the page URL.
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const albumImageResp = await makeSmugMugRequest('GET', imageApiUri, accessToken, accessTokenSecret);
+      const albumImage = albumImageResp?.Response?.AlbumImage || albumImageResp?.Response?.Image;
+      if (!albumImage) {
+        console.error(`No AlbumImage in response for ${imageApiUri}`);
       } else {
-        console.error(`No LargestImage Uri on album image for ${imageApiUri}:`, Object.keys(albumImage.Uris || {}));
+        const largestUri = albumImage.Uris?.LargestImage?.Uri
+          || albumImage.Uris?.X2LargeImage?.Uri
+          || albumImage.Uris?.LargeImage?.Uri;
+        if (typeof largestUri === 'string' && largestUri) {
+          const largestResp = await makeSmugMugRequest('GET', largestUri, accessToken, accessTokenSecret);
+          const direct = largestResp?.Response?.LargestImage?.Url
+            ?? largestResp?.Response?.X2LargeImage?.Url
+            ?? largestResp?.Response?.LargeImage?.Url;
+          if (typeof direct === 'string' && direct) {
+            console.log(`Resolved direct image URL: ${direct}`);
+            return direct;
+          }
+          console.error(`No Url on size response for ${imageApiUri}:`, Object.keys(largestResp?.Response || {}));
+        } else {
+          console.error(`No LargestImage Uri on album image for ${imageApiUri}:`, Object.keys(albumImage.Uris || {}));
+        }
       }
+    } catch (resolveError: any) {
+      console.error(`Failed to resolve direct image URL for ${imageApiUri} (attempt ${attempt}/3):`, resolveError?.message || resolveError);
     }
-  } catch (resolveError: any) {
-    console.error(`Failed to resolve direct image URL for ${imageApiUri}:`, resolveError?.message || resolveError);
+    if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
   }
 
   // Last resort: the gallery page URL. It still shows the photo, unlike a guessed
   // file URL that 404s without the token segment.
   console.log(`Falling back to page URL: ${pageUrl}`);
   return pageUrl;
+}
+
+// Re-run the direct-URL lookup for a photo that was saved with only its gallery
+// page link (for example when the lookup raced the upload). The image key is the
+// last segment of the page URL; the album-image endpoint accepts album + key.
+async function resolveForSavedPhoto(
+  accessToken: string,
+  accessTokenSecret: string,
+  photoId: string,
+  galleryUri: string,
+  supabase: any
+): Promise<{ imageUrl: string; linked: boolean }> {
+  const { data: row, error } = await supabase
+    .from('event_photos')
+    .select('id, smugmug_url, public_url')
+    .eq('id', photoId)
+    .maybeSingle();
+  if (error || !row) {
+    throw new Error(`Photo ${photoId} not found`);
+  }
+
+  const currentUrl: string = row.smugmug_url || '';
+  if (currentUrl.includes('photos.smugmug.com')) {
+    return { imageUrl: currentUrl, linked: true };
+  }
+  if (!galleryUri) {
+    throw new Error('galleryKey is required to re-resolve a saved photo');
+  }
+
+  const key = currentUrl.split('/').filter(Boolean).pop() || '';
+  if (!key.startsWith('i-')) {
+    throw new Error(`Cannot derive image key from saved URL: ${currentUrl}`);
+  }
+  // A saved page URL's key alone cannot address the album-image endpoint (it
+  // needs a per-image sequence suffix), so find the image in the album's list
+  // instead and use the entry's own Uri.
+  const albumImagesResp = await makeSmugMugRequest('GET', `${galleryUri}!images`, accessToken, accessTokenSecret);
+  const albumImages = albumImagesResp?.Response?.AlbumImage || [];
+  const imageList = Array.isArray(albumImages) ? albumImages : [albumImages];
+  const match = imageList.find((img: any) => {
+    const imgUri: string = img?.Uri || '';
+    return imgUri.endsWith(`/image/${key}`) || img?.ImageKey === key.replace(/^i-/, '');
+  });
+  if (!match?.Uri) {
+    throw new Error(`Image ${key} not found in album ${galleryUri}`);
+  }
+  const albumImageUri = match.Uri.startsWith('http') ? match.Uri : `https://api.smugmug.com${match.Uri}`;
+  console.log(`Re-resolving saved photo ${photoId} via ${albumImageUri}`);
+
+  const imageUrl = await resolveDirectImageUrl(accessToken, accessTokenSecret, albumImageUri, currentUrl);
+  if (imageUrl === currentUrl) {
+    return { imageUrl, linked: true };
+  }
+  const { error: updateError } = await supabase
+    .from('event_photos')
+    .update({ smugmug_url: imageUrl })
+    .eq('id', photoId);
+  return { imageUrl, linked: !updateError };
 }
 
 Deno.serve(async (req: Request) => {
@@ -502,6 +565,28 @@ Deno.serve(async (req: Request) => {
         settings.smugmug_username
       );
 
+      return new Response(
+        JSON.stringify(result),
+        {
+          headers: {
+            ...corsHeaders,
+            'Content-Type': 'application/json',
+          },
+        }
+      );
+    }
+
+    if (action === 'resolve_photo_url') {
+      if (typeof photoId !== 'string' || !UUID_RE.test(photoId)) {
+        throw new Error('photoId is required for resolve_photo_url');
+      }
+      const result = await resolveForSavedPhoto(
+        settings.smugmug_oauth_token,
+        settings.smugmug_oauth_token_secret,
+        photoId,
+        galleryKey || '',
+        supabase
+      );
       return new Response(
         JSON.stringify(result),
         {
