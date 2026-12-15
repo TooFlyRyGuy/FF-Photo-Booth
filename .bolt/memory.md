@@ -38,18 +38,18 @@
 - **Kiosk ↔ event binding:** kiosk runs the event whose passcode link opened it; multiple events can be active simultaneously; testing an event requires opening its own kiosk link. Missing overlay means wrong event was active, not a generation bug.
 - **Trading cards (implemented, 298 tests pass):**
   - **5×7 sleeve layout (default):** two cards per sheet, print station cuts.
-  - **New 4×6 option ("trim and fold"):** event editor gains "Card sheet media" choice; picking 4×6 also switches the event's print size to 4×6 and reminds staff to set the DNP driver to 3.6×5" on 4×6 media (printer leaves 1″ blank strip).
-  - Kiosk builds a 1080×1500 sheet, card rotated to run across the paper flush left into the 3.6×5 print area; trim 1″ end, fold at 2.5″. Single rotation reads upright on both faces — counter-rotation from original plan intentionally dropped (verify on printed sample). Back above the fold, front below.
-  - **FF-Print-Station coordination (markers):** new file-name prefix `card-sheet-4x6-` (5×7 uses `card-sheet-`). Match `card-sheet-4x6` **before** `card-sheet` (plain prefix otherwise matches 4×6 sheets and would split them). `card-sheet-4x6-` files print **as-is** (no split/cut/rotation) on 4×6 media; regular 4×6 photo prints unchanged. Marker must ride in the file name because the job's `paper_size`/`cut` columns stay as the event saved them. Marker strings must stay identical to the booth side; full spec in `docs/print-station/` (print-station docs cover both markers).
-  - `CardSheetMedia` type added; DB setting has same protection as other print settings. 5×7 events behave exactly as before.
+  - **4×6 option ("trim and fold"):** event editor "Card sheet media" choice; picking 4×6 switches event print size to 4×6 and reminds staff to set the DNP driver to **3.5×5** on 4×6 media (printer leaves 1″ blank strip; earlier 3.6×5 wording corrected to 3.5×5 across admin editor, kiosk comments, print-station library, and DB comment).
+  - Kiosk builds a **1050×1500 sheet** matching the driver's 3.5×5 printable area; card strip fills printable width exactly (no white sliver — only the printer's 1″ media strip is blank). Card rotated to run across the paper flush left; trim 1″ end, fold at 2.5″. Single rotation reads upright on both faces — counter-rotation intentionally dropped (verify on printed sample). Back above the fold, front below.
+  - **FF-Print-Station coordination (markers):** file-name prefix `card-sheet-4x6-` (5×7 uses `card-sheet-`). Match `card-sheet-4x6` **before** `card-sheet` (plain prefix otherwise matches 4×6 sheets and would split them). `card-sheet-4x6-` files print **as-is** (no split/cut/rotation); regular 4×6 photo prints unchanged. Marker must ride in the file name (job `paper_size`/`cut` columns stay as event saved them). Marker strings must stay identical to booth side; full spec in `docs/print-station/` — handoff spec now says 1050×1500 on driver's 3.5×5 setting.
+  - `CardSheetMedia` type added; DB setting protected like other print settings. 5×7 events unchanged.
 - **Photo-save failure + recovery (Holiday Sampler, resolved live):** a kiosk photo once landed in storage while the DB row silently failed (manually back-filled; root cause unidentified, may recur). Album image addresses resolved via the album's image list matched by photo key — not guessable.
 - All kiosk strings in all 8 languages, anchored to `kiosk.aiGenerating` naming.
-- Tests pass (298; 295 baseline + 3 new 4×6 geometry tests); build succeeds; edge functions deployed; publish via Bolt Publish button (user action).
+- Tests pass (298; 295 baseline + 3 new 4×6 geometry tests, updated for 1050×1500); build succeeds; edge functions deployed; publish via Bolt Publish button (user action).
 
 ## Open questions & assumptions
 
 - For a **required** AI-expandable field left empty, Continue blocks until text exists — assumed, unconfirmed.
 - Pending live verification: fresh Holiday Sampler kiosk photo — all three copies land in storage, overlaid version delivers via email/text/QR with working direct link (and SmugMug upgrade when gallery connected).
 - Pending verification: AI-expandable field on real kiosk; attract-screen 3-zone layout; timezone round-trip; Fun Frame og tags.
-- **4×6 trading card:** print a sample to confirm the 1″ trim strip and fold orientation (single-rotation layout is the thing to eyeball on paper); FF-Print-Station PC app must be updated to handle the `card-sheet-4x6-` marker (docs written; marker details handed off to user).
+- **4×6 trading card:** print a sample to confirm the 1″ trim strip and fold orientation; FF-Print-Station PC app must be updated with the corrected spec (`card-sheet-4x6-` marker, driver 3.5×5, image 1050×1500, printed as-is) — docs written; user action.
 - Root cause of the original silent save failure (record step) not yet identified — may recur.

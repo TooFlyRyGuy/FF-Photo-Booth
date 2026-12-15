@@ -924,7 +924,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               cleanHttpsUrl: bucketUrl,
               eventId: event.id,
               // Named card-sheet-*: the Print Assistant splits a 5x7 sheet at the printer's cut line into two 3.5x5 halves
-              // (each holds one card: front | back) on one panel. Named card-sheet-4x6-*: print as-is on the DNP 3.6x5 area.
+              // (each holds one card: front | back) on one panel. Named card-sheet-4x6-*: print as-is on the DNP 3.5x5 area.
               cardSheet: !!cardPrintSheet,
               cardSheetMedia: printSettings.cardSheetMedia,
             }), { isSuccess: (url) => !!url });

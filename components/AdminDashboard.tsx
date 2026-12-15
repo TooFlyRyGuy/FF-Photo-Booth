@@ -2318,7 +2318,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                                 ...editingEvent,
                                 cardSheetMedia: media,
                                 // The print job's size comes from the event's saved size, and the station PC is
-                                // loaded with the matching media: 4x6 cards need the 3.6x5 driver setting on 4x6.
+                                // loaded with the matching media: 4x6 cards need the 3.5x5 driver setting on 4x6.
                                 ...(media === '4x6'
                                   ? { printPaperSize: '4x6' as const, printCut: 'none' as const }
                                   : { printPaperSize: '5x7' as const, printCut: 'none' as const }),
@@ -2331,13 +2331,13 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                           </select>
                           {(editingEvent.cardSheetMedia || '5x7') === '4x6' && (
                             <p className="text-xs text-amber-900">
-                              On the print station PC, set the DNP driver's paper size to 3.6×5 (4×6 media). The printer leaves a 1-inch blank strip: trim it off the edge, then fold — the front and back both read upright.
+                              On the print station PC, set the DNP driver's paper size to 3.5×5 (4×6 media). The printer leaves a 1-inch blank strip: trim it off the edge, then fold — the front and back both read upright.
                             </p>
                           )}
                         </div>
                         <p className="mt-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2">
                           {(editingEvent.cardSheetMedia || '5x7') === '4x6'
-                            ? 'Trading card mode prints one 2.5×3.5 trading card per 4×6 sheet, printed on the printer\u2019s 3.6×5 area flush left. Staff trim the 1-inch blank strip off the edge, then fold. It uses this event\u2019s print delivery and copy settings.'
+                            ? 'Trading card mode prints one 2.5×3.5 trading card per 4×6 sheet, printed on the printer\u2019s 3.5×5 area flush left. Staff trim the 1-inch blank strip off the edge, then fold. It uses this event\u2019s print delivery and copy settings.'
                             : 'Trading card mode prints 2.5×3.5 trading cards on a 5×7 sheet: the printer cuts it into two 3.5×5 halves, and each half holds one card (front and back side by side, to be trimmed apart by hand). One copy is one sheet, so each copy gives two identical cards. It uses this event\u2019s print delivery and copy settings.'}
                           {' '}
                           {editingEvent.printEnabled !== true

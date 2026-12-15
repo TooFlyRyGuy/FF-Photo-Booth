@@ -236,11 +236,11 @@ test('old margin placeholders inside a prompt are removed so the instruction is 
   assert.ok(buildCardPrompt('Name: {player_name}', { player_name: '{safe_margin}' }, layout, 'front').startsWith('Name: {safe_margin}'));
 });
 
-test('the 4x6 sheet is the DNP 3.6x5 print area: one rotated front|back strip flush left, fold in the middle', () => {
-  assert.equal(CARD_SHEET_4X6_W, 3.6 * 300); // 1080 px, the driver's 3.6 in width at 300 dpi
+test('the 4x6 sheet is the DNP 3.5x5 print area: one rotated front|back strip flush left, fold in the middle', () => {
+  assert.equal(CARD_SHEET_4X6_W, 3.5 * 300); // 1050 px, the driver's 3.5 in width at 300 dpi
   assert.equal(CARD_SHEET_4X6_H, 5 * 300);   // 1500 px, the 5 in length
   assert.equal(CARD_SHEET_4X6_FOLD_Y, 750);  // back above the fold, front below it
-  assert.equal(CARD_SHEET_4X6_STRIP_W, PAPER_H / 2); // 1050 = the trimmed card strip; 30 px white stays on the right
+  assert.equal(CARD_SHEET_4X6_STRIP_W, CARD_SHEET_4X6_W); // 1050 = the trimmed card strip spans the full sheet width
   assert.equal(CARD_SHEET_4X6_ROTATION, -Math.PI / 2);
   // the bleed sits outside the sheet on the left and through the trim line at the right
   assert.deepEqual(card4x6CanvasOrigin('front'), { x: -CARD_BLEED, y: CARD_SHEET_4X6_H + CARD_BLEED });
@@ -260,7 +260,7 @@ test('a 4x6 sheet places both card trims in x 0..1050, the front below the fold 
     const br = toSheet(side, CARD_BLEED + CARD_W, CARD_BLEED + CARD_H);
     assert.equal(tl.x, 0, side + ' trim starts at the left edge (nothing to trim there)');
     assert.equal(br.x, CARD_SHEET_4X6_STRIP_W, side + ' trim ends where the 1 in blank strip begins');
-    assert.equal(br.x, CARD_SHEET_4X6_W - 30);
+    assert.equal(br.x, CARD_SHEET_4X6_W);
     if (side === 'front') {
       assert.equal(Math.min(tl.y, br.y), CARD_SHEET_4X6_FOLD_Y);
       assert.equal(Math.max(tl.y, br.y), CARD_SHEET_4X6_H);

@@ -76,7 +76,7 @@ comment on column public.events.print_max_copies is
 comment on column public.events.print_event_limit is
   'Optional cap on copies for the event. Null means no cap. Cancelled and failed jobs do not count.';
 comment on column public.events.card_sheet_media is
-  'Media for trading card print sheets. 5x7: two cards per sheet, printer cuts. 4x6: one card per sheet on the DNP 3.6x5 area, 1-inch strip trimmed before folding.';
+  'Media for trading card print sheets. 5x7: two cards per sheet, printer cuts. 4x6: one card per sheet on the DNP 3.5x5 area, 1-inch strip trimmed before folding.';
 
 create or replace function public.prevent_anon_event_print_modification()
 returns trigger

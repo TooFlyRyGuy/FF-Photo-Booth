@@ -207,7 +207,7 @@ export const CARD_SHEET_FILE_PREFIX = 'card-sheet';
 
 /**
  * File-name prefix of an uploaded 4x6 trading card sheet (one card, front above fold / back below, on the DNP
- * 3.6x5 area). FF-Print-Station must print this image AS-IS: no split, no cut. Staff trim the printer's 1 in
+ * 3.5x5 area). FF-Print-Station must print this image AS-IS: no split, no cut. Staff trim the printer's 1 in
  * media blank off the long edge, then fold. Keep in sync with TradingCards.FileMarker4x6 in FF-Print-Station.
  */
 export const CARD_SHEET_4X6_FILE_PREFIX = 'card-sheet-4x6';

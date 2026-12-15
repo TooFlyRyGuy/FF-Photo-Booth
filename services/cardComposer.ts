@@ -225,7 +225,7 @@ export function composeCardSheet(env: CardCanvasEnv, front: CardCanvas, back: Ca
 }
 
 /**
- * The 4x6 card sheet (1080 x 1500, the DNP 3.6x5 area): the front|back pair rotated a quarter turn as one unit,
+ * The 4x6 card sheet (1050 x 1500, the DNP 3.5x5 area): the front|back pair rotated a quarter turn as one unit,
  * flush left, fold line between the back (top half) and the front (bottom half). The 1 in blank to trim off the
  * media edge is not part of this image. See lib/cardLayout.ts for the geometry.
  */

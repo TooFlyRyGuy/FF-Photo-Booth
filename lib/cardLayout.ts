@@ -415,21 +415,21 @@ export function cutEdgeForSide(side: CardSide): 'left' | 'right' {
 }
 
 // ---------------------------------------------------------------------------
-// 4x6 card sheet: one card per sheet on the DNP driver's 3.6x5 in area of 4x6 media.
+// 4x6 card sheet: one card per sheet on the DNP driver's 3.5x5 in area of 4x6 media.
 // The 1 in blank to trim off is printer media handling, NOT part of the image: the station PC's
-// driver is set to 3.6x5 on 4x6 media, and the printer leaves 1 in of the 6 in length unprinted.
+// driver is set to 3.5x5 on 4x6 media, and the printer leaves 1 in of the 6 in length unprinted.
 // ---------------------------------------------------------------------------
 
 /** Media choice for card sheets. '5x7' (default): two cards per sheet, printer cuts. '4x6': one card, staff trim and fold. */
 export type CardSheetMedia = '5x7' | '4x6';
 
-/** 3.6 x 5 in at 300 dpi. */
-export const CARD_SHEET_4X6_W = 1080;
+/** 3.5 x 5 in at 300 dpi: the pair strip fills the printable width exactly, flush left. */
+export const CARD_SHEET_4X6_W = PAPER_H / 2; // 1050
 export const CARD_SHEET_4X6_H = 1500;
 /** The fold between the back (above) and the front (below): half of the 5 in length. */
 export const CARD_SHEET_4X6_FOLD_Y = CARD_SHEET_4X6_H / 2; // 750
-/** The pair strip fills the full 5 in height and 3.5 in of the 3.6 in width, flush left (0.1 in white on the right). */
-export const CARD_SHEET_4X6_STRIP_W = PAPER_H / 2; // 1050
+/** The trimmed card strip spans the whole sheet width; the 1 in blank is the printer's, off the image. */
+export const CARD_SHEET_4X6_STRIP_W = CARD_SHEET_4X6_W; // 1050
 /** Print job paper size for a 4x6 card sheet. Cut stays 'none': staff trim the blank and fold. */
 export const CARD_PRINT_PAPER_SIZE_4X6 = '4x6' as const;
 
