@@ -404,55 +404,57 @@ async function uploadImage(
       throw new Error('No image URI or URL returned from SmugMug');
     }
 
-    const finalUrl = imageUrl || (imageUri.startsWith('http') ? imageUri : `https://api.smugmug.com${imageUri}`);
-    console.log(`Image uploaded successfully: ${finalUrl}`);
+    const apiUri = imageUri.startsWith('http') ? imageUri : `https://api.smugmug.com${imageUri}`;
+    console.log(`Image uploaded successfully. API URI: ${apiUri}, page URL: ${imageUrl}`);
 
-    return finalUrl;
+    return { apiUri, pageUrl: imageUrl || apiUri };
   } catch (error) {
     console.error('Error uploading image:', error);
     throw error;
   }
 }
 
-// Guests share the direct image file, not the gallery page. The upload response
-// only carries the album-page URL, so ask the SmugMug image endpoint for the
-// real photos.smugmug.com JPEG. Falls back to a URL rewrite if the lookup fails.
+// Guests share the direct image file, not the gallery page. The token segment in
+// the file URL (photos.smugmug.com/photos/i-KEY/0/<token>/X2/i-KEY-X2.jpg) cannot
+// be derived from the key alone — it must come from SmugMug's image API. Ask the
+// album-image endpoint, then its largest-image endpoint, for the real file URL.
 async function resolveDirectImageUrl(
   accessToken: string,
   accessTokenSecret: string,
-  imageApiUrl: string,
-  fileName: string
+  imageApiUri: string,
+  pageUrl: string
 ): Promise<string> {
   try {
-    const data = await makeSmugMugRequest('GET', imageApiUrl, accessToken, accessTokenSecret);
-    const albumImage = data?.Response?.AlbumImage;
-    if (albumImage) {
-      const largeUrl = albumImage.Uris?.LargeImage?.Uri;
-      const direct = typeof largeUrl === 'string' ? largeUrl : typeof albumImage.Url === 'string' ? albumImage.Url : '';
-      if (direct) {
-        console.log(`Resolved direct image URL: ${direct}`);
-        return direct;
-      }
-      console.error(`No direct URL on AlbumImage for ${fileName}:`, Object.keys(albumImage));
+    const albumImageResp = await makeSmugMugRequest('GET', imageApiUri, accessToken, accessTokenSecret);
+    const albumImage = albumImageResp?.Response?.AlbumImage || albumImageResp?.Response?.Image;
+    if (!albumImage) {
+      console.error(`No AlbumImage in response for ${imageApiUri}`);
     } else {
-      console.error(`No AlbumImage in image response for ${fileName}`);
+      const largestUri = albumImage.Uris?.LargestImage?.Uri
+        || albumImage.Uris?.X2LargeImage?.Uri
+        || albumImage.Uris?.LargeImage?.Uri;
+      if (typeof largestUri === 'string' && largestUri) {
+        const largestResp = await makeSmugMugRequest('GET', largestUri, accessToken, accessTokenSecret);
+        const direct = largestResp?.Response?.LargestImage?.Url
+          ?? largestResp?.Response?.X2LargeImage?.Url
+          ?? largestResp?.Response?.LargeImage?.Url;
+        if (typeof direct === 'string' && direct) {
+          console.log(`Resolved direct image URL: ${direct}`);
+          return direct;
+        }
+        console.error(`No Url on size response for ${imageApiUri}:`, Object.keys(largestResp?.Response || {}));
+      } else {
+        console.error(`No LargestImage Uri on album image for ${imageApiUri}:`, Object.keys(albumImage.Uris || {}));
+      }
     }
   } catch (resolveError: any) {
-    console.error(`Failed to resolve direct image URL for ${fileName}:`, resolveError?.message || resolveError);
+    console.error(`Failed to resolve direct image URL for ${imageApiUri}:`, resolveError?.message || resolveError);
   }
 
-  // The gallery page usually ends in /i-KEY; the direct file lives at
-  // https://photos.smugmug.com/photos/i-KEY/0/XL/i-KEY-XL.jpg
-  const match = imageApiUrl.match(/\/(i-[A-Za-z0-9]+)\/?$/);
-  if (match) {
-    const key = match[1];
-    const rewritten = `https://photos.smugmug.com/photos/${key}/0/XL/${key}-XL.jpg`;
-    console.log(`Falling back to rewritten image URL: ${rewritten}`);
-    return rewritten;
-  }
-
-  console.log('No image key in URL, returning original');
-  return imageApiUrl;
+  // Last resort: the gallery page URL. It still shows the photo, unlike a guessed
+  // file URL that 404s without the token segment.
+  console.log(`Falling back to page URL: ${pageUrl}`);
+  return pageUrl;
 }
 
 Deno.serve(async (req: Request) => {
@@ -523,7 +525,7 @@ Deno.serve(async (req: Request) => {
         throw new Error('Missing required parameters for upload');
       }
 
-      const uploadedUrl = await uploadImage(
+      const uploaded = await uploadImage(
         settings.smugmug_oauth_token,
         settings.smugmug_oauth_token_secret,
         galleryKey,
@@ -534,8 +536,8 @@ Deno.serve(async (req: Request) => {
       const imageUrl = await resolveDirectImageUrl(
         settings.smugmug_oauth_token,
         settings.smugmug_oauth_token_secret,
-        uploadedUrl,
-        fileName
+        uploaded.apiUri,
+        uploaded.pageUrl
       );
 
       // Best-effort: remember the SmugMug link on the event_photos row so the

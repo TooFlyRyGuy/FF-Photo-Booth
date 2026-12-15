@@ -19,7 +19,7 @@ import { LanguageCode, SUPPORTED_LANGUAGES, translateText } from '../lib/i18n';
 import { promptNeedsGuestInput, routeAfterGuestContinues, routeAfterModeSelected, routeBackFromPromptStep } from '../lib/kioskPromptFlow';
 import { isGuestVisibleField } from '../lib/promptVariables';
 import { cutForPaperSize, printEnqueueDecision, readEventPrintSettings, shouldAutoPrint, showGuestPrintButton } from '../lib/printStation';
-import { smugmugDirectImageUrl } from '../lib/smugmugImage';
+import { eventPhotoEmailImageUrl } from '../lib/smugmugImage';
 import { isValidGuestEmail, queuedSendChannels, sentDeliveryMessageKey } from '../lib/kioskSend';
 import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStationService';
 import { CARD_AI_ASPECT, buildCardPrompt, cardCreditCost, cardValuesFromAnswers, clampFieldAnswer, creditMultiplierForModes, getCardLayout, isCardPrompt } from '../lib/cardLayout';
@@ -1133,7 +1133,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     beginSending('sms');
     setErrorMsg('');
     try {
-      const ok = await sendSms(phone, smugmugDirectImageUrl(shareUrl), imageId, event.id);
+      const ok = await sendSms(phone, shareUrl, imageId, event.id);
       if (deliveryEpochRef.current !== epochAtSend) return;
       if (!ok) {
         autoSendStartedRef.current.delete(`${imageId}:sms:${phone}`);
@@ -1159,10 +1159,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     if (!shareUrl) return;
 
     const template = event.smsMessage || "Here's your AI-generated photo from {event_name}! {image_url}";
-    const directUrl = smugmugDirectImageUrl(shareUrl);
     const message = template
       .replace(/\{event_name\}/g, event.name)
-      .replace(/\{image_url\}/g, directUrl);
+      .replace(/\{image_url\}/g, shareUrl);
     window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
     setWhatsappSent(true);
     setDeliveryCountdown(sharingTimeout);
@@ -1182,7 +1181,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     beginSending('email');
     setErrorMsg('');
     try {
-      const ok = await sendEmail(emailAddress.trim(), smugmugDirectImageUrl(shareUrl), generatedImageId, event.id);
+      const ok = await sendEmail(emailAddress.trim(), shareUrl, generatedImageId, event.id);
       if (deliveryEpochRef.current !== epochAtSend) return;
       if (!ok) {
         autoSendStartedRef.current.delete(`${imageId}:email:${email}`);
@@ -1650,7 +1649,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         jobs.push({
           channel: 'sms',
           destination: phone,
-          run: () => sendSms(phone, smugmugDirectImageUrl(pageUrl), imageId, event.id),
+          run: () => sendSms(phone, pageUrl, imageId, event.id),
         });
       }
     }
@@ -1663,7 +1662,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         jobs.push({
           channel: 'email',
           destination: email,
-          run: () => sendEmail(email, smugmugDirectImageUrl(pageUrl), imageId, event.id),
+          run: () => sendEmail(email, pageUrl, imageId, event.id),
         });
       }
     }
@@ -3119,7 +3118,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       <div className="flex flex-col items-center text-center gap-3 md:gap-4">
         <div className="bg-white rounded-2xl border-2 border-slate-300 p-4 md:p-6">
           <QRCodeSVG
-            value={smugmugDirectImageUrl(shareUrl || '')}
+            value={shareUrl || ''}
             size={320}
             level="M"
             includeMargin={false}

@@ -1,4 +1,10 @@
-const IMAGE_KEY = /\/(i-[A-Za-z0-9]+)\/?$/;
+/**
+ * SmugMug direct file URLs contain a secret token segment
+ * (photos.smugmug.com/photos/i-KEY/0/<token>/X2/i-KEY-X2.jpg) that only the
+ * SmugMug API can supply. No client-side rewrite can produce one, so the
+ * smugmug-api edge function resolves the direct URL right after upload and
+ * every channel delivers the URL exactly as stored.
+ */
 
 /** Public JPEG used when an event has no photo to attach to a test email. */
 export const SAMPLE_EMAIL_IMAGE_URL =
@@ -9,31 +15,5 @@ export function eventPhotoEmailImageUrl(
 ): string {
   const raw = photo?.smugmug_url?.trim() || photo?.public_url?.trim() || '';
   if (!raw) return SAMPLE_EMAIL_IMAGE_URL;
-  return smugmugDirectImageUrl(raw);
-}
-
-function isSmugMugHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/\.$/, '');
-  return host === 'gallery.funframephoto.com' || host === 'smugmug.com' || host.endsWith('.smugmug.com');
-}
-
-/**
- * SmugMug gallery links that end in /i-KEY are HTML pages. Email clients need a
- * direct JPEG. Other URLs, including storage fallbacks, are returned unchanged.
- */
-export function smugmugDirectImageUrl(url: string): string {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return url;
-  }
-
-  if (!isSmugMugHost(parsed.hostname)) return url;
-
-  const match = parsed.pathname.match(IMAGE_KEY);
-  if (!match) return url;
-
-  const key = match[1];
-  return `https://photos.smugmug.com/photos/${key}/0/XL/${key}-XL.jpg`;
+  return raw;
 }
