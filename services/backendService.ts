@@ -1674,6 +1674,29 @@ export const saveEventPhotoRecord = async (
   return data?.id || null;
 };
 
+/**
+ * The short branded-link code for a saved photo (private sharing mode). Returns null on any problem
+ * (column not created yet, network, no row) so callers simply keep the normal link.
+ */
+export const fetchEventPhotoShareCode = async (photoId: string): Promise<string | null> => {
+  try {
+    const { data, error } = await supabase
+      .from('event_photos')
+      .select('share_code')
+      .eq('id', photoId)
+      .maybeSingle();
+    if (error) {
+      console.warn('Could not read the photo share code:', error.message);
+      return null;
+    }
+    const code = (data as { share_code?: string | null } | null)?.share_code;
+    return typeof code === 'string' && code ? code : null;
+  } catch (err) {
+    console.warn('Could not read the photo share code:', err);
+    return null;
+  }
+};
+
 export const updateEventPhotoSmugmugUrl = async (
   photoId: string,
   smugmugUrl: string

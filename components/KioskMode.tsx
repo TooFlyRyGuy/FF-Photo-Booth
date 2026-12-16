@@ -3,7 +3,7 @@ import { RefreshCw, WifiOff, Smartphone, Send, Download, Check, ArrowRight, Swit
 import { QRCodeSVG } from 'qrcode.react';
 import { Event, Prompt, GeneratedImage, UserSettings, GlobalSettings, PromptCustomField } from '../types';
 import { generateBoothImage, substitutePromptVariables, resolveCustomFields, expandCustomFieldWithAi } from '../services/geminiService';
-import { sendSms, sendEmail, saveGeneratedImage, saveEventPhotoRecord, getUserSettingsByUserId, getGlobalSettings, checkDeviceLimit, incrementDeviceUsage, getPromptTranslationsBatch, getKioskTextOverrides, saveDisclaimerAcknowledgment } from '../services/backendService';
+import { sendSms, sendEmail, saveGeneratedImage, saveEventPhotoRecord, fetchEventPhotoShareCode, getUserSettingsByUserId, getGlobalSettings, checkDeviceLimit, incrementDeviceUsage, getPromptTranslationsBatch, getKioskTextOverrides, saveDisclaimerAcknowledgment } from '../services/backendService';
 import { uploadImageToDropbox } from '../services/dropboxService';
 import { uploadToSmugMug } from '../services/smugmugService';
 import { resolveOverlayForPrompt } from '../lib/overlayResolve';
@@ -14,6 +14,7 @@ import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution, eventHa
 import { connectionRetryDelayMs, NO_CREDITS_RECHECK_MS } from '../lib/creditCheck';
 import { uploadImageWithRetry, uploadGeneratedPhoto, type UploadImageResult } from '../services/storageService';
 import { retryAsync } from '../lib/retry';
+import { buildBrandedShareUrl, shouldUseBrandedShareLink } from '../lib/shareLinks';
 import { compressForUpload } from '../services/imageCompression';
 import { LanguageCode, SUPPORTED_LANGUAGES, translateText } from '../lib/i18n';
 import { promptNeedsGuestInput, routeAfterGuestContinues, routeAfterModeSelected, routeBackFromPromptStep } from '../lib/kioskPromptFlow';
@@ -909,11 +910,18 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         // https link (theirs or SmugMug's) instead of a photo packed into the link itself.
         const localShareUrl = overlayUrl || bucketUrl;
         const shareableLocalUrl = localShareUrl.startsWith('https') ? localShareUrl : null;
+        // Private sharing: guests get the short branded link (photos.funframephoto.com/<code>) instead of the
+        // raw storage address. Any problem (no code yet, lookup failed) keeps the normal link.
+        let guestShareUrl = shareableLocalUrl;
+        if (shareableLocalUrl && photoRecordId && shouldUseBrandedShareLink(event)) {
+          const brandedUrl = buildBrandedShareUrl(await fetchEventPhotoShareCode(photoRecordId));
+          if (brandedUrl) guestShareUrl = brandedUrl;
+        }
         if (isCurrentPhoto()) {
           setGeneratedImageUrl(localShareUrl);
-          if (shareableLocalUrl) {
-            setShareUrl(shareableLocalUrl);
-            localShareUrlRef.current = shareableLocalUrl;
+          if (guestShareUrl) {
+            setShareUrl(guestShareUrl);
+            localShareUrlRef.current = guestShareUrl;
           }
         }
 
