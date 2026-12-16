@@ -26,7 +26,7 @@ export interface BoothImageRequestInput {
   aspectRatio?: string;
   modelName?: string;
   resolution?: '1K' | '2K' | '4K';
-  referenceImages?: Array<{ url: string; strength?: number }>;
+  referenceImages?: Array<{ url: string; strength?: number; role?: string | null; roleLabel?: string | null; roleNote?: string | null }>;
   eventId?: string;
   stickerMode?: boolean;
 }
@@ -74,9 +74,13 @@ export function buildBoothImageRequest(input: BoothImageRequestInput): Record<st
   }
 
   if (referenceImages && referenceImages.length > 0) {
+    // Role fields are forwarded only when set, so requests without roles are unchanged.
     body.referenceImages = referenceImages.map(ref => ({
       url: ref.url,
       strength: ref.strength,
+      ...(ref.role ? { role: ref.role } : {}),
+      ...(ref.roleLabel ? { roleLabel: ref.roleLabel } : {}),
+      ...(ref.roleNote ? { roleNote: ref.roleNote } : {}),
     }));
   } else if (referenceImageUrlOrBase64) {
     if (isReferenceUrl) {

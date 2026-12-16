@@ -200,6 +200,12 @@ export interface PromptCustomField {
 export interface ReferenceImage {
   url: string;
   strength?: number;
+  /** Optional per-reference role (see supabase/functions/gemini-generate-image/referenceRoles.ts). Missing = today's style-only behaviour. */
+  role?: string | null;
+  /** Free-text label for role "custom". */
+  roleLabel?: string | null;
+  /** Optional free-text instruction for any non-style role. */
+  roleNote?: string | null;
 }
 
 export interface Prompt {

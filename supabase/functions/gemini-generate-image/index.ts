@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { base64LengthForBytes, base64ToBytes, bytesToBase64, normalizeImageMime, parseBase64Image, planInlineImages } from "./inlineImages.ts";
+import { boothReferenceClosing, boothReferenceText, type ReferenceRoleInput } from "./referenceRoles.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -7,7 +8,7 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey",
 };
 
-interface ReferenceImageItem {
+interface ReferenceImageItem extends ReferenceRoleInput {
   url?: string;
   strength?: number;
 }
@@ -396,9 +397,8 @@ Deno.serve(async (req: Request) => {
         if (ref.url) {
           referenceSources.push({ kind: 'url', url: ref.url });
         }
-        const strength = ref.strength ?? 30;
-        const imageNum = i + 2;
-        finalPrompt += ` Image ${imageNum} (sent after the source) is a REFERENCE IMAGE. Apply the artistic style from Image ${imageNum} at ${strength}% intensity. Style means colors, lighting, and atmosphere only -- never facial features.`;
+        // No role (or role "style") gives exactly the previous text; other roles get role-specific text.
+        finalPrompt += boothReferenceText(ref, i);
       }
       hasReference = true;
     } else if (referenceFileUri) {
@@ -421,7 +421,7 @@ Deno.serve(async (req: Request) => {
 
     // Add hard negative face-transfer constraint when reference images are present
     if (hasReference) {
-      finalPrompt += ` Under no circumstances should the output contain any facial features, face shape, skin tone, or identity from the reference image(s). The reference is for lighting, color, and atmosphere ONLY.`;
+      finalPrompt += boothReferenceClosing(referenceImages);
       // Update the text part with the complete prompt (including reference instructions)
       parts[1] = { text: finalPrompt };
     }
