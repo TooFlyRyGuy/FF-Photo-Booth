@@ -36,6 +36,8 @@ const enUS: TranslationDict = {
   'kiosk.photosRemaining': 'photos remaining on this device',
   'kiosk.photoRemaining': 'photo remaining on this device',
   'kiosk.exitKiosk': 'Exit Kiosk',
+  'kiosk.fullScreen': 'Full Screen',
+  'kiosk.exitFullScreen': 'Exit Full Screen',
 
   // Kiosk - No Credits
   'kiosk.outOfCredits': 'OUT OF CREDITS',
@@ -215,6 +217,8 @@ const es: TranslationDict = {
   'kiosk.photosRemaining': 'fotos restantes en este dispositivo',
   'kiosk.photoRemaining': 'foto restante en este dispositivo',
   'kiosk.exitKiosk': 'Salir del quiosco',
+  'kiosk.fullScreen': 'Pantalla completa',
+  'kiosk.exitFullScreen': 'Salir de pantalla completa',
 
   'kiosk.outOfCredits': 'SIN CRÉDITOS',
   'kiosk.outOfCreditsDesc': 'Este evento se ha quedado sin créditos de generación de imágenes',
@@ -380,6 +384,8 @@ const fr: TranslationDict = {
   'kiosk.photosRemaining': 'photos restantes sur cet appareil',
   'kiosk.photoRemaining': 'photo restante sur cet appareil',
   'kiosk.exitKiosk': 'Quitter la borne',
+  'kiosk.fullScreen': 'Plein écran',
+  'kiosk.exitFullScreen': 'Quitter le plein écran',
 
   'kiosk.outOfCredits': 'PLUS DE CRÉDITS',
   'kiosk.outOfCreditsDesc': 'Cet événement n\'a plus de crédits de génération d\'images',
@@ -545,6 +551,8 @@ const de: TranslationDict = {
   'kiosk.photosRemaining': 'Fotos verbleibend auf diesem Gerät',
   'kiosk.photoRemaining': 'Foto verbleibend auf diesem Gerät',
   'kiosk.exitKiosk': 'Kiosk verlassen',
+  'kiosk.fullScreen': 'Vollbild',
+  'kiosk.exitFullScreen': 'Vollbild beenden',
 
   'kiosk.outOfCredits': 'KEIN GUTHABEN',
   'kiosk.outOfCreditsDesc': 'Dieses Event hat keine Bildgenerierungsguthaben mehr',
@@ -710,6 +718,8 @@ const pt: TranslationDict = {
   'kiosk.photosRemaining': 'fotos restantes neste dispositivo',
   'kiosk.photoRemaining': 'foto restante neste dispositivo',
   'kiosk.exitKiosk': 'Sair do quiosque',
+  'kiosk.fullScreen': 'Tela cheia',
+  'kiosk.exitFullScreen': 'Sair da tela cheia',
 
   'kiosk.outOfCredits': 'SEM CRÉDITOS',
   'kiosk.outOfCreditsDesc': 'Este evento esgotou os créditos de geração de imagens',
@@ -875,6 +885,8 @@ const zh: TranslationDict = {
   'kiosk.photosRemaining': '张照片剩余于此设备',
   'kiosk.photoRemaining': '张照片剩余于此设备',
   'kiosk.exitKiosk': '退出自助模式',
+  'kiosk.fullScreen': '全屏',
+  'kiosk.exitFullScreen': '退出全屏',
 
   'kiosk.outOfCredits': '额度已用完',
   'kiosk.outOfCreditsDesc': '此活动的图像生成额度已用完',
@@ -1040,6 +1052,8 @@ const ja: TranslationDict = {
   'kiosk.photosRemaining': '枚の写真がこのデバイスに残っています',
   'kiosk.photoRemaining': '枚の写真がこのデバイスに残っています',
   'kiosk.exitKiosk': 'キオスクを終了',
+  'kiosk.fullScreen': '全画面',
+  'kiosk.exitFullScreen': '全画面を終了',
 
   'kiosk.outOfCredits': 'クレジット切れ',
   'kiosk.outOfCreditsDesc': 'このイベントの画像生成クレジットが尽きました',
@@ -1205,6 +1219,8 @@ const ko: TranslationDict = {
   'kiosk.photosRemaining': '이 기기에 남은 사진',
   'kiosk.photoRemaining': '이 기기에 남은 사진',
   'kiosk.exitKiosk': '키오스크 종료',
+  'kiosk.fullScreen': '전체 화면',
+  'kiosk.exitFullScreen': '전체 화면 종료',
 
   'kiosk.outOfCredits': '크레딧 부족',
   'kiosk.outOfCreditsDesc': '이 이벤트의 이미지 생성 크레딧이 모두 소진되었습니다',

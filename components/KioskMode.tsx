@@ -187,6 +187,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [passcodeError, setPasscodeError] = useState(false);
   const [passcodeAction, setPasscodeAction] = useState<'exit' | 'fullscreen'>('exit');
   const [shareInputFocused, setShareInputFocused] = useState(false);
+  // Set once the guest downloads the photo on the sharing screen; cleared for each new photo and on reset.
+  const [photoDownloaded, setPhotoDownloaded] = useState(false);
   const [recentPhoto, setRecentPhoto] = useState<RecentKioskPhoto | null>(null);
   const recentPhotoRef = useRef<RecentKioskPhoto | null>(null);
   recentPhotoRef.current = recentPhoto;
@@ -195,6 +197,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const hasPasscode = !!(event.kioskPasscode && event.kioskPasscode.trim().length > 0);
   const fullscreenEnabled = event.fullscreenEnabled === true;
   const intentionalExitRef = useRef(false);
+  // Staff tapped Exit Full Screen: don't auto re-enter fullscreen until they tap Full Screen again.
+  const manualFullscreenExitRef = useRef(false);
   const [smsQueued, setSmsQueued] = useState(false);
   const [emailQueued, setEmailQueued] = useState(false);
   const smsQueuedRef = useRef(false);
@@ -805,6 +809,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setPrintFeedback(autoPrint ? 'sending' : 'idle');
       setPrintFeedbackText('');
       setDeliveryCountdown(sharingTimeout);
+      setPhotoDownloaded(false);
       if (!shouldHoldProcessingForQueueInput({
         phoneTyped: phoneNumberRef.current,
         emailTyped: emailAddressRef.current,
@@ -1266,6 +1271,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setPrintFeedback('idle');
     setPrintFeedbackText('');
     setShareInputFocused(false);
+    setPhotoDownloaded(false);
     stopCamera();
   };
 
@@ -1316,6 +1322,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setPrintFeedbackText('');
     setActiveSheet(null);
     setShareInputFocused(false);
+    setPhotoDownloaded(false);
     setDeliveryCountdown(sharingTimeout);
     setView('result');
   };
@@ -1333,6 +1340,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const handleDownload = async () => {
     const downloadUrl = finalImage || generatedImageUrl;
     if (!downloadUrl) return;
+    const epochAtDownload = deliveryEpochRef.current;
+    const markDownloaded = () => {
+      if (deliveryEpochRef.current !== epochAtDownload) return;
+      setPhotoDownloaded(true);
+      bumpShareActivity();
+    };
 
     const ext = isStickerMode ? 'png' : 'jpg';
     const filename = `${event.name.replace(/\s+/g, '_')}_${selectedPrompt?.name.replace(/\s+/g, '_')}_${Date.now()}.${ext}`;
@@ -1352,6 +1365,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             title: 'My AI Photo',
             text: 'Check out my AI-generated photo!',
           });
+          markDownloaded();
           return;
         }
       } catch (error) {
@@ -1361,6 +1375,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
     if (isMobile) {
       window.open(downloadUrl, '_blank');
+      markDownloaded();
     } else {
       try {
         const response = await fetch(downloadUrl);
@@ -1375,9 +1390,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         document.body.removeChild(link);
 
         window.URL.revokeObjectURL(url);
+        markDownloaded();
       } catch (error) {
         console.error('Download failed:', error);
         window.open(downloadUrl, '_blank');
+        markDownloaded();
       }
     }
   };
@@ -1476,7 +1493,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     const handleChange = () => {
       const isNowFullscreen = !!document.fullscreenElement;
       setIsFullscreen(isNowFullscreen);
-      if (fullscreenEnabled && !isNowFullscreen && !showPasscodePrompt) {
+      if (fullscreenEnabled && !isNowFullscreen && !showPasscodePrompt && !manualFullscreenExitRef.current) {
         if (intentionalExitRef.current) {
           intentionalExitRef.current = false;
           return;
@@ -1519,6 +1536,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       shareUrl,
       inputFocused: shareInputFocused,
       sheetOpen: activeSheet !== null,
+      downloaded: photoDownloaded,
+      contactTyped: !!(phoneNumber.trim() || emailAddress.trim()),
     })) return;
     const interval = setInterval(() => {
       setDeliveryCountdown((prev) => {
@@ -1536,7 +1555,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [view, shareUrl, sharingTimeout, event.sharingScreenTimeout, event.hideSkipStartOver, shareInputFocused, activeSheet]);
+  }, [view, shareUrl, sharingTimeout, event.sharingScreenTimeout, event.hideSkipStartOver, shareInputFocused, activeSheet, photoDownloaded, phoneNumber, emailAddress]);
 
   // Opening a share sheet counts as activity and gives the guest a fresh countdown when it closes.
   useEffect(() => {
@@ -1990,9 +2009,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             </div>
           )}
         </div>
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
-          <button onClick={handleExitKiosk} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">{t('kiosk.exitKiosk')}</button>
-        </div>
+        {renderKioskCornerControls()}
       </div>
     );
   }
@@ -2047,9 +2064,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             {t('kiosk.thankYou')}
           </p>
         </div>
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
-          <button onClick={handleExitKiosk} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">{t('kiosk.exitKiosk')}</button>
-        </div>
+        {renderKioskCornerControls()}
       </div>
     );
   }
@@ -2149,9 +2164,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             </div>
           </div>
         )}
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
-          <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">{t('kiosk.exitKiosk')}</button>
-        </div>
+        {renderKioskCornerControls(true)}
       </div>
     );
   }
@@ -2187,11 +2200,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           )}
         </div>
 
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
-          <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">
-            {t('kiosk.exitKiosk')}
-          </button>
-        </div>
+        {renderKioskCornerControls(true)}
       </div>
     );
   }
@@ -2275,11 +2284,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           </div>
         </div>
 
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
-          <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">
-            {t('kiosk.exitKiosk')}
-          </button>
-        </div>
+        {renderKioskCornerControls(true)}
       </div>
     );
   }
@@ -2319,11 +2324,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           </div>
         </div>
 
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
-          <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">
-            {t('kiosk.exitKiosk')}
-          </button>
-        </div>
+        {renderKioskCornerControls(true)}
       </div>
     );
   }
@@ -2362,11 +2363,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           </div>
         </div>
 
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
-          <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">
-            {t('kiosk.exitKiosk')}
-          </button>
-        </div>
+        {renderKioskCornerControls(true)}
       </div>
     );
   }
@@ -3629,6 +3626,32 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setPasscodeInput('');
     setPasscodeError(false);
   };
+
+  const handleToggleFullscreen = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (document.fullscreenElement || (document as any).webkitFullscreenElement) {
+      manualFullscreenExitRef.current = true;
+      exitFullscreen();
+    } else {
+      manualFullscreenExitRef.current = false;
+      void requestFullscreen();
+    }
+  };
+
+  // Exit Kiosk, with the Full Screen toggle next to it.
+  const renderKioskCornerControls = (stopPropagation = false) => (
+    <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50 flex items-center gap-1 md:gap-2">
+      <button onClick={stopPropagation ? (e) => { e.stopPropagation(); handleExitKiosk(); } : handleExitKiosk} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">{t('kiosk.exitKiosk')}</button>
+      <button
+        type="button"
+        onClick={handleToggleFullscreen}
+        className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4 flex items-center gap-1"
+      >
+        {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
+        {isFullscreen ? t('kiosk.exitFullScreen') : t('kiosk.fullScreen')}
+      </button>
+    </div>
+  );
 
   const handleExitKiosk = () => {
     if (hasPasscode) {
