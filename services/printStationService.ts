@@ -199,6 +199,34 @@ export async function retryPrintJob(jobId: string): Promise<void> {
   if (error) throw new Error(schemaResult(error).message);
 }
 
+/** Prefix of the error the Print Assistant saves when its reprint guard stops a job (an earlier attempt never confirmed the print). */
+export const REPRINT_GUARD_UNCONFIRMED_PREFIX = 'Reprint guard: an earlier attempt';
+
+/** True for a failed job that the station's reprint guard stopped, so a plain Retry would be stopped again. */
+export function isReprintGuardHold(job: { status: string; error: string | null }): boolean {
+  return job.status === 'failed' && typeof job.error === 'string' && job.error.startsWith(REPRINT_GUARD_UNCONFIRMED_PREFIX);
+}
+
+export class ReprintGuardUnavailableError extends Error {}
+
+/**
+ * "Clear & reprint": staff checked the tray and the print is missing. Releases the unconfirmed printed_sheets rows,
+ * then puts the failed job back on the queue with the existing retry RPC.
+ * Throws ReprintGuardUnavailableError when clear_unconfirmed_printed_sheets is not installed yet.
+ */
+export async function clearAndReprintJob(jobId: string): Promise<void> {
+  const { error } = await supabase.rpc('clear_unconfirmed_printed_sheets', { p_job_id: jobId });
+  if (error) {
+    const code = (error as { code?: string }).code || '';
+    const message = error.message || '';
+    if (code === 'PGRST202' || code === '42883' || message.includes('Could not find the function')) {
+      throw new ReprintGuardUnavailableError('Clear & reprint is not available yet: the reprint guard database update has not been applied. Use Retry only if the print is missing.');
+    }
+    throw new Error(schemaResult(error).message);
+  }
+  await retryPrintJob(jobId);
+}
+
 export async function cancelPrintJob(jobId: string): Promise<void> {
   const { error } = await supabase.rpc('cancel_print_job', { p_job_id: jobId });
   if (error) throw new Error(schemaResult(error).message);
