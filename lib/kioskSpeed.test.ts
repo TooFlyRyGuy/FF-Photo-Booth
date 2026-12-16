@@ -54,8 +54,11 @@ test('all three photo versions are archived and guests share the overlaid one', 
   assert.equal(saveBody.includes('if (isPrivateMode) {'), false);
   // Sharing points at the locally archived overlaid copy, never the clean one.
   assert.match(saveBody, /const localShareUrl = overlayUrl \|\| bucketUrl;/);
+  // A base64 fallback (bucket upload failed) never becomes the share link — guests wait for https.
+  assert.match(saveBody, /const shareableLocalUrl = localShareUrl\.startsWith\('https'\) \? localShareUrl : null;/);
   const smugmug = between(gen, 'const startGalleryUploads', 'if (userSettings?.dropboxEnabled');
-  assert.match(smugmug, /localShareUrlRef\.current === localShareUrl/);
+  // The SmugMug upgrade runs when private mode is off and only upgrades to a real https link.
+  assert.match(smugmug, /!isPrivateMode && isCurrentPhoto\(\) && result\.imageUrl\.startsWith\('https'\)/);
   assert.equal(smugmug.includes('setShareUrl(bucketUrl)'), false);
 });
 

@@ -66,7 +66,7 @@ Deno.serve(async (req: Request) => {
       .replace('{event_name}', eventName)
       .replace('{image_url}', imageUrl);
 
-    const formattedPhone = phoneNumber.startsWith('+') ? phoneNumber : `+1${phoneNumber.replace(/\\D/g, '')}`;
+    const formattedPhone = phoneNumber.startsWith('+') ? phoneNumber : `+1${phoneNumber.replace(/\D/g, '')}`;
 
     const twilioUrl = `https://api.twilio.com/2010-04-01/Accounts/${settings.twilio_account_sid}/Messages.json`;
 

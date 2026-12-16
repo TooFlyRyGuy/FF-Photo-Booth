@@ -903,13 +903,18 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         if (isCurrentPhoto()) setBucketPhotoId(photoRecordId);
 
         // Sharing: guests always get the overlaid version. Set the locally archived overlaid
-        // copy right away so sharing is instant; when the event has a SmugMug gallery its
-        // background upload upgrades the link once it lands (private mode keeps the local one).
+        // copy right away so sharing is instant; when the event has a SmugMug gallery and
+        // private mode is off, its background upload upgrades the link once it lands.
+        // A base64 fallback (bucket upload failed) is never shared — guests wait for a real
+        // https link (theirs or SmugMug's) instead of a photo packed into the link itself.
         const localShareUrl = overlayUrl || bucketUrl;
+        const shareableLocalUrl = localShareUrl.startsWith('https') ? localShareUrl : null;
         if (isCurrentPhoto()) {
           setGeneratedImageUrl(localShareUrl);
-          setShareUrl(localShareUrl);
-          localShareUrlRef.current = localShareUrl;
+          if (shareableLocalUrl) {
+            setShareUrl(shareableLocalUrl);
+            localShareUrlRef.current = shareableLocalUrl;
+          }
         }
 
         let printableUrl: string | null = null;
@@ -979,7 +984,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
 
         // Background uploads (SmugMug, Dropbox) - same as before, they start once the photo is saved.
-        startGalleryUploads(photoRecordId, bucketUrl, localShareUrl);
+        startGalleryUploads(photoRecordId, bucketUrl);
 
         if (eventHasUnlimitedCredits(event)) {
           void logBypassedEventCreditUsage(event.id, creditCost);
@@ -1016,7 +1021,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
       };
 
-      const startGalleryUploads = (photoRecordId: string | null, bucketUrl: string, localShareUrl: string) => {
+      const startGalleryUploads = (photoRecordId: string | null, bucketUrl: string) => {
         const backgroundPromises: Promise<any>[] = [];
         const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
 
@@ -1036,10 +1041,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             })()
               .then((result) => {
                 console.log('✅ Uploaded generated to SmugMug:', result.imageUrl);
-                // Upgrade sharing to the SmugMug direct URL only while it still points at the
-                // locally archived overlaid copy, so a link/QR the guest already received is
-                // not swapped out from under them (private mode keeps the local copy).
-                if (!isPrivateMode && isCurrentPhoto() && localShareUrlRef.current === localShareUrl) {
+                // Upgrade sharing to the SmugMug direct URL when private mode is off, so
+                // text/email/WhatsApp/QR deliver the SmugMug link (private mode keeps
+                // guests on the event-storage copy). Never share a non-https URL.
+                if (!isPrivateMode && isCurrentPhoto() && result.imageUrl.startsWith('https')) {
                   setShareUrl(result.imageUrl);
                   localShareUrlRef.current = result.imageUrl;
                 }

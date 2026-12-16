@@ -386,6 +386,9 @@ verify_jwt = false
 [functions.smugmug-api]
 verify_jwt = false
 
+[functions.twilio-send-sms]
+verify_jwt = false
+
 [functions.dropbox-upload]
 verify_jwt = true
 
