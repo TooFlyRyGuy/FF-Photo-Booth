@@ -1,6 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { base64LengthForBytes, base64ToBytes, bytesToBase64, normalizeImageMime, parseBase64Image, planInlineImages } from "./inlineImages.ts";
-import { boothReferenceClosing, boothReferenceText, type ReferenceRoleInput } from "./referenceRoles.ts";
+import { boothReferenceClosing, boothReferenceText, boothStyleReferenceText, type ReferenceRoleInput } from "./referenceRoles.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -403,15 +403,15 @@ Deno.serve(async (req: Request) => {
       hasReference = true;
     } else if (referenceFileUri) {
       referenceSources.push({ kind: 'fileUri', uri: referenceFileUri, mimeType: 'image/jpeg' });
-      finalPrompt += ` Image 2 (sent after the source) is a REFERENCE IMAGE. Apply the artistic style from Image 2 at 30% intensity. Style means colors, lighting, and atmosphere only -- never facial features.`;
+      finalPrompt += boothStyleReferenceText(2, 30);
       hasReference = true;
     } else if (referenceImageUrl) {
       referenceSources.push({ kind: 'url', url: referenceImageUrl });
-      finalPrompt += ` Image 2 (sent after the source) is a REFERENCE IMAGE. Apply the artistic style from Image 2 at 30% intensity. Style means colors, lighting, and atmosphere only -- never facial features.`;
+      finalPrompt += boothStyleReferenceText(2, 30);
       hasReference = true;
     } else if (referenceImageBase64) {
       referenceSources.push({ kind: 'base64', value: referenceImageBase64 });
-      finalPrompt += ` Image 2 (sent after the source) is a REFERENCE IMAGE. Apply the artistic style from Image 2 at 30% intensity. Style means colors, lighting, and atmosphere only -- never facial features.`;
+      finalPrompt += boothStyleReferenceText(2, 30);
       hasReference = true;
     }
 
