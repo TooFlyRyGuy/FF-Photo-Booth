@@ -45,3 +45,31 @@ export const mergeSavedEventIntoList = <T extends EventListLike>(
   next[index] = merged;
   return next;
 };
+
+/**
+ * Sort the admin events list by the event date (newest or oldest first).
+ * Events with the same date, or no usable date, fall back to name A–Z. Returns a new array.
+ */
+export type EventDateSort = 'newest' | 'oldest';
+
+const eventDateValue = (event: { date?: string | null; startDatetime?: string | null }): number | null => {
+  const raw = event.date || event.startDatetime;
+  if (!raw) return null;
+  // A plain YYYY-MM-DD date is read as that calendar day, not shifted by the browser's timezone.
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  const t = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : new Date(raw).getTime();
+  return Number.isNaN(t) ? null : t;
+};
+
+export const sortEventsByDate = <T extends { date?: string | null; startDatetime?: string | null; name?: string }>(
+  list: T[],
+  direction: EventDateSort = 'newest',
+): T[] =>
+  list.slice().sort((a, b) => {
+    const ta = eventDateValue(a);
+    const tb = eventDateValue(b);
+    if (ta !== null && tb !== null && ta !== tb) return direction === 'newest' ? tb - ta : ta - tb;
+    if (ta === null && tb !== null) return 1;
+    if (tb === null && ta !== null) return -1;
+    return (a.name || '').localeCompare(b.name || '');
+  });

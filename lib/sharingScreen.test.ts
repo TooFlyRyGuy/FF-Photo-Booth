@@ -192,3 +192,15 @@ test('kiosk restarts the countdown after a download and offers Full Screen next 
   assert.equal((kiosk.match(/\{renderKioskCornerControls\(/g) || []).length, 7);
   assert.match(kiosk, /manualFullscreenExitRef\.current\) \{/);
 });
+
+test('leaving full screen with the Full Screen button asks for the kiosk passcode when the event has one', () => {
+  const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
+  const toggle = kiosk.indexOf('const handleToggleFullscreen =');
+  const toggleBody = kiosk.slice(toggle, kiosk.indexOf('\n  };', toggle));
+  // Exit branch: prompt for the passcode only when one is set; entering full screen has no prompt.
+  assert.match(toggleBody, /if \(hasPasscode\) \{\s*setPasscodeAction\('fullscreen'\);/);
+  assert.ok(toggleBody.indexOf("setPasscodeAction('fullscreen')") < toggleBody.indexOf('manualFullscreenExitRef.current = false;'));
+  const submit = kiosk.indexOf('const handlePasscodeSubmit =');
+  const submitBody = kiosk.slice(submit, kiosk.indexOf('\n  };', submit));
+  assert.match(submitBody, /passcodeAction === 'fullscreen'[\s\S]*manualFullscreenExitRef\.current = true;\s*exitFullscreen\(\);/);
+});

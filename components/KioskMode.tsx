@@ -3614,6 +3614,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         intentionalExitRef.current = true;
         exitFullscreen();
         onExit();
+      } else if (passcodeAction === 'fullscreen') {
+        // Correct passcode: leave full screen, and don't let auto-fullscreen switch it back on.
+        manualFullscreenExitRef.current = true;
+        exitFullscreen();
       }
     } else {
       setPasscodeError(true);
@@ -3630,6 +3634,14 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const handleToggleFullscreen = (e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (document.fullscreenElement || (document as any).webkitFullscreenElement) {
+      // Leaving full screen needs the kiosk passcode when the event has one (same prompt as Exit Kiosk).
+      if (hasPasscode) {
+        setPasscodeAction('fullscreen');
+        setPasscodeInput('');
+        setPasscodeError(false);
+        setShowPasscodePrompt(true);
+        return;
+      }
       manualFullscreenExitRef.current = true;
       exitFullscreen();
     } else {

@@ -7,7 +7,7 @@ import { getUserProfile, getUserSettings, getUserCredits, updateUserSettings, up
 import { DEFAULT_SHARING_TIMEOUT_SECONDS, MAX_SHARING_TIMEOUT_SECONDS, MIN_SHARING_TIMEOUT_SECONDS, hasSharingTimeout, normalizeSharingTimeoutInput, sharingTimeoutSeconds } from '../lib/sharingScreen';
 import { normalizeOverlayMode, PromptOverlayMode } from '../lib/overlayResolve';
 import { EVENT_IMAGE_FIELDS, EventImageKey, generateEventId } from '../lib/eventAssets';
-import { mergeSavedEventIntoList } from '../lib/eventList';
+import { mergeSavedEventIntoList, sortEventsByDate, EventDateSort } from '../lib/eventList';
 import { uploadEventImageFile } from '../services/eventAssets';
 import { UserProfile, UserSettings, GlobalSettings, UserCredits, Event, Prompt, ConcurrentEventLimit, EventAccessCode } from '../types';
 import { Loader2, LayoutDashboard, Calendar, Settings as SettingsIcon, LogOut, Zap, Camera, MessageSquare, Plus, Save, Send, X, Image as ImageIcon, Upload, Check, Link2, ExternalLink, ChartBar as BarChart3, Trash2, Pencil, CreditCard, Menu, ChevronLeft, ChevronRight, BookImage, GripVertical, RefreshCw, Images, Users, DollarSign, Search, User as UserIcon, Package, Printer, CircleUser as UserCircle, Copy, Crown, Ticket, Circle as HelpCircle, Smartphone, RotateCcw, QrCode, Download, Clock, MonitorPlay, AlertCircle, FileText } from 'lucide-react';
@@ -148,6 +148,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [showGenerationModal, setShowGenerationModal] = useState(false);
   const [showInactiveEvents, setShowInactiveEvents] = useState(false);
+  const [eventDateSort, setEventDateSort] = useState<EventDateSort>('newest');
   const [concurrentEventLimit, setConcurrentEventLimit] = useState<ConcurrentEventLimit | null>(null);
   const [eventTimezone, setEventTimezone] = useState<string>('');
   const [isStartTimeLocked, setIsStartTimeLocked] = useState(false);
@@ -1507,10 +1508,10 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
             </div>
 
             {(() => {
-              const activeEvents = filteredEvents.filter(event => {
+              const activeEvents = sortEventsByDate<Event>(filteredEvents.filter(event => {
                 const status = getEventStatus(event);
                 return status.status === 'active' || status.status === 'upcoming';
-              });
+              }), eventDateSort);
               const inactiveEvents = filteredEvents.filter(event => {
                 const status = getEventStatus(event);
                 return status.status === 'ended';
@@ -1518,15 +1519,36 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
 
               return (
                 <>
-                  <div className="grid gap-4 md:gap-6">
-                    {activeEvents.map(event => (
+                  {activeEvents.length > 1 && (
+                    <div className="flex justify-end items-center gap-2 mb-2 text-sm text-slate-600">
+                      <label htmlFor="event-date-sort">Sort by date</label>
+                      <select
+                        id="event-date-sort"
+                        value={eventDateSort}
+                        onChange={(e) => setEventDateSort(e.target.value as EventDateSort)}
+                        className="border-2 border-slate-300 rounded-lg px-2 py-1 bg-white focus:outline-none focus:border-green-700"
+                      >
+                        <option value="newest">Newest first</option>
+                        <option value="oldest">Oldest first</option>
+                      </select>
+                    </div>
+                  )}
+                  <div className="grid gap-2 md:gap-3">
+                    {activeEvents.map((event, index) => (
+                <React.Fragment key={event.id}>
+                {event.date !== activeEvents[index - 1]?.date && (
+                  <div className={`flex items-center gap-2 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500 ${index > 0 ? 'mt-2' : ''}`}>
+                    <Calendar size={12} />
+                    <span>{event.date ? new Date(event.date + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) : 'No date'}</span>
+                  </div>
+                )}
                 <div key={event.id} className="bg-white rounded-xl border-2 border-slate-300 overflow-hidden group hover:border-green-700/50 hover:shadow-lg transition-all">
-                  <div className="p-4 sm:p-6">
+                  <div className="px-3 py-2.5 sm:px-4 sm:py-3">
                     <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-start gap-3 mb-2">
+                        <div className="flex items-start gap-3">
                           <div className="flex-1 min-w-0">
-                            <h3 className="text-lg sm:text-xl font-bold text-black truncate">
+                            <h3 className="text-base sm:text-lg font-bold text-black truncate">
                               {event.name}
                             </h3>
                             <div className="flex flex-wrap items-center gap-2 mt-1">
@@ -1541,12 +1563,13 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                               <span className="text-slate-600 text-sm">{event.city}</span>
                               <span className="text-slate-400">•</span>
                               <span className="text-slate-600 text-sm">{event.date}</span>
-                            </div>
-                            <div className="mt-2">
+                              <span className="text-slate-400">•</span>
                               <EventTimeClock timezone={event.timezone || 'UTC'} />
+                              <span className="text-slate-400">•</span>
+                              <span className="text-slate-500 text-xs font-mono truncate">/?kiosk={event.passcode}</span>
                             </div>
                             {isAdmin && event.userEmail && (
-                              <div className="flex items-center gap-2 mt-2 text-xs text-slate-600 bg-slate-50 px-2 py-1 rounded">
+                              <div className="flex items-center gap-2 mt-1 text-xs text-slate-600">
                                 <UserIcon size={12} />
                                 <span className="font-medium">{event.userName}</span>
                                 <span className="text-slate-400">({event.userEmail})</span>
@@ -1554,26 +1577,22 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                             )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 text-slate-500 text-xs mt-3 bg-slate-50 px-3 py-2 rounded-lg">
-                          <ExternalLink size={14} className="flex-shrink-0" />
-                          <span className="font-mono truncate">/?kiosk={event.passcode}</span>
-                        </div>
                       </div>
                     </div>
                   </div>
 
-                  <div className="border-t-2 border-slate-200 bg-slate-50 p-3 sm:p-4">
+                  <div className="border-t border-slate-200 bg-slate-50 px-3 py-2">
                     <div className="flex flex-wrap gap-2">
                       <LoadingButton
                         onClick={() => handleLaunchKiosk(event)} loadingText="Launching…"
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg bg-green-700 hover:bg-green-800 text-white text-sm font-semibold shadow-md shadow-green-900/20 transition-all flex items-center justify-center gap-2"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg bg-green-700 hover:bg-green-800 text-white text-sm font-semibold shadow-md shadow-green-900/20 transition-all flex items-center justify-center gap-2"
                       >
                         <Camera size={16} /> Launch Kiosk
                       </LoadingButton>
 
                       <button
                         onClick={() => launchSlideshow(event)}
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-semibold shadow-md shadow-slate-900/20 transition-all flex items-center justify-center gap-2"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-semibold shadow-md shadow-slate-900/20 transition-all flex items-center justify-center gap-2"
                         title="Launch slideshow in autoplay mode"
                       >
                         <MonitorPlay size={16} /> <span className="hidden sm:inline">Slideshow</span>
@@ -1584,7 +1603,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                           href={event.smugmugGalleryUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-blue-600 bg-blue-50 text-blue-700 hover:bg-blue-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                          className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border-2 border-blue-600 bg-blue-50 text-blue-700 hover:bg-blue-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
                         >
                           <Images size={16} /> View Gallery
                         </a>
@@ -1592,21 +1611,21 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
 
                       <button
                         onClick={() => handleViewAnalytics(event)}
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-green-700 text-green-800 hover:bg-green-700/10 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border-2 border-green-700 text-green-800 hover:bg-green-700/10 text-sm font-medium transition-all flex items-center justify-center gap-2"
                       >
                         <BarChart3 size={16} /> Analytics
                       </button>
 
                       <button
                         onClick={() => copyKioskLink(event)}
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border-2 border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
                       >
                         <Link2 size={16} /> <span className="hidden sm:inline">Copy Link</span>
                       </button>
 
                       <button
                         onClick={() => event.qrAccessEnabled ? openQrAccessModal(event) : printQRCode(event)}
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border-2 border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
                         title="Print QR Code"
                       >
                         <Printer size={16} /> <span className="hidden sm:inline">Print QR</span>
@@ -1614,14 +1633,14 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
 
                       <LoadingButton
                         onClick={() => handleEditEvent(event)} loadingText={<span className="hidden sm:inline">Loading…</span>}
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border-2 border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
                       >
                         <Pencil size={16} /> <span className="hidden sm:inline">Edit</span>
                       </LoadingButton>
 
                       <LoadingButton
                         onClick={() => handleDuplicateEvent(event)} loadingText={<span className="hidden sm:inline">Duplicating…</span>}
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-blue-600 text-blue-600 hover:bg-blue-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border-2 border-blue-600 text-blue-600 hover:bg-blue-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
                         title="Duplicate event"
                       >
                         <Copy size={16} /> <span className="hidden sm:inline">Duplicate</span>
@@ -1630,7 +1649,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                       {userProfile?.role === 'admin' && (
                         <LoadingButton
                           onClick={() => openAccessModal(event)} loadingText={<span className="hidden sm:inline">Loading…</span>}
-                          className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-green-700 text-green-700 hover:bg-green-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                          className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border-2 border-green-700 text-green-700 hover:bg-green-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
                           title="Manage access"
                         >
                           <UserIcon size={16} /> <span className="hidden sm:inline">Access</span>
@@ -1639,7 +1658,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
 
                       <LoadingButton
                         onClick={() => handleDeleteEvent(event)} loadingText={<span className="sr-only">Deleting…</span>}
-                        className="px-4 py-2.5 rounded-lg border-2 border-red-600 text-red-600 hover:bg-red-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                        className="px-3 py-1.5 rounded-lg border-2 border-red-600 text-red-600 hover:bg-red-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
                         title="Delete event"
                       >
                         <Trash2 size={16} />
@@ -1647,6 +1666,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     </div>
                   </div>
                 </div>
+                </React.Fragment>
                     ))}
                   </div>
 
@@ -1812,7 +1832,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
               <button onClick={() => setActiveTab('events')} className="text-slate-600 hover:text-black flex items-center gap-2 text-sm whitespace-nowrap">
                 &larr; Back to Events
               </button>
-              <h2 className="text-2xl font-bold text-black">{activeTab === 'create_event' ? 'Create New Event' : 'Edit Event'}</h2>
+              <h2 className="text-2xl font-bold text-black min-w-0 break-words">{activeTab === 'create_event' ? 'Create New Event' : (editingEvent.name?.trim() || 'Edit Event')}</h2>
             </header>
 
             {/* Event Creation Date Display */}
