@@ -3,11 +3,11 @@ import { test } from 'node:test';
 import { buildBrandedShareUrl, normalizeShareBaseUrl, shouldUseBrandedShareLink, SHARE_CODE_PATTERN } from './shareLinks.ts';
 
 test('builds a short branded link from a valid code', () => {
-  assert.equal(buildBrandedShareUrl('a1b2c3d4e5', 'https://photos.funframephoto.com'), 'https://photos.funframephoto.com/a1b2c3d4e5');
+  assert.equal(buildBrandedShareUrl('a1b2c3d4e5', 'https://photo.funframephoto.com'), 'https://photo.funframephoto.com/a1b2c3d4e5');
 });
 
 test('trailing slashes on the base are ignored', () => {
-  assert.equal(buildBrandedShareUrl('a1b2c3d4e5', 'https://photos.funframephoto.com//'), 'https://photos.funframephoto.com/a1b2c3d4e5');
+  assert.equal(buildBrandedShareUrl('a1b2c3d4e5', 'https://photo.funframephoto.com//'), 'https://photo.funframephoto.com/a1b2c3d4e5');
 });
 
 test('missing or malformed codes return null so the raw link is kept', () => {
@@ -17,9 +17,9 @@ test('missing or malformed codes return null so the raw link is kept', () => {
 });
 
 test('non-https or garbage base URLs fall back to the default host', () => {
-  assert.equal(normalizeShareBaseUrl('http://example.com'), 'https://photos.funframephoto.com');
-  assert.equal(normalizeShareBaseUrl('javascript:alert(1)'), 'https://photos.funframephoto.com');
-  assert.equal(normalizeShareBaseUrl(undefined), 'https://photos.funframephoto.com');
+  assert.equal(normalizeShareBaseUrl('http://example.com'), 'https://photo.funframephoto.com');
+  assert.equal(normalizeShareBaseUrl('javascript:alert(1)'), 'https://photo.funframephoto.com');
+  assert.equal(normalizeShareBaseUrl(undefined), 'https://photo.funframephoto.com');
   assert.equal(normalizeShareBaseUrl('https://share.example.com/'), 'https://share.example.com');
 });
 

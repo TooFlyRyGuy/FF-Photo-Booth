@@ -2,7 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 // Public resolver for branded guest share links (private sharing mode).
-// GET /functions/v1/share-link/<code>   (guests reach it as https://photos.funframephoto.com/<code>
+// GET /functions/v1/share-link/<code>   (guests reach it as https://photo.funframephoto.com/<code>
 // through the proxy in docs/branded-share-links). Add ?dl=1 to force a download.
 // Looks the code up in event_photos.share_code and streams the image from the event-photos bucket, so
 // the Supabase storage address is never shown. Expired photos (retention / purge date) return 404.

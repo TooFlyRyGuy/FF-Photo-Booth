@@ -18,4 +18,4 @@ CREATE UNIQUE INDEX IF NOT EXISTS event_photos_share_code_key
   ON public.event_photos (share_code);
 
 COMMENT ON COLUMN public.event_photos.share_code IS
-  '10-char hex code for branded guest links (photos.funframephoto.com/<code>), resolved by the share-link edge function. Expires with retention_expires_at / purge_after.';
+  '10-char hex code for branded guest links (photo.funframephoto.com/<code>), resolved by the share-link edge function. Expires with retention_expires_at / purge_after.';

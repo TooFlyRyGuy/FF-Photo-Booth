@@ -910,7 +910,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         // https link (theirs or SmugMug's) instead of a photo packed into the link itself.
         const localShareUrl = overlayUrl || bucketUrl;
         const shareableLocalUrl = localShareUrl.startsWith('https') ? localShareUrl : null;
-        // Private sharing: guests get the short branded link (photos.funframephoto.com/<code>) instead of the
+        // Private sharing: guests get the short branded link (photo.funframephoto.com/<code>) instead of the
         // raw storage address. Any problem (no code yet, lookup failed) keeps the normal link.
         let guestShareUrl = shareableLocalUrl;
         if (shareableLocalUrl && photoRecordId && shouldUseBrandedShareLink(event)) {
