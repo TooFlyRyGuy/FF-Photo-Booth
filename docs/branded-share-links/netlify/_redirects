@@ -1,0 +1,2 @@
+# Guests open https://photo.funframephoto.com/<code>; the share-link edge function streams the photo.
+/:code  https://ufbjphmsblgwzkofpgai.supabase.co/functions/v1/share-link/:code  200!

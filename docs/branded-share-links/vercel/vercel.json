@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "redirects": [
+    {
+      "source": "/",
+      "destination": "https://funframephoto.com",
+      "permanent": false
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/:code",
+      "destination": "https://ufbjphmsblgwzkofpgai.supabase.co/functions/v1/share-link/:code"
+    }
+  ]
+}
