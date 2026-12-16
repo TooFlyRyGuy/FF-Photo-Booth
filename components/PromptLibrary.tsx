@@ -11,6 +11,7 @@ import { PromptTranslation, PromptCustomField } from '../types';
 import PromptEditor from './PromptEditor';
 import CardLayoutEditor from './CardLayoutEditor';
 import { DEFAULT_CARD_PROMPT_TEXT, defaultCardFields, isCardLayoutField, withoutCardLayout } from '../lib/cardLayout';
+import ReferenceRoleFields from './ReferenceRoleFields';
 
 const DEMO_TENANT_ID = '00000000-0000-0000-0000-000000000001';
 
@@ -22,7 +23,7 @@ interface Prompt {
   promptText: string;
   previewImage: string;
   referenceImage: string | null;
-  referenceImages?: { url: string; strength?: number }[];
+  referenceImages?: { url: string; strength?: number; role?: string | null; roleLabel?: string | null; roleNote?: string | null }[];
   referenceStrength?: number;
   tags: string[];
   isActive: boolean;
@@ -918,7 +919,7 @@ const PromptLibrary: React.FC<PromptLibraryProps> = ({ userId, onClose, eventId,
                   </div>
 
                   {(editingPrompt.referenceImages || []).map((ref, idx) => (
-                    <div key={idx} className="flex gap-3 items-start p-3 border-2 border-slate-200 rounded-lg">
+                    <div key={idx} className="flex flex-wrap gap-3 items-start p-3 border-2 border-slate-200 rounded-lg">
                       <div className="relative flex-shrink-0">
                         <img
                           src={ref.url}
@@ -953,6 +954,19 @@ const PromptLibrary: React.FC<PromptLibraryProps> = ({ userId, onClose, eventId,
                           />
                           <span className="text-xs font-bold text-slate-900 w-10 text-right">{ref.strength ?? editingPrompt.referenceStrength ?? 30}%</span>
                         </div>
+                      </div>
+                      <div className="basis-full">
+                        <ReferenceRoleFields
+                          index={idx}
+                          value={ref}
+                          onChange={(patch) => {
+                            const newRefs = [...(editingPrompt.referenceImages || [])];
+                            const merged: any = { ...newRefs[idx], ...patch };
+                            for (const k of ['role', 'roleLabel', 'roleNote']) if (merged[k] === undefined) delete merged[k];
+                            newRefs[idx] = merged;
+                            setEditingPrompt({ ...editingPrompt, referenceImages: newRefs });
+                          }}
+                        />
                       </div>
                     </div>
                   ))}

@@ -220,3 +220,26 @@ test('the booth does not ask the shared Gemini function for a transparent backgr
   assert.match(kiosk, /fileExtension: 'png'/);
   assert.match(kiosk, /toDataURL\('image\/png'\)|keyOutStickerBackground/);
 });
+
+test('reference roles are forwarded only when set; requests without roles are unchanged', () => {
+  const plain = buildBoothImageRequest({
+    imageUrlOrBase64: 'https://cdn.example/guest.jpg',
+    promptTemplate: 'x',
+    referenceImages: [{ url: 'https://cdn.example/a.png', strength: 30 }],
+  });
+  assert.deepEqual(plain.referenceImages, [{ url: 'https://cdn.example/a.png', strength: 30 }]);
+  assert.equal(JSON.stringify(plain.referenceImages), '[{"url":"https://cdn.example/a.png","strength":30}]');
+
+  const roled = buildBoothImageRequest({
+    imageUrlOrBase64: 'https://cdn.example/guest.jpg',
+    promptTemplate: 'x',
+    referenceImages: [
+      { url: 'https://cdn.example/a.png', strength: 30, role: 'character' },
+      { url: 'https://cdn.example/b.png', strength: 30, role: 'custom', roleLabel: 'Mascot', roleNote: 'Jersey only' },
+    ],
+  });
+  assert.deepEqual(roled.referenceImages, [
+    { url: 'https://cdn.example/a.png', strength: 30, role: 'character' },
+    { url: 'https://cdn.example/b.png', strength: 30, role: 'custom', roleLabel: 'Mascot', roleNote: 'Jersey only' },
+  ]);
+});
