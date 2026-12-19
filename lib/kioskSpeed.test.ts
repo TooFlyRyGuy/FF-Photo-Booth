@@ -57,8 +57,8 @@ test('all three photo versions are archived and guests share the overlaid one', 
   // A base64 fallback (bucket upload failed) never becomes the share link — guests wait for https.
   assert.match(saveBody, /const shareableLocalUrl = localShareUrl\.startsWith\('https'\) \? localShareUrl : null;/);
   const smugmug = between(gen, 'const startGalleryUploads', 'if (userSettings?.dropboxEnabled');
-  // The SmugMug upgrade runs when private mode is off and only upgrades to a real https link.
-  assert.match(smugmug, /!isPrivateMode && isCurrentPhoto\(\) && result\.imageUrl\.startsWith\('https'\)/);
+  // SmugMug still uploads, but it must not overwrite a branded guest link.
+  assert.match(smugmug, /shouldReplaceShareUrlWithSmugmug\(localShareUrlRef\.current, result\.imageUrl, event\)/);
   assert.equal(smugmug.includes('setShareUrl(bucketUrl)'), false);
 });
 
