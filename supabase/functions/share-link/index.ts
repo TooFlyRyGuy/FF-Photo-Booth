@@ -1,17 +1,20 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { buildPrettyPhotoFilename } from './prettyPhotoFilename.ts';
-import { renderSharePreviewHtml, wantsShareHtmlPreview } from './preview.ts';
+import { parseShareLinkCode, SHARE_LINK_CODE_PATTERN } from './parseCode.ts';
 
 // Public resolver for branded guest share links (public and private sharing).
 // GET /functions/v1/share-link/<code>   (guests reach it as https://photo.funframephoto.com/<code>
-// through the proxy in docs/branded-share-links).
-// Browsers and link-preview crawlers get an HTML/OG page. ?raw=1 streams the image inline.
+// or https://photo.funframephoto.com/<code>/<prettyFilename> through the proxy in
+// docs/branded-share-links).
+// All normal requests stream the image inline with a pretty filename.
 // ?dl=1 forces a download. Looks the code up in event_photos.share_code and streams the image
 // from the event-photos bucket, so the Supabase storage address is never shown.
 // Expired photos (retention / purge date) return 404/410.
+// Supabase's edge gateway rewrites text/html responses to text/plain + sandbox, so this
+// function never returns an HTML preview.
 
-const CODE_PATTERN = /^[a-f0-9]{10}$/;
+const CODE_PATTERN = SHARE_LINK_CODE_PATTERN;
 const BUCKET = 'event-photos';
 const HOME_URL = 'https://funframephoto.com';
 const PHOTO_SELECT_WITH_SEQ =
@@ -53,8 +56,7 @@ Deno.serve(async (req: Request) => {
   }
 
   const url = new URL(req.url);
-  const lastSegment = url.pathname.split('/').filter(Boolean).pop() || '';
-  const code = (url.searchParams.get('c') || (lastSegment === 'share-link' ? '' : lastSegment)).toLowerCase();
+  const code = parseShareLinkCode(url);
 
   if (!code) return Response.redirect(HOME_URL, 302);
   if (!CODE_PATTERN.test(code)) return plain(404, 'Photo not found');
@@ -116,29 +118,8 @@ Deno.serve(async (req: Request) => {
   const seqOrCode = photo.photo_seq ?? photo.share_code ?? code;
   const filename = buildPrettyPhotoFilename(eventName, seqOrCode, ext);
 
-  const htmlPreview = wantsShareHtmlPreview({
-    searchParams: url.searchParams,
-    accept: req.headers.get('accept'),
-    userAgent: req.headers.get('user-agent'),
-  });
-
-  if (htmlPreview) {
-    const html = renderSharePreviewHtml({
-      code,
-      eventName,
-      photoSeq: photo.photo_seq ?? null,
-      filename,
-    });
-    return new Response(req.method === 'HEAD' ? null : html, {
-      status: 200,
-      headers: {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'public, max-age=60',
-        'X-Content-Type-Options': 'nosniff',
-        'X-Robots-Tag': 'noindex, nofollow',
-      },
-    });
-  }
+  // Always serve the image bytes. Supabase's edge gateway rewrites text/html
+  // responses to text/plain + sandbox, so no HTML preview is returned here.
 
   const { data: file, error: dlError } = await supabase.storage.from(BUCKET).download(path);
   if (dlError || !file) {

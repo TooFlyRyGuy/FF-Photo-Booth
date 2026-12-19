@@ -4,7 +4,7 @@ import { RefreshCw, WifiOff, Smartphone, Send, Download, Check, ArrowRight, Swit
 import { QRCodeSVG } from 'qrcode.react';
 import { Event, Prompt, GeneratedImage, UserSettings, GlobalSettings, PromptCustomField } from '../types';
 import { generateBoothImage, substitutePromptVariables, resolveCustomFields, expandCustomFieldWithAi } from '../services/geminiService';
-import { sendSms, sendEmail, saveGeneratedImage, saveEventPhotoRecord, fetchEventPhotoShareCode, fetchEventPhotoShareMeta, getUserSettingsByUserId, getGlobalSettings, checkDeviceLimit, incrementDeviceUsage, getPromptTranslationsBatch, getKioskTextOverrides, saveDisclaimerAcknowledgment } from '../services/backendService';
+import { sendSms, sendEmail, saveGeneratedImage, saveEventPhotoRecord, fetchEventPhotoShareMeta, getUserSettingsByUserId, getGlobalSettings, checkDeviceLimit, incrementDeviceUsage, getPromptTranslationsBatch, getKioskTextOverrides, saveDisclaimerAcknowledgment } from '../services/backendService';
 import { uploadImageToDropbox } from '../services/dropboxService';
 import { uploadToSmugMug } from '../services/smugmugService';
 import { resolveOverlayForPrompt } from '../lib/overlayResolve';
@@ -1260,11 +1260,16 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         // https link instead of a photo packed into the link itself.
         const localShareUrl = overlayUrl || bucketUrl;
         const shareableLocalUrl = localShareUrl.startsWith('https') ? localShareUrl : null;
-        // Every event (public and private sharing): guests get photo.funframephoto.com/<code>
-        // instead of the raw storage address. Any problem (no code yet, lookup failed) keeps the normal link.
+        // Every event (public and private sharing): guests get
+        // photo.funframephoto.com/<code>/<prettyFilename> instead of the raw storage address.
+        // Any problem (no code yet, lookup failed) keeps the normal link.
         let guestShareUrl = shareableLocalUrl;
         if (shareableLocalUrl && photoRecordId && shouldUseBrandedShareLink(event)) {
-          const brandedUrl = buildBrandedShareUrl(await fetchEventPhotoShareCode(photoRecordId));
+          const shareMeta = await fetchEventPhotoShareMeta(photoRecordId);
+          const brandedUrl = buildBrandedShareUrl(shareMeta.shareCode, undefined, {
+            eventName: event.name,
+            photoSeq: shareMeta.photoSeq,
+          });
           if (brandedUrl) guestShareUrl = brandedUrl;
         }
         if (isCurrentPhoto()) {
@@ -1665,10 +1670,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
       const localShareUrl = overlayStoredUrl || bucketUrl;
       const shareableLocalUrl = localShareUrl.startsWith('https') ? localShareUrl : null;
-      // Every event (public and private sharing): guests get photo.funframephoto.com/<code>.
+      // Every event (public and private sharing): guests get
+      // photo.funframephoto.com/<code>/<prettyFilename>.
       let guestShareUrl = shareableLocalUrl;
       if (shareableLocalUrl && photoRecordId && shouldUseBrandedShareLink(event)) {
-        const brandedUrl = buildBrandedShareUrl(await fetchEventPhotoShareCode(photoRecordId));
+        const shareMeta = await fetchEventPhotoShareMeta(photoRecordId);
+        const brandedUrl = buildBrandedShareUrl(shareMeta.shareCode, undefined, {
+          eventName: event.name,
+          photoSeq: shareMeta.photoSeq,
+        });
         if (brandedUrl) guestShareUrl = brandedUrl;
       }
       if (isCurrentPhoto()) {
