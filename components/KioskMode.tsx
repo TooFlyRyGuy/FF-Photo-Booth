@@ -28,6 +28,26 @@ import { renderTradingCard } from '../services/cardComposer';
 import { getTimezoneAbbreviation } from '../services/timezoneService';
 import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingCountdownShouldTick, sharingTimeoutSeconds, showSharingCountdown, showStartOverControls, THANK_YOU_HOLD_SECONDS, type SharingLayout } from '../lib/sharingScreen';
 import { canShowGuestRegenerate, guestHasSharedPhoto, regenerationsLeft } from '../lib/guestRegenerate';
+import {
+  REGULAR_PHOTO_FILE_LABEL,
+  deferStartCreditCheck,
+  eventIsRegularPhotoOnly,
+  isRegularPhotoMode,
+  isRegularPhotoSession,
+  recordPromptIdForRegularPhoto,
+  REGULAR_PHOTO_MODE,
+  regularPhotoBackTarget,
+  regularPhotoOverlayUrl,
+  regularPhotoRoute,
+} from '../lib/regularPhoto';
+
+/** Turn the captured camera blob into a data URL so it can be composited and uploaded like an AI photo. */
+const blobToDataUrl = (blob: Blob): Promise<string> => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result));
+  reader.onerror = () => reject(reader.error || new Error('Could not read the photo'));
+  reader.readAsDataURL(blob);
+});
 import { canRestoreRecentPhoto, recentPhotoRemainingMs, snapshotRecentKioskPhoto, type RecentKioskPhoto } from '../lib/recentKioskPhotos';
 import { CAMERA_TAP_GUARD_MS, shouldStartCaptureFromCameraTap } from '../lib/kioskCameraCapture';
 import { QUEUE_HOLD_IDLE_MS, shouldHoldProcessingForQueueInput } from '../lib/kioskQueueHold';
@@ -354,8 +374,17 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const isStickerMode = selectedMode === 'sticker' || selectedPrompt?.mode === 'sticker';
   // Trading card mode: the card prompt's fields and layout drive a front + back card printed on one 5x7.
   const isCardMode = isCardPrompt(selectedPrompt);
+  // Regular Photo: the camera photo plus the event overlay, no AI and no credits.
+  const isRegularPhoto = isRegularPhotoSession(selectedMode, enabledModes);
 
   const applyPromptRoute = (route: ReturnType<typeof routeAfterGuestContinues<Prompt>>) => {
+    // Regular Photo skips style selection and guest questions and goes straight to the camera.
+    if (route.view !== 'mode-select' && isRegularPhotoMode(route.mode)) {
+      setSelectedMode(REGULAR_PHOTO_MODE);
+      setSelectedPrompt(null);
+      setView('camera');
+      return;
+    }
     if (route.mode) setSelectedMode(route.mode);
     setSelectedPrompt(route.prompt);
     if (route.view === 'prompt-customize') {
@@ -399,7 +428,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       }
 
       const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution) * creditMultiplierForModes(event.enabledModes);
-      const bypassCredits = eventHasUnlimitedCredits(event);
+      // Regular Photo uses no credits, so a Regular Photo only event never checks credits here.
+      // With Regular Photo plus AI modes, the check moves to when the guest picks an AI mode.
+      const bypassCredits = eventHasUnlimitedCredits(event) || eventIsRegularPhotoOnly(event.enabledModes) || deferStartCreditCheck(event.enabledModes);
 
       let eventStatus: { creditLimit: number | null; creditsUsed: number; remaining: number | null } | null = null;
       if (!bypassCredits && hasEventCreditLimit(event.creditLimit)) {
@@ -1188,6 +1219,294 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setEmailQueued(false);
       if (isRegenerate) restoreAfterFailedRegenerate(); else setView('review');
     }
+  };
+
+  // --- REGULAR PHOTO (no AI, no credits) ---
+  // Takes the camera photo, adds the event overlay, shows it, then saves it the same way an AI photo is
+  // saved: event-photos storage, the event_photos row, the generated_images record (for SMS, email and
+  // print) and the SmugMug/Dropbox gallery uploads.
+  const handleRegularPhoto = async () => {
+    if (!capturedImage) return;
+    setView('processing');
+    setErrorMsg('');
+    clearSendFlags();
+    const sendEpoch = deliveryEpochRef.current;
+    const isCurrentPhoto = () => deliveryEpochRef.current === sendEpoch;
+
+    let cleanImage: string;
+    try {
+      cleanImage = capturedImageBlob ? await blobToDataUrl(capturedImageBlob) : await convertImageUrlToBase64(capturedImage);
+    } catch (readErr) {
+      console.error('Regular Photo: could not read the captured photo:', readErr);
+      setErrorMsg(t('kiosk.regularPhotoFailed'));
+      setView('review');
+      return;
+    }
+
+    let finalComposite = cleanImage;
+    const overlayUrl = regularPhotoOverlayUrl(event);
+    if (overlayUrl) {
+      setUploadProgress(t('kiosk.applyingFinishingTouches'));
+      let overlayApplied = false;
+      for (let attempt = 1; attempt <= 3 && !overlayApplied; attempt += 1) {
+        try {
+          const overlaySrc = await overlayCacheRef.current!.ensure(overlayUrl);
+          finalComposite = await applyOverlayToImage(cleanImage, overlaySrc);
+          overlayApplied = true;
+        } catch (overlayErr) {
+          console.error(`Regular Photo: failed to apply overlay (attempt ${attempt}/3):`, overlayErr);
+          if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+        }
+      }
+      if (!overlayApplied) console.error('Regular Photo: overlay could not be applied after 3 attempts; continuing without it.');
+    }
+
+    const isPrivateMode = event.privateSharingMode === true;
+    const shouldSkipClean = isPrivateMode && event.skipCleanVersion === true;
+    const retentionDays = event.photoRetentionDays ?? 30;
+    const printSettings = readEventPrintSettings(event);
+    const autoPrint = shouldAutoPrint(printSettings);
+    const recordPromptId = recordPromptIdForRegularPhoto(event.prompts);
+    const fileLabel = REGULAR_PHOTO_FILE_LABEL;
+
+    setFinalImage(finalComposite);
+    setUploadProgress('');
+    copiesSentRef.current = 0;
+    setCopiesSent(0);
+    setPrintCopies(1);
+    setPrintFeedback(autoPrint ? 'sending' : 'idle');
+    setPrintFeedbackText('');
+    setDeliveryCountdown(sharingTimeout);
+    setPhotoDownloaded(false);
+    setQrOpened(false);
+    if (!shouldHoldProcessingForQueueInput({
+      phoneTyped: phoneNumberRef.current,
+      emailTyped: emailAddressRef.current,
+      inputFocused: queueInputFocusedRef.current,
+      smsQueued: smsQueuedRef.current,
+      emailQueued: emailQueuedRef.current,
+      msSinceLastInputActivity: Date.now() - queueActivityAtRef.current,
+    })) {
+      setView('result');
+    }
+
+    const saveRegularPhotoInBackground = async () => {
+      let bucketUrl = cleanImage;
+      let bucketPath = '';
+      let photoRecordId: string | null = null;
+      let compositedHttpsUrl: string | null = null;
+      const compositeDiffers = finalComposite !== cleanImage;
+      let overlayPath = '';
+      let overlayStoredUrl = compositeDiffers ? finalComposite : bucketUrl;
+      let originalPath = '';
+      let originalUrl = '';
+
+      if (!shouldSkipClean) {
+        const bucketResult = await retryAsync(() => uploadGeneratedPhoto(cleanImage, event.id), {
+          isSuccess: (r) => !r.error,
+          onRetry: (n, why) => console.warn(`Regular photo upload failed (attempt ${n}), retrying:`, why),
+        });
+        if (bucketResult.error) {
+          console.error('Regular Photo bucket upload failed, falling back to base64:', bucketResult.error);
+        } else {
+          bucketUrl = bucketResult.url;
+          bucketPath = bucketResult.path;
+          if (!compositeDiffers) {
+            overlayStoredUrl = bucketUrl;
+            overlayPath = bucketPath;
+          }
+        }
+      }
+
+      if (compositeDiffers) {
+        const overlayResult = await retryAsync(() => uploadGeneratedPhoto(finalComposite, event.id), {
+          isSuccess: (r) => !r.error,
+          onRetry: (n, why) => console.warn(`Regular photo overlay upload failed (attempt ${n}), retrying:`, why),
+        });
+        if (overlayResult.error) {
+          console.error('Regular Photo overlay upload failed, falling back to base64:', overlayResult.error);
+        } else {
+          overlayStoredUrl = overlayResult.url;
+          overlayPath = overlayResult.path;
+          compositedHttpsUrl = overlayResult.url;
+        }
+      }
+
+      try {
+        const compressedOriginal = await compressForUpload(capturedImage);
+        const originalResult = await uploadGeneratedPhoto(compressedOriginal, event.id);
+        if (originalResult.error) {
+          console.warn('Regular Photo original archive upload failed:', originalResult.error);
+        } else {
+          originalUrl = originalResult.url;
+          originalPath = originalResult.path;
+        }
+      } catch (originalErr) {
+        console.warn('Regular Photo original could not be archived:', originalErr);
+      }
+
+      photoRecordId = await retryAsync(() => saveEventPhotoRecord(
+        event.id,
+        recordPromptId as string,
+        shouldSkipClean ? overlayPath : bucketPath,
+        shouldSkipClean ? overlayStoredUrl : bucketUrl,
+        null,
+        {
+          overlayStoragePath: overlayPath || null,
+          overlayPublicUrl: overlayStoredUrl || null,
+          originalStoragePath: originalPath || null,
+          originalPublicUrl: originalUrl || null,
+        },
+        retentionDays
+      ), { isSuccess: (id) => !!id });
+      if (isCurrentPhoto()) setBucketPhotoId(photoRecordId);
+
+      const localShareUrl = overlayStoredUrl || bucketUrl;
+      const shareableLocalUrl = localShareUrl.startsWith('https') ? localShareUrl : null;
+      let guestShareUrl = shareableLocalUrl;
+      if (shareableLocalUrl && photoRecordId && shouldUseBrandedShareLink(event)) {
+        const brandedUrl = buildBrandedShareUrl(await fetchEventPhotoShareCode(photoRecordId));
+        if (brandedUrl) guestShareUrl = brandedUrl;
+      }
+      if (isCurrentPhoto()) {
+        setGeneratedImageUrl(localShareUrl);
+        if (guestShareUrl) {
+          setShareUrl(guestShareUrl);
+          localShareUrlRef.current = guestShareUrl;
+        }
+      }
+
+      let printableUrl: string | null = null;
+      if (printSettings.printEnabled) {
+        try {
+          printableUrl = await retryAsync(() => resolvePrintableImageUrl({
+            printEnabled: true,
+            overlayApplied: !!overlayUrl && compositeDiffers,
+            compositedImage: finalComposite,
+            existingHttpsUrl: compositedHttpsUrl,
+            cleanHttpsUrl: bucketUrl,
+            eventId: event.id,
+            cardSheet: false,
+            cardSheetMedia: printSettings.cardSheetMedia,
+          }), { isSuccess: (url) => !!url });
+        } catch (printPrepErr) {
+          console.error('Regular Photo: could not prepare the photo for printing:', printPrepErr);
+        }
+      }
+
+      // The record SMS, email and print use. It needs a prompt assigned to the event (see lib/regularPhoto.ts).
+      // With no prompt on the event, the record is saved without one, which works once the staged SQL is applied.
+      let imageId: string | null = null;
+      {
+        try {
+          imageId = await retryAsync(() => saveGeneratedImage(
+            event.id,
+            recordPromptId,
+            null,
+            printSettings.printEnabled ? printableUrl : null,
+            null,
+            'completed'
+          ), {
+            onRetry: (n, why) => console.warn(`Saving the regular photo record failed (attempt ${n}), retrying:`, why),
+          });
+        } catch (recordErr) {
+          console.error('Regular photo record could not be saved after retries:', recordErr);
+        }
+      }
+
+      if (!imageId) {
+        if (isCurrentPhoto()) {
+          setErrorMsg(t('kiosk.photoSaveFailed'));
+          if (autoPrint) {
+            setPrintFeedback('error');
+            setPrintFeedbackText(t('kiosk.printNotReady'));
+          }
+        }
+      } else if (isCurrentPhoto()) {
+        setGeneratedImageId(imageId);
+        if (autoPrint && printableUrl) {
+          void handlePrintRef.current(1, imageId);
+        } else if (autoPrint && !printableUrl) {
+          setPrintFeedback('error');
+          setPrintFeedbackText(t('kiosk.printNotReady'));
+        }
+      }
+
+      // Gallery uploads, same as AI photos. No credits are reserved or used.
+      const backgroundPromises: Promise<any>[] = [];
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+      if (event.smugmugGalleryKey) {
+        backgroundPromises.push(
+          (async () => {
+            const compressedImage = await compressForUpload(finalComposite, 1920, 0.85, false);
+            return uploadToSmugMug(
+              (event.smugmugGalleryKey as string),
+              compressedImage,
+              `${event.name}-${fileLabel}-generated-${timestamp}.jpg`,
+              (import.meta as unknown as { env: Record<string, string> }).env.VITE_SUPABASE_ANON_KEY,
+              photoRecordId
+            );
+          })()
+            .then((result) => {
+              if (!isPrivateMode && isCurrentPhoto() && result.imageUrl.startsWith('https')) {
+                setShareUrl(result.imageUrl);
+                localShareUrlRef.current = result.imageUrl;
+              }
+            })
+            .catch((smugmugErr) => console.error('SmugMug upload failed for regular photo:', smugmugErr))
+        );
+      }
+      if (event.uploadOriginalsToGallery && event.smugmugGalleryKey) {
+        backgroundPromises.push(
+          (async () => {
+            const compressedOriginal = await compressForUpload(capturedImage);
+            return uploadToSmugMug(
+              (event.smugmugGalleryKey as string),
+              compressedOriginal,
+              `${event.name}-${fileLabel}-original-${timestamp}.jpg`,
+              (import.meta as unknown as { env: Record<string, string> }).env.VITE_SUPABASE_ANON_KEY
+            );
+          })().catch((err) => console.error('SmugMug upload failed for regular photo original:', err))
+        );
+      }
+      if (userSettings?.dropboxEnabled && userSettings?.dropboxAccessToken) {
+        backgroundPromises.push(
+          uploadImageToDropbox({
+            userId: event.userId as string,
+            eventId: event.id,
+            eventName: event.name,
+            imageBase64: finalComposite,
+            imageType: 'generated',
+            promptName: fileLabel,
+          }).catch((err) => console.error('Dropbox upload failed for regular photo:', err))
+        );
+        backgroundPromises.push(
+          uploadImageToDropbox({
+            userId: event.userId as string,
+            eventId: event.id,
+            eventName: event.name,
+            imageBase64: capturedImage,
+            imageType: 'original',
+            promptName: fileLabel,
+          }).catch((err) => console.error('Dropbox upload failed for regular photo original:', err))
+        );
+      }
+      if (backgroundPromises.length > 0) void Promise.allSettled(backgroundPromises);
+
+      if (event.limitPhotosPerDevice) {
+        try {
+          const incResult = await incrementDeviceUsage(event.id);
+          if (isCurrentPhoto()) setDeviceLimitRemaining(incResult.remaining);
+        } catch (err) {
+          console.error('Failed to increment device usage:', err);
+        }
+      }
+    };
+
+    void saveRegularPhotoInBackground().catch((saveErr) => {
+      console.error('Regular Photo background save failed:', saveErr);
+      if (isCurrentPhoto()) setErrorMsg(t('kiosk.photoSaveFailed'));
+    });
   };
 
   // Guest Regenerate: a failed regeneration keeps the photo the guest already has and returns to it.
@@ -2371,6 +2690,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                 {t('kiosk.contactOrganizer')}
               </p>
             </div>
+          {deferStartCreditCheck(event.enabledModes) && (
+            <button
+              type="button"
+              onClick={() => { setSelectedMode(null); setSelectedPrompt(null); setView('mode-select'); }}
+              className="mt-4 px-6 py-3 rounded-full bg-slate-900 text-white font-bold text-base md:text-lg min-h-[44px]"
+            >
+              {t('kiosk.backToModes')}
+            </button>
+          )}
           </div>
         </div>
 
@@ -2451,6 +2779,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               {t('kiosk.askOrganizer')}
             </p>
           </div>
+          {deferStartCreditCheck(event.enabledModes) && (
+            <button
+              type="button"
+              onClick={() => { setSelectedMode(null); setSelectedPrompt(null); setView('mode-select'); }}
+              className="mt-4 px-6 py-3 rounded-full bg-slate-900 text-white font-bold text-base md:text-lg min-h-[44px]"
+            >
+              {t('kiosk.backToModes')}
+            </button>
+          )}
         </div>
 
         {renderKioskCornerControls(true)}
@@ -2495,14 +2832,47 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   if (view === 'mode-select') {
     const colors = getBrandingColors();
     const modeCards = [
-      { key: 'photo', label: 'Photo', icon: '\u{1F4F7}', desc: 'AI-enhanced photos', enabled: enabledModes.includes('photo') },
+      { key: 'photo', label: t('kiosk.modeAiPhoto'), icon: '\u{1F4F7}', desc: t('kiosk.modeAiPhotoDesc'), enabled: enabledModes.includes('photo') },
+      { key: 'regular_photo', label: t('kiosk.modeRegularPhoto'), icon: '\u{1F4F8}', desc: t('kiosk.modeRegularPhotoDesc'), enabled: enabledModes.includes('regular_photo') },
       { key: 'sticker', label: 'Sticker', icon: '\u{1F389}', desc: 'Die-cut stickers with transparent background', enabled: enabledModes.includes('sticker') },
       { key: 'card', label: 'Trading Card', icon: '\u{26BE}', desc: 'Your own AI baseball card', enabled: enabledModes.includes('card') },
       { key: 'video', label: 'Video', icon: '\u{1F3AC}', desc: 'Coming soon', enabled: false },
     // The card tile only shows on events with Trading card on, and then replaces the "coming soon" video tile.
-    ].filter(card => (card.key === 'card' ? card.enabled : !(card.key === 'video' && enabledModes.includes('card'))));
+    ].filter(card => (card.key === 'card' || card.key === 'regular_photo' ? card.enabled : !(card.key === 'video' && enabledModes.includes('card'))));
 
-    const handleModeSelect = (modeKey: string) => {
+    const handleModeSelect = async (modeKey: string) => {
+      if (isRegularPhotoMode(modeKey)) {
+        setSelectedMode(modeKey);
+        setSelectedPrompt(null);
+        setView('camera');
+        return;
+      }
+      // Mixed Regular Photo events skipped the credit check at Tap to Start; check it now for AI modes.
+      if (deferStartCreditCheck(event.enabledModes) && !eventHasUnlimitedCredits(event) && event.userId) {
+        if (isCheckingCredits) return;
+        setIsCheckingCredits(true);
+        try {
+          const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution) * creditMultiplierForModes([modeKey]);
+          if (hasEventCreditLimit(event.creditLimit)) {
+            try {
+              const eventStatus = await getEventCreditStatus(event.id);
+              if (eventStatus && eventLimitBlocks(eventStatus.creditLimit, eventStatus.creditsUsed, creditCost)) {
+                setView('event-limit-reached');
+                return;
+              }
+            } catch (err) {
+              console.error('Event credit status check failed, allowing through:', err);
+            }
+          }
+          const creditCheck = await checkCreditAvailability(event.userId, 'image', creditCost);
+          if (creditCheck.status === 'no-credits') {
+            setView('no-credits');
+            return;
+          }
+        } finally {
+          setIsCheckingCredits(false);
+        }
+      }
       applyPromptRoute(routeAfterModeSelected({
         prompts: event.prompts,
         mode: modeKey,
@@ -2930,6 +3300,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
            <button
              onClick={() => {
                stopCamera();
+               if (isRegularPhoto) {
+                 setView(regularPhotoBackTarget(enabledModes));
+                 return;
+               }
                setView(routeBackFromPromptStep({
                  prompts: event.prompts,
                  mode: selectedMode || enabledModes[0] || 'photo',
@@ -2989,7 +3363,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         <h2 className={`text-2xl md:text-4xl font-display text-center ${finalImage ? '' : 'animate-pulse'}`} style={{ color: colors.secondary }}>{finalImage ? t('kiosk.photoReadySendWhenDone') : t('kiosk.creatingMagic')}</h2>
         {!finalImage && (
           <p className="text-sm md:text-base text-slate-600 text-center">
-            {uploadProgress || t('kiosk.applyingStyle', { style: getPromptDisplayName(selectedPrompt!) })}
+            {uploadProgress || (isRegularPhoto || !selectedPrompt ? t('kiosk.finishingPhoto') : t('kiosk.applyingStyle', { style: getPromptDisplayName(selectedPrompt) }))}
           </p>
         )}
         {(smsOn || emailOn) && (
@@ -3100,7 +3474,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     <RefreshCw size={18} className="md:w-6 md:h-6" /> {t('kiosk.retake')}
                   </button>
                   <button
-                    onClick={handleGenerate}
+                    onClick={isRegularPhoto ? handleRegularPhoto : handleGenerate}
                     className="flex items-center justify-center gap-1 md:gap-2 flex-1 px-3 md:px-8 py-3 md:py-4 rounded-full text-white font-bold text-sm md:text-lg shadow-lg transition-all min-h-[44px]"
                     style={{
                       backgroundColor: colors.primary,
@@ -3109,7 +3483,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     onMouseEnter={(e) => e.currentTarget.style.opacity = '0.9'}
                     onMouseLeave={(e) => e.currentTarget.style.opacity = '1'}
                   >
-                    {t('kiosk.generateAI')} <ArrowRight size={18} className="md:w-6 md:h-6" />
+                    {isRegularPhoto ? t('kiosk.useThisPhoto') : t('kiosk.generateAI')} <ArrowRight size={18} className="md:w-6 md:h-6" />
                   </button>
               </div>
           </div>

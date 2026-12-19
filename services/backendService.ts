@@ -1655,7 +1655,8 @@ export const getEventByPasscode = async (passcode: string): Promise<Event | null
 
 export const saveGeneratedImage = async (
   eventId: string,
-  promptId: string,
+  // Null only for Regular Photos on events with no prompts (needs the staged SQL that allows it).
+  promptId: string | null,
   originalImageUrl: string | null = null,
   generatedImageUrl: string | null = null,
   phoneNumber: string | null = null,

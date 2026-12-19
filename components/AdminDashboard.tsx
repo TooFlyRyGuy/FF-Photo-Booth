@@ -2346,11 +2346,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                   <div className="pt-4 border-t border-slate-200">
                     <label className="block text-sm font-medium text-slate-700 mb-1">Enabled modes</label>
                     <p className="text-xs text-slate-500 mb-2">
-                      Choose which capture modes guests can select at the kiosk. If only one mode is enabled, the mode selection screen is skipped. Sticker mode produces transparent PNG files with no background. Video mode is coming soon.
+                      Choose which capture modes guests can select at the kiosk. If only one mode is enabled, the mode selection screen is skipped. AI Photo is the AI-styled photo mode (previously called Photo). Regular Photo saves the guest's camera photo with the event overlay, with no AI and no credits. Sticker mode produces transparent PNG files with no background. Video mode is coming soon.
                     </p>
                     <div className="flex flex-wrap gap-4">
                       {[
-                        { key: 'photo', label: 'Photo' },
+                        { key: 'photo', label: 'AI Photo' },
+                        { key: 'regular_photo', label: 'Regular Photo (no AI)' },
                         { key: 'sticker', label: 'Sticker' },
                         { key: 'card', label: 'Trading card' },
                         { key: 'video', label: 'Video (coming soon)' },
