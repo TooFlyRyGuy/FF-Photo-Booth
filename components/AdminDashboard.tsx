@@ -10,6 +10,7 @@ import { EVENT_IMAGE_FIELDS, EventImageKey, generateEventId } from '../lib/event
 import { mergeSavedEventIntoList, sortEventsByDate, EventDateSort } from '../lib/eventList';
 import { DEFAULT_MAX_GUEST_REGENERATIONS, MAX_GUEST_REGENERATIONS, MIN_GUEST_REGENERATIONS, clampMaxGuestRegenerations } from '../lib/guestRegenerate';
 import { uploadEventImageFile } from '../services/eventAssets';
+import { preserveHideFullscreenButton, readHideFullscreenButton, setHideFullscreenButton } from '../lib/guestTheme';
 import { UserProfile, UserSettings, GlobalSettings, UserCredits, Event, Prompt, ConcurrentEventLimit, EventAccessCode } from '../types';
 import { Loader2, LayoutDashboard, Calendar, Settings as SettingsIcon, LogOut, Zap, Camera, MessageSquare, Plus, Save, Send, X, Image as ImageIcon, Upload, Check, Link2, ExternalLink, ChartBar as BarChart3, Trash2, Pencil, CreditCard, Menu, ChevronLeft, ChevronRight, BookImage, GripVertical, RefreshCw, Images, Users, DollarSign, Search, User as UserIcon, Package, Printer, CircleUser as UserCircle, Copy, Crown, Ticket, Circle as HelpCircle, Smartphone, RotateCcw, QrCode, Download, Clock, MonitorPlay, AlertCircle, FileText, ShieldAlert } from 'lucide-react';
 import Settings from './Settings';
@@ -2661,7 +2662,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                   value={editingEvent.guestTheme}
                   otherEvents={events}
                   enabledModes={editingEvent.enabledModes}
-                  onChange={(next) => setEditingEvent({ ...editingEvent, guestTheme: next })}
+                  onChange={(next) => setEditingEvent({ ...editingEvent, guestTheme: preserveHideFullscreenButton(next, editingEvent.guestTheme) })}
                 />
 
                 {/* Language Settings */}
@@ -2733,6 +2734,26 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                         <span className="text-black font-medium">Enable automatic fullscreen</span>
                         <p className="text-xs text-slate-500 mt-0.5">
                           When enabled, the kiosk enters fullscreen automatically when launched and re-enters if a guest exits. The fullscreen toggle is hidden from guests — this is an admin-only setting.
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div className="pt-2">
+                    <label className="flex items-center gap-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={readHideFullscreenButton(editingEvent.guestTheme)}
+                        onChange={(e) => setEditingEvent({
+                          ...editingEvent,
+                          guestTheme: setHideFullscreenButton(editingEvent.guestTheme, e.target.checked),
+                        })}
+                        className="w-5 h-5 rounded border-slate-300 bg-slate-50 text-green-700 focus:ring-2 focus:ring-green-700"
+                      />
+                      <div>
+                        <span className="text-black font-medium">Hide fullscreen button on kiosk</span>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Hide the fullscreen button from guests on the kiosk screen. The button also hides automatically whenever automatic fullscreen is enabled or the kiosk is already in fullscreen.
                         </p>
                       </div>
                     </label>
