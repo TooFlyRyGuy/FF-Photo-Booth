@@ -88,7 +88,7 @@ test('SMS and email buttons wait for both the link and the photo record', () => 
 });
 
 test('the capture starts uploading on Review and a retake drops it', () => {
-  const capture = between(kiosk, 'const captureFrame', 'const beginSending');
+  const capture = between(kiosk, 'const commitCapturedPhoto', 'const captureFrame');
   assert.ok(capture.indexOf('startCaptureUpload(blob)') < capture.indexOf("setView('review')"));
   assert.match(gen, /await ensureCaptureUploaded\(capturedImageBlob\)/);
   assert.equal(gen.includes("uploadImageWithRetry(capturedImageBlob"), false);
