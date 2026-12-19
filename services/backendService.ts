@@ -5,6 +5,7 @@ import { addHours } from './timezoneService';
 import { buildEventPromptRows, promptOverlayFieldsFromRow } from '../lib/overlayResolve';
 import { eventPrintColumns, isMissingPrintSchema, readEventPrintSettings } from '../lib/printStation';
 import { GUEST_REGENERATE_COLUMNS, guestRegenerateColumns, readGuestRegenerateSettings } from '../lib/guestRegenerate';
+import { ALLOW_PHOTO_UPLOAD_COLUMN, allowPhotoUploadColumn, readAllowPhotoUpload } from '../lib/allowPhotoUpload';
 import { GUEST_THEME_COLUMN, guestThemeColumnPayload, readGuestThemeFromRow } from '../lib/guestTheme';
 import { EVENT_IMAGE_COLUMNS, EVENT_IMAGE_FIELDS, EVENT_IMAGE_KEYS, EventImageValues, changedEventImageKeys, generateEventId, isInlineImage, pickEventImages } from '../lib/eventAssets';
 import { hostInlineEventImage } from './eventAssets';
@@ -92,6 +93,7 @@ const EVENT_SETTINGS_COLUMNS = [
   'credit_limit', 'credits_used', 'unlimited_credits',
   'print_enabled', 'print_paper_size', 'print_cut', 'print_delivery', 'print_max_copies', 'print_event_limit',
   'card_sheet_media',
+  ALLOW_PHOTO_UPLOAD_COLUMN,
   ...GUEST_REGENERATE_COLUMNS,
   GUEST_THEME_COLUMN,
 ];
@@ -868,6 +870,7 @@ const mapEventDataToEvent = (eventData: any, prompts: Prompt[] = []): Event => {
     galleryEnabled: eventData.gallery_enabled || false,
     showAccountPromo: eventData.show_account_promo !== false,
     hideSkipStartOver: eventData.hide_skip_start_over || false,
+    allowPhotoUpload: readAllowPhotoUpload(eventData),
     smsEnabled: eventData.sms_enabled !== false,
     whatsappEnabled: eventData.whatsapp_enabled || false,
     emailEnabled: eventData.email_enabled || false,
@@ -1089,6 +1092,15 @@ const dropGuestThemeColumn = (eventData: Record<string, any>): boolean => {
   return false;
 };
 
+const dropAllowPhotoUploadColumn = (eventData: Record<string, any>): boolean => {
+  if (ALLOW_PHOTO_UPLOAD_COLUMN in eventData) {
+    delete eventData[ALLOW_PHOTO_UPLOAD_COLUMN];
+    console.warn('allow_photo_upload column is not in the database yet; saving the event without it.');
+    return true;
+  }
+  return false;
+};
+
 const dropGuestRegenerateColumns = (eventData: Record<string, any>): boolean => {
   let dropped = false;
   for (const column of GUEST_REGENERATE_COLUMNS) {
@@ -1151,6 +1163,8 @@ export const saveEvent = async (
     gallery_enabled: event.galleryEnabled || false,
     show_account_promo: event.showAccountPromo !== false,
     hide_skip_start_over: event.hideSkipStartOver || false,
+    // Kiosk photo upload (skipped automatically if the column is not in the database yet).
+    ...allowPhotoUploadColumn(event),
     sms_enabled: event.smsEnabled !== false,
     whatsapp_enabled: event.whatsappEnabled || false,
     email_enabled: event.emailEnabled || false,
@@ -1224,7 +1238,15 @@ export const saveEvent = async (
       ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
     }
 
+    if (error && isMissingColumnError(error) && ALLOW_PHOTO_UPLOAD_COLUMN in eventData && /allow_photo_upload/i.test(error.message || '') && dropAllowPhotoUploadColumn(eventData)) {
+      ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
+    }
+
     if (error && isMissingColumnError(error) && dropGuestRegenerateColumns(eventData)) {
+      ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
+    }
+
+    if (error && isMissingColumnError(error) && dropAllowPhotoUploadColumn(eventData)) {
       ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
     }
 
@@ -1267,7 +1289,23 @@ export const saveEvent = async (
         .single());
     }
 
+    if (error && isMissingColumnError(error) && ALLOW_PHOTO_UPLOAD_COLUMN in eventData && /allow_photo_upload/i.test(error.message || '') && dropAllowPhotoUploadColumn(eventData)) {
+      ({ data: newEvent, error } = await supabase
+        .from('events')
+        .insert([eventData])
+        .select('id')
+        .single());
+    }
+
     if (error && isMissingColumnError(error) && dropGuestRegenerateColumns(eventData)) {
+      ({ data: newEvent, error } = await supabase
+        .from('events')
+        .insert([eventData])
+        .select('id')
+        .single());
+    }
+
+    if (error && isMissingColumnError(error) && dropAllowPhotoUploadColumn(eventData)) {
       ({ data: newEvent, error } = await supabase
         .from('events')
         .insert([eventData])

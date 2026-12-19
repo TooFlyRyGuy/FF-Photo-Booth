@@ -740,6 +740,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       timezone: defaultTz,
       sharingScreenTimeout: 30,
       hideSkipStartOver: false,
+      allowPhotoUpload: true,
       allowGuestRegenerate: false,
       maxGuestRegenerations: DEFAULT_MAX_GUEST_REGENERATIONS,
       hideRegenerateAfterShare: true,
@@ -2438,6 +2439,22 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                         </p>
                       </>
                     )}
+                  </div>
+                  <div className="pt-4 border-t border-slate-200">
+                    <label className="flex items-center gap-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editingEvent.allowPhotoUpload !== false}
+                        onChange={(e) => setEditingEvent({...editingEvent, allowPhotoUpload: e.target.checked})}
+                        className="w-5 h-5 rounded border-slate-300 bg-slate-50 text-green-700 focus:ring-2 focus:ring-green-700"
+                      />
+                      <div>
+                        <span className="text-black font-medium">Allow uploading a photo from device</span>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Lets guests drag and drop or pick a pre-taken photo on the kiosk capture screen.
+                        </p>
+                      </div>
+                    </label>
                   </div>
                 </div>
               </CollapsibleSection>
