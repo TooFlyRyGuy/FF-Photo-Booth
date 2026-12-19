@@ -55,7 +55,7 @@ test('every guest surface is fed from the preview: result and download, bucket/g
   assert.match(gen, /compressForUpload\(finalComposite, 1920/); // SmugMug
   assert.match(gen, /imageBase64: finalComposite/); // Dropbox
   // SMS / email send the share link (which points at the preview), never the print URL
-  assert.match(kiosk, /sendEmail\(emailAddress\.trim\(\), shareUrl, generatedImageId, event\.id\)/);
+  assert.match(kiosk, /sendEmail\(emailAddress\.trim\(\), pageUrl, imageId, event\.id\)/);
   assert.match(kiosk, /const downloadUrl = finalImage \|\| generatedImageUrl;/);
   // the printable URL goes only to the photo record's print column and the auto-print job
   const printable = gen.split('printableUrl');
