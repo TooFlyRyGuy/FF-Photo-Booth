@@ -47,10 +47,18 @@ export function sharingCountdownShouldTick(input: {
   inputFocused?: boolean;
   /** Pause while a share sheet (email, SMS, QR, etc.) is open. */
   sheetOpen?: boolean;
+  /** The guest downloaded the photo from this sharing screen. */
+  downloaded?: boolean;
+  /** A phone number or email is typed on the sharing screen and not sent yet. */
+  contactTyped?: boolean;
 }): boolean {
   if (!showSharingCountdown(input)) return false;
-  if (!input.shareUrl) return false;
+  // Normally wait for the share link, but a guest who already downloaded the photo
+  // can still be counted down even if the link never arrives (for example the save failed).
+  if (!input.shareUrl && !input.downloaded) return false;
   if (input.inputFocused || input.sheetOpen) return false;
+  // A phone or email typed on the sharing screen but not sent yet: keep the screen for the guest.
+  if (input.view === 'result' && input.contactTyped) return false;
   return true;
 }
 
