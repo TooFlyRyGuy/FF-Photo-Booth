@@ -51,12 +51,22 @@ export function sharingCountdownShouldTick(input: {
   downloaded?: boolean;
   /** A phone number or email is typed on the sharing screen and not sent yet. */
   contactTyped?: boolean;
+  /** Pause while Guest Regenerate is creating a new photo. */
+  regenerateInFlight?: boolean;
+  /**
+   * Guest Regenerate deferred save: the photo is on screen from memory and
+   * has no share link yet. The walk-away timer still needs to run so timeout
+   * can save the kept photo.
+   */
+  deferredPending?: boolean;
 }): boolean {
   if (!showSharingCountdown(input)) return false;
   // Normally wait for the share link, but a guest who already downloaded the photo
   // can still be counted down even if the link never arrives (for example the save failed).
-  if (!input.shareUrl && !input.downloaded) return false;
+  // A deferred unapproved photo also has no link yet; timeout still has to save it.
+  if (!input.shareUrl && !input.downloaded && !input.deferredPending) return false;
   if (input.inputFocused || input.sheetOpen) return false;
+  if (input.regenerateInFlight) return false;
   // A phone or email typed on the sharing screen but not sent yet: keep the screen for the guest.
   if (input.view === 'result' && input.contactTyped) return false;
   return true;
