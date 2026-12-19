@@ -11,6 +11,7 @@ import { mergeSavedEventIntoList, sortEventsByDate, EventDateSort } from '../lib
 import { DEFAULT_MAX_GUEST_REGENERATIONS, MAX_GUEST_REGENERATIONS, MIN_GUEST_REGENERATIONS, clampMaxGuestRegenerations } from '../lib/guestRegenerate';
 import { uploadEventImageFile } from '../services/eventAssets';
 import { preserveHideFullscreenButton, readHideFullscreenButton, setHideFullscreenButton } from '../lib/guestTheme';
+import { DEFAULT_SMS_MESSAGE } from '../lib/smsMessage';
 import { UserProfile, UserSettings, GlobalSettings, UserCredits, Event, Prompt, ConcurrentEventLimit, EventAccessCode } from '../types';
 import { Loader2, LayoutDashboard, Calendar, Settings as SettingsIcon, LogOut, Zap, Camera, MessageSquare, Plus, Save, Send, X, Image as ImageIcon, Upload, Check, Link2, ExternalLink, ChartBar as BarChart3, Trash2, Pencil, CreditCard, Menu, ChevronLeft, ChevronRight, BookImage, GripVertical, RefreshCw, Images, Users, DollarSign, Search, User as UserIcon, Package, Printer, CircleUser as UserCircle, Copy, Crown, Ticket, Circle as HelpCircle, Smartphone, RotateCcw, QrCode, Download, Clock, MonitorPlay, AlertCircle, FileText, ShieldAlert } from 'lucide-react';
 import Settings from './Settings';
@@ -721,6 +722,8 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       galleryEnabled: false,
       showAccountPromo: true,
       smsEnabled: true,
+      // Save the new default explicitly so the old Postgres column default is never used.
+      smsMessage: DEFAULT_SMS_MESSAGE,
       whatsappEnabled: false,
       emailEnabled: false,
       emailSubject: '',
@@ -3245,10 +3248,10 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                       <div className="ml-8 pt-2 border-l-2 border-slate-200 pl-4 space-y-2">
                         <label className="text-sm font-medium text-slate-700">SMS Message Template</label>
                         <textarea
-                          value={editingEvent.smsMessage || "Here's your AI-generated photo from {event_name}! {image_url}"}
+                          value={editingEvent.smsMessage ?? DEFAULT_SMS_MESSAGE}
                           onChange={(e) => setEditingEvent({...editingEvent, smsMessage: e.target.value})}
                           rows={3}
-                          placeholder="Here's your AI-generated photo from {event_name}! {image_url}"
+                          placeholder={DEFAULT_SMS_MESSAGE}
                           className="w-full bg-slate-50 border-2 border-slate-300 rounded-lg px-4 py-2 text-black focus:ring-2 focus:ring-green-700 focus:outline-none resize-none"
                         />
                         <p className="text-xs text-slate-500">

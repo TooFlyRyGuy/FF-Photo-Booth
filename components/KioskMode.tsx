@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { smsMessageOrDefault } from '../lib/smsMessage';
 import { RefreshCw, WifiOff, Smartphone, Send, Download, Check, ArrowRight, SwitchCamera, Maximize, Minimize, Images, MessageCircle, Mail, Lock, X, Printer, QrCode, Sparkles } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Event, Prompt, GeneratedImage, UserSettings, GlobalSettings, PromptCustomField } from '../types';
@@ -1702,7 +1703,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const handleSendWhatsApp = () => {
     if (!shareUrl) return;
 
-    const template = event.smsMessage || "Here's your AI-generated photo from {event_name}! {image_url}";
+    const template = smsMessageOrDefault(event.smsMessage);
     const message = template
       .replace(/\{event_name\}/g, event.name)
       .replace(/\{image_url\}/g, shareUrl);

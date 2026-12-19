@@ -9,6 +9,7 @@ import { GUEST_THEME_COLUMN, guestThemeColumnPayload, readGuestThemeFromRow } fr
 import { EVENT_IMAGE_COLUMNS, EVENT_IMAGE_FIELDS, EVENT_IMAGE_KEYS, EventImageValues, changedEventImageKeys, generateEventId, isInlineImage, pickEventImages } from '../lib/eventAssets';
 import { hostInlineEventImage } from './eventAssets';
 import { ensureSmugMugGalleryForEvent } from '../lib/smugmugAutoGallery';
+import { smsMessageOrDefault } from '../lib/smsMessage';
 import {
   aggregateDocumentedChartData,
   aggregateDocumentedEventAnalytics,
@@ -1235,6 +1236,9 @@ export const saveEvent = async (
       throw new Error(`Failed to update event: ${error.message}`);
     }
   } else {
+    // New events always store a template explicitly, so the old Postgres column default
+    // is never applied.
+    eventData.sms_message = smsMessageOrDefault(event.smsMessage);
     eventData.id = newEventId;
     eventData.user_id = userId;
     eventData.created_by = userId;
