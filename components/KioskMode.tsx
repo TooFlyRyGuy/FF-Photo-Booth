@@ -22,7 +22,16 @@ import { promptNeedsGuestInput, routeAfterGuestContinues, routeAfterModeSelected
 import { isGuestVisibleField } from '../lib/promptVariables';
 import { cutForPaperSize, printEnqueueDecision, readEventPrintSettings, shouldAutoPrint, showGuestPrintButton } from '../lib/printStation';
 import { eventPhotoEmailImageUrl } from '../lib/smugmugImage';
-import { isValidGuestEmail, queuedSendChannels, sentDeliveryMessageKey } from '../lib/kioskSend';
+import {
+  guestContactEnterShouldSend,
+  guestEmailQueueSendDisabled,
+  guestEmailShareSendDisabled,
+  guestSmsQueueSendDisabled,
+  guestSmsShareSendDisabled,
+  isValidGuestEmail,
+  queuedSendChannels,
+  sentDeliveryMessageKey,
+} from '../lib/kioskSend';
 import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStationService';
 import { CARD_AI_ASPECT, buildCardPrompt, cardCreditCost, cardValuesFromAnswers, clampFieldAnswer, creditMultiplierForModes, getCardLayout, isCardPrompt } from '../lib/cardLayout';
 import { renderTradingCard } from '../services/cardComposer';
@@ -3690,6 +3699,16 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     type="tel"
                     value={phoneNumber}
                     onChange={(e) => { setPhoneNumber(e.target.value); setSmsQueued(false); markQueueActivity(); }}
+                    onKeyDown={(e) => {
+                      if (!guestContactEnterShouldSend({
+                        key: e.key,
+                        sendDisabled: guestSmsQueueSendDisabled({ phone: phoneNumber, smsQueued, smsSending }),
+                        repeat: e.repeat,
+                        composing: e.nativeEvent.isComposing,
+                      })) return;
+                      e.preventDefault();
+                      setSmsQueued(true);
+                    }}
                     placeholder="(555) 123-4567"
                     aria-label={t('kiosk.sms')}
                     className="min-w-0 flex-1 bg-white border-2 border-slate-300 rounded-xl px-4 py-3 text-base text-slate-900 focus:outline-none placeholder-slate-400 font-mono min-h-[44px]"
@@ -3726,6 +3745,16 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     type="email"
                     value={emailAddress}
                     onChange={(e) => { setEmailAddress(e.target.value); setEmailQueued(false); markQueueActivity(); }}
+                    onKeyDown={(e) => {
+                      if (!guestContactEnterShouldSend({
+                        key: e.key,
+                        sendDisabled: guestEmailQueueSendDisabled({ email: emailAddress, emailQueued, emailSending }),
+                        repeat: e.repeat,
+                        composing: e.nativeEvent.isComposing,
+                      })) return;
+                      e.preventDefault();
+                      setEmailQueued(true);
+                    }}
                     placeholder="your@email.com"
                     aria-label={t('kiosk.email')}
                     aria-invalid={emailInvalid}
@@ -3831,6 +3860,16 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             autoComplete="tel"
             value={phoneNumber}
             onChange={(e) => { setPhoneNumber(e.target.value); bumpShareActivity(); }}
+            onKeyDown={(e) => {
+              if (!guestContactEnterShouldSend({
+                key: e.key,
+                sendDisabled: guestSmsShareSendDisabled({ phone: phoneNumber, smsSending, sendLinkReady }),
+                repeat: e.repeat,
+                composing: e.nativeEvent.isComposing,
+              })) return;
+              e.preventDefault();
+              void handleSendSms();
+            }}
             placeholder="(555) 123-4567"
             className="w-full bg-white border-2 border-slate-300 rounded-xl px-3 md:px-6 py-2.5 md:py-4 text-base md:text-xl lg:text-2xl text-slate-900 focus:outline-none placeholder-slate-400 font-mono min-h-[44px]"
             style={{
@@ -3886,6 +3925,16 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             autoComplete="email"
             value={emailAddress}
             onChange={(e) => { setEmailAddress(e.target.value); bumpShareActivity(); }}
+            onKeyDown={(e) => {
+              if (!guestContactEnterShouldSend({
+                key: e.key,
+                sendDisabled: guestEmailShareSendDisabled({ email: emailAddress, emailSending, sendLinkReady }),
+                repeat: e.repeat,
+                composing: e.nativeEvent.isComposing,
+              })) return;
+              e.preventDefault();
+              void handleSendEmail();
+            }}
             placeholder="your@email.com"
             className="w-full bg-white border-2 border-slate-300 rounded-xl px-3 md:px-6 py-2.5 md:py-4 text-base md:text-xl lg:text-2xl text-slate-900 focus:outline-none placeholder-slate-400 min-h-[44px]"
             style={{
