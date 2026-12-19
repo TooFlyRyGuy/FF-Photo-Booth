@@ -5,6 +5,7 @@ import { addHours } from './timezoneService';
 import { buildEventPromptRows, promptOverlayFieldsFromRow } from '../lib/overlayResolve';
 import { eventPrintColumns, isMissingPrintSchema, readEventPrintSettings } from '../lib/printStation';
 import { GUEST_REGENERATE_COLUMNS, guestRegenerateColumns, readGuestRegenerateSettings } from '../lib/guestRegenerate';
+import { ALLOW_PHOTO_UPLOAD_COLUMN, allowPhotoUploadColumn, readAllowPhotoUpload } from '../lib/allowPhotoUpload';
 import { GUEST_THEME_COLUMN, guestThemeColumnPayload, readGuestThemeFromRow } from '../lib/guestTheme';
 import { EVENT_IMAGE_COLUMNS, EVENT_IMAGE_FIELDS, EVENT_IMAGE_KEYS, EventImageValues, changedEventImageKeys, generateEventId, isInlineImage, pickEventImages } from '../lib/eventAssets';
 import { hostInlineEventImage } from './eventAssets';
@@ -92,6 +93,7 @@ const EVENT_SETTINGS_COLUMNS = [
   'credit_limit', 'credits_used', 'unlimited_credits',
   'print_enabled', 'print_paper_size', 'print_cut', 'print_delivery', 'print_max_copies', 'print_event_limit',
   'card_sheet_media',
+  ALLOW_PHOTO_UPLOAD_COLUMN,
   ...GUEST_REGENERATE_COLUMNS,
   GUEST_THEME_COLUMN,
 ];
@@ -868,6 +870,7 @@ const mapEventDataToEvent = (eventData: any, prompts: Prompt[] = []): Event => {
     galleryEnabled: eventData.gallery_enabled || false,
     showAccountPromo: eventData.show_account_promo !== false,
     hideSkipStartOver: eventData.hide_skip_start_over || false,
+    allowPhotoUpload: readAllowPhotoUpload(eventData),
     smsEnabled: eventData.sms_enabled !== false,
     whatsappEnabled: eventData.whatsapp_enabled || false,
     emailEnabled: eventData.email_enabled || false,
@@ -1089,6 +1092,15 @@ const dropGuestThemeColumn = (eventData: Record<string, any>): boolean => {
   return false;
 };
 
+const dropAllowPhotoUploadColumn = (eventData: Record<string, any>): boolean => {
+  if (ALLOW_PHOTO_UPLOAD_COLUMN in eventData) {
+    delete eventData[ALLOW_PHOTO_UPLOAD_COLUMN];
+    console.warn('allow_photo_upload column is not in the database yet; saving the event without it.');
+    return true;
+  }
+  return false;
+};
+
 const dropGuestRegenerateColumns = (eventData: Record<string, any>): boolean => {
   let dropped = false;
   for (const column of GUEST_REGENERATE_COLUMNS) {
@@ -1151,6 +1163,8 @@ export const saveEvent = async (
     gallery_enabled: event.galleryEnabled || false,
     show_account_promo: event.showAccountPromo !== false,
     hide_skip_start_over: event.hideSkipStartOver || false,
+    // Kiosk photo upload (skipped automatically if the column is not in the database yet).
+    ...allowPhotoUploadColumn(event),
     sms_enabled: event.smsEnabled !== false,
     whatsapp_enabled: event.whatsappEnabled || false,
     email_enabled: event.emailEnabled || false,
@@ -1224,7 +1238,15 @@ export const saveEvent = async (
       ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
     }
 
+    if (error && isMissingColumnError(error) && ALLOW_PHOTO_UPLOAD_COLUMN in eventData && /allow_photo_upload/i.test(error.message || '') && dropAllowPhotoUploadColumn(eventData)) {
+      ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
+    }
+
     if (error && isMissingColumnError(error) && dropGuestRegenerateColumns(eventData)) {
+      ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
+    }
+
+    if (error && isMissingColumnError(error) && dropAllowPhotoUploadColumn(eventData)) {
       ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
     }
 
@@ -1267,7 +1289,23 @@ export const saveEvent = async (
         .single());
     }
 
+    if (error && isMissingColumnError(error) && ALLOW_PHOTO_UPLOAD_COLUMN in eventData && /allow_photo_upload/i.test(error.message || '') && dropAllowPhotoUploadColumn(eventData)) {
+      ({ data: newEvent, error } = await supabase
+        .from('events')
+        .insert([eventData])
+        .select('id')
+        .single());
+    }
+
     if (error && isMissingColumnError(error) && dropGuestRegenerateColumns(eventData)) {
+      ({ data: newEvent, error } = await supabase
+        .from('events')
+        .insert([eventData])
+        .select('id')
+        .single());
+    }
+
+    if (error && isMissingColumnError(error) && dropAllowPhotoUploadColumn(eventData)) {
       ({ data: newEvent, error } = await supabase
         .from('events')
         .insert([eventData])
@@ -1785,27 +1823,66 @@ export const saveEventPhotoRecord = async (
   return data?.id || null;
 };
 
+export type EventPhotoShareMeta = {
+  shareCode: string | null;
+  photoSeq: number | null;
+};
+
+const readPhotoSeq = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.floor(value);
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const n = parseInt(value, 10);
+    return n > 0 ? n : null;
+  }
+  return null;
+};
+
 /**
- * The short branded-link code for a saved photo (private sharing mode). Returns null on any problem
+ * Share code + optional per-event sequence for a saved photo. photo_seq is omitted
+ * when that column has not been added yet, so branded links still work.
+ */
+export const fetchEventPhotoShareMeta = async (photoId: string): Promise<EventPhotoShareMeta> => {
+  const empty: EventPhotoShareMeta = { shareCode: null, photoSeq: null };
+  try {
+    const first = await supabase
+      .from('event_photos')
+      .select('share_code, photo_seq')
+      .eq('id', photoId)
+      .maybeSingle();
+
+    let data = first.data as { share_code?: string | null; photo_seq?: number | string | null } | null;
+    let error = first.error;
+    if (error && /photo_seq/i.test(error.message || '')) {
+      const fallback = await supabase
+        .from('event_photos')
+        .select('share_code')
+        .eq('id', photoId)
+        .maybeSingle();
+      data = fallback.data as { share_code?: string | null; photo_seq?: number | string | null } | null;
+      error = fallback.error;
+    }
+    if (error) {
+      console.warn('Could not read the photo share code:', error.message);
+      return empty;
+    }
+    const code = data?.share_code;
+    return {
+      shareCode: typeof code === 'string' && code ? code : null,
+      photoSeq: readPhotoSeq(data?.photo_seq),
+    };
+  } catch (err) {
+    console.warn('Could not read the photo share code:', err);
+    return empty;
+  }
+};
+
+/**
+ * The short branded-link code for a saved photo. Returns null on any problem
  * (column not created yet, network, no row) so callers simply keep the normal link.
  */
 export const fetchEventPhotoShareCode = async (photoId: string): Promise<string | null> => {
-  try {
-    const { data, error } = await supabase
-      .from('event_photos')
-      .select('share_code')
-      .eq('id', photoId)
-      .maybeSingle();
-    if (error) {
-      console.warn('Could not read the photo share code:', error.message);
-      return null;
-    }
-    const code = (data as { share_code?: string | null } | null)?.share_code;
-    return typeof code === 'string' && code ? code : null;
-  } catch (err) {
-    console.warn('Could not read the photo share code:', err);
-    return null;
-  }
+  const meta = await fetchEventPhotoShareMeta(photoId);
+  return meta.shareCode;
 };
 
 export const updateEventPhotoSmugmugUrl = async (

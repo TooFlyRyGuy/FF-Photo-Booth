@@ -1,10 +1,10 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { smsMessageOrDefault } from '../lib/smsMessage';
-import { RefreshCw, WifiOff, Smartphone, Send, Download, Check, ArrowRight, SwitchCamera, Maximize, Minimize, Images, MessageCircle, Mail, Lock, X, Printer, QrCode, Sparkles } from 'lucide-react';
+import { RefreshCw, WifiOff, Smartphone, Send, Download, Check, ArrowRight, SwitchCamera, Maximize, Minimize, Images, MessageCircle, Mail, Lock, X, Printer, QrCode, Sparkles, Upload, Zap, ZapOff } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Event, Prompt, GeneratedImage, UserSettings, GlobalSettings, PromptCustomField } from '../types';
 import { generateBoothImage, substitutePromptVariables, resolveCustomFields, expandCustomFieldWithAi } from '../services/geminiService';
-import { sendSms, sendEmail, saveGeneratedImage, saveEventPhotoRecord, fetchEventPhotoShareCode, getUserSettingsByUserId, getGlobalSettings, checkDeviceLimit, incrementDeviceUsage, getPromptTranslationsBatch, getKioskTextOverrides, saveDisclaimerAcknowledgment } from '../services/backendService';
+import { sendSms, sendEmail, saveGeneratedImage, saveEventPhotoRecord, fetchEventPhotoShareMeta, getUserSettingsByUserId, getGlobalSettings, checkDeviceLimit, incrementDeviceUsage, getPromptTranslationsBatch, getKioskTextOverrides, saveDisclaimerAcknowledgment } from '../services/backendService';
 import { uploadImageToDropbox } from '../services/dropboxService';
 import { uploadToSmugMug } from '../services/smugmugService';
 import { resolveOverlayForPrompt } from '../lib/overlayResolve';
@@ -15,7 +15,8 @@ import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution, eventHa
 import { connectionRetryDelayMs, NO_CREDITS_RECHECK_MS } from '../lib/creditCheck';
 import { uploadImageWithRetry, uploadGeneratedPhoto, uploadOriginalPhoto, type UploadImageResult } from '../services/storageService';
 import { retryAsync } from '../lib/retry';
-import { buildBrandedShareUrl, shouldUseBrandedShareLink } from '../lib/shareLinks';
+import { buildBrandedShareUrl, shouldReplaceShareUrlWithSmugmug, shouldUseBrandedShareLink } from '../lib/shareLinks';
+import { buildPrettyPhotoFilename } from '../lib/prettyPhotoFilename';
 import { compressForUpload } from '../services/imageCompression';
 import { LanguageCode, SUPPORTED_LANGUAGES, translateText } from '../lib/i18n';
 import { promptNeedsGuestInput, routeAfterGuestContinues, routeAfterModeSelected, routeBackFromPromptStep } from '../lib/kioskPromptFlow';
@@ -73,6 +74,29 @@ const blobToDataUrl = (blob: Blob): Promise<string> => new Promise((resolve, rej
 import { canRestoreRecentPhoto, recentPhotoRemainingMs, snapshotRecentKioskPhoto, type RecentKioskPhoto } from '../lib/recentKioskPhotos';
 import { CAMERA_TAP_GUARD_MS, shouldStartCaptureFromCameraTap } from '../lib/kioskCameraCapture';
 import { QUEUE_HOLD_IDLE_MS, shouldHoldProcessingForQueueInput } from '../lib/kioskQueueHold';
+import {
+  dataTransferHasFiles,
+  firstAcceptedImageFile,
+  normalizeUploadedPhoto,
+  validateUploadedPhotoFile,
+} from '../lib/kioskPhotoUpload';
+import { isPhotoUploadAllowed } from '../lib/allowPhotoUpload';
+import {
+  DEFAULT_FLASH_MODE,
+  HARDWARE_FLASH_SETTLE_MS,
+  LUMINANCE_SAMPLE_SIZE,
+  SCREEN_FLASH_FADE_MS,
+  SCREEN_FLASH_PULSE_MS,
+  decideFlashStrategy,
+  disableHardwareFlash,
+  enableHardwareFlash,
+  nextFlashMode,
+  readTrackFlashCapabilities,
+  sampleVideoLuminance,
+  shouldFireFlash,
+  waitMs,
+  type FlashMode,
+} from '../lib/kioskFlash';
 
 interface KioskProps {
   event: Event;
@@ -251,6 +275,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
   const hasPasscode = !!(event.kioskPasscode && event.kioskPasscode.trim().length > 0);
   const fullscreenEnabled = event.fullscreenEnabled === true;
+  const photoUploadAllowed = isPhotoUploadAllowed(event);
   const intentionalExitRef = useRef(false);
   // Staff tapped Exit Full Screen: don't auto re-enter fullscreen until they tap Full Screen again.
   const manualFullscreenExitRef = useRef(false);
@@ -309,6 +334,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState(false);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [flashMode, setFlashMode] = useState<FlashMode>(DEFAULT_FLASH_MODE);
+  const [screenFlashVisible, setScreenFlashVisible] = useState(false);
+  const [screenFlashFading, setScreenFlashFading] = useState(false);
+  const [dropActive, setDropActive] = useState(false);
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [uploadError, setUploadError] = useState('');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
+  const screenFlashFadeTimerRef = useRef<number | null>(null);
   const [isCheckingCredits, setIsCheckingCredits] = useState(false);
   // Counts connection retries on the 'credit-retry' screen (drives the 2s/4s/8s... backoff).
   const [creditRetryAttempt, setCreditRetryAttempt] = useState(1);
@@ -639,7 +673,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   }, [stopCamera]);
 
   const takePhoto = () => {
-    if (takePhotoInFlightRef.current) return;
+    if (takePhotoInFlightRef.current || uploadBusy) return;
+    if (!cameraReady || cameraError) return;
     takePhotoInFlightRef.current = true;
     setCountdown(3);
     let count = 3;
@@ -649,13 +684,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       if (count === 0) {
         clearInterval(interval);
         setCountdown(null);
-        takePhotoInFlightRef.current = false;
-        captureFrame();
+        void captureFrame().finally(() => {
+          takePhotoInFlightRef.current = false;
+        });
       }
     }, 1000);
   };
 
   const handleCameraBackgroundTap = (e: React.MouseEvent) => {
+    if (dropActive || uploadBusy) return;
     if (!shouldStartCaptureFromCameraTap({
       view,
       countdownActive: countdown !== null || takePhotoInFlightRef.current,
@@ -668,61 +705,185 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     takePhoto();
   };
 
-  const captureFrame = () => {
-    if (videoRef.current && canvasRef.current) {
-      const video = videoRef.current;
-      const canvas = canvasRef.current;
-      const ctx = canvas.getContext('2d');
+  const commitCapturedPhoto = (blob: Blob) => {
+    const dataUrl = URL.createObjectURL(blob);
+    setCapturedImage(dataUrl);
+    setCapturedImageBlob(blob);
+    setRegenerationsUsed(0);
+    setQrOpened(false);
+    setUploadError('');
+    startCaptureUpload(blob);
+    setView('review');
+    stopCamera();
+  };
 
-      if (ctx) {
-        const targetDimensions = getAspectRatioDimensions(event.aspectRatio);
-        canvas.width = targetDimensions.width;
-        canvas.height = targetDimensions.height;
+  const activeVideoTrack = (): MediaStreamTrack | null => {
+    const stream = videoRef.current?.srcObject as MediaStream | null;
+    return stream?.getVideoTracks()[0] || null;
+  };
 
-        const videoAspect = video.videoWidth / video.videoHeight;
-        const targetAspect = targetDimensions.width / targetDimensions.height;
+  const hideScreenFlash = () => {
+    if (screenFlashFadeTimerRef.current != null) {
+      window.clearTimeout(screenFlashFadeTimerRef.current);
+    }
+    setScreenFlashFading(true);
+    screenFlashFadeTimerRef.current = window.setTimeout(() => {
+      setScreenFlashVisible(false);
+      setScreenFlashFading(false);
+      screenFlashFadeTimerRef.current = null;
+    }, SCREEN_FLASH_FADE_MS);
+  };
 
-        let sourceX = 0;
-        let sourceY = 0;
-        let sourceWidth = video.videoWidth;
-        let sourceHeight = video.videoHeight;
+  const captureFrame = async () => {
+    if (!videoRef.current || !canvasRef.current) return;
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
 
-        if (videoAspect > targetAspect) {
-          sourceWidth = video.videoHeight * targetAspect;
-          sourceX = (video.videoWidth - sourceWidth) / 2;
-        } else {
-          sourceHeight = video.videoWidth / targetAspect;
-          sourceY = (video.videoHeight - sourceHeight) / 2;
+    const track = activeVideoTrack();
+    let luminance: number | null = null;
+    if (flashMode === 'auto') {
+      luminance = sampleVideoLuminance(video, (_sampleCanvas, sampleCtx) => {
+        sampleCtx.drawImage(video, 0, 0, LUMINANCE_SAMPLE_SIZE, LUMINANCE_SAMPLE_SIZE);
+      });
+    }
+    const fireFlash = shouldFireFlash({ mode: flashMode, luminance });
+    const caps = readTrackFlashCapabilities(track);
+    const strategy = decideFlashStrategy({
+      shouldFire: fireFlash,
+      torchSupported: caps.torch,
+      fillLightSupported: caps.fillLight,
+    });
+
+    let hardwareKind: 'torch' | 'fillLight' | null = null;
+    let usedScreenFlash = false;
+    try {
+      if (strategy === 'torch' || strategy === 'fillLight') {
+        hardwareKind = await enableHardwareFlash(track);
+        if (hardwareKind) {
+          await waitMs(HARDWARE_FLASH_SETTLE_MS);
         }
+      }
+      if ((strategy === 'screen' || ((strategy === 'torch' || strategy === 'fillLight') && !hardwareKind)) && fireFlash) {
+        usedScreenFlash = true;
+        setScreenFlashFading(false);
+        setScreenFlashVisible(true);
+        await waitMs(SCREEN_FLASH_PULSE_MS);
+      }
 
-        if (facingMode === 'user') {
-          ctx.translate(canvas.width, 0);
-          ctx.scale(-1, 1);
-        }
-        ctx.drawImage(
-          video,
-          sourceX, sourceY, sourceWidth, sourceHeight,
-          0, 0, canvas.width, canvas.height
-        );
+      const targetDimensions = getAspectRatioDimensions(event.aspectRatio);
+      canvas.width = targetDimensions.width;
+      canvas.height = targetDimensions.height;
 
-        canvas.toBlob(
-          (blob) => {
-            if (blob) {
-              const dataUrl = URL.createObjectURL(blob);
-              setCapturedImage(dataUrl);
-              setCapturedImageBlob(blob);
-              setRegenerationsUsed(0);
-              setQrOpened(false);
-              startCaptureUpload(blob);
-              setView('review');
-              stopCamera();
-            }
-          },
-          'image/jpeg',
-          0.9
-        );
+      const videoAspect = video.videoWidth / video.videoHeight;
+      const targetAspect = targetDimensions.width / targetDimensions.height;
+
+      let sourceX = 0;
+      let sourceY = 0;
+      let sourceWidth = video.videoWidth;
+      let sourceHeight = video.videoHeight;
+
+      if (videoAspect > targetAspect) {
+        sourceWidth = video.videoHeight * targetAspect;
+        sourceX = (video.videoWidth - sourceWidth) / 2;
+      } else {
+        sourceHeight = video.videoWidth / targetAspect;
+        sourceY = (video.videoHeight - sourceHeight) / 2;
+      }
+
+      ctx.save();
+      if (facingMode === 'user') {
+        ctx.translate(canvas.width, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(
+        video,
+        sourceX, sourceY, sourceWidth, sourceHeight,
+        0, 0, canvas.width, canvas.height
+      );
+      ctx.restore();
+
+      const blob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob(resolve, 'image/jpeg', 0.9);
+      });
+      if (blob) commitCapturedPhoto(blob);
+    } finally {
+      await disableHardwareFlash(track, hardwareKind);
+      if (usedScreenFlash) hideScreenFlash();
+    }
+  };
+
+  const ingestUploadedPhoto = async (file: Blob | null | undefined) => {
+    if (!photoUploadAllowed) return;
+    if (!file || uploadBusy || countdown !== null || takePhotoInFlightRef.current) return;
+    const validation = validateUploadedPhotoFile(file);
+    if (validation.ok !== true) {
+      setUploadError(t('kiosk.invalidUploadPhoto'));
+      return;
+    }
+    setUploadBusy(true);
+    setUploadError('');
+    try {
+      const blob = await normalizeUploadedPhoto(file, getAspectRatioDimensions(event.aspectRatio));
+      commitCapturedPhoto(blob);
+    } catch (err) {
+      console.error('Uploaded photo could not be used:', err);
+      setUploadError(t('kiosk.uploadPhotoFailed'));
+    } finally {
+      setUploadBusy(false);
+    }
+  };
+
+  const handleUploadPhotoInput = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = firstAcceptedImageFile(e.target.files) || e.target.files?.[0] || null;
+    e.target.value = '';
+    void ingestUploadedPhoto(file);
+  };
+
+  const handleCameraDragEnter = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!photoUploadAllowed) return;
+    dragDepthRef.current += 1;
+    if (dataTransferHasFiles(e.dataTransfer.types)) setDropActive(true);
+  };
+
+  const handleCameraDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!photoUploadAllowed) return;
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleCameraDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!photoUploadAllowed) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDropActive(false);
+  };
+
+  const handleCameraPhotoDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setDropActive(false);
+    if (!photoUploadAllowed) return;
+    let file: File | null = null;
+    const dropped = e.dataTransfer.files;
+    for (let i = 0; i < dropped.length; i++) {
+      const candidate = dropped.item(i);
+      if (candidate && validateUploadedPhotoFile(candidate).ok === true) {
+        file = candidate;
+        break;
       }
     }
+    if (!file) {
+      setUploadError(t('kiosk.invalidUploadPhoto'));
+      return;
+    }
+    void ingestUploadedPhoto(file);
   };
 
   const beginSending = (channel: 'sms' | 'email') => {
@@ -1092,17 +1253,23 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         if (isCurrentPhoto()) setBucketPhotoId(photoRecordId);
 
         // Sharing: guests always get the overlaid version. Set the locally archived overlaid
-        // copy right away so sharing is instant; when the event has a SmugMug gallery and
-        // private mode is off, its background upload upgrades the link once it lands.
+        // copy right away so sharing is instant, then swap in the branded link when the
+        // share_code is available. SmugMug still uploads in the background for the gallery,
+        // but it does not replace a branded guest link.
         // A base64 fallback (bucket upload failed) is never shared — guests wait for a real
-        // https link (theirs or SmugMug's) instead of a photo packed into the link itself.
+        // https link instead of a photo packed into the link itself.
         const localShareUrl = overlayUrl || bucketUrl;
         const shareableLocalUrl = localShareUrl.startsWith('https') ? localShareUrl : null;
-        // Private sharing: guests get the short branded link (photo.funframephoto.com/<code>) instead of the
-        // raw storage address. Any problem (no code yet, lookup failed) keeps the normal link.
+        // Every event (public and private sharing): guests get
+        // photo.funframephoto.com/<code>/<prettyFilename> instead of the raw storage address.
+        // Any problem (no code yet, lookup failed) keeps the normal link.
         let guestShareUrl = shareableLocalUrl;
         if (shareableLocalUrl && photoRecordId && shouldUseBrandedShareLink(event)) {
-          const brandedUrl = buildBrandedShareUrl(await fetchEventPhotoShareCode(photoRecordId));
+          const shareMeta = await fetchEventPhotoShareMeta(photoRecordId);
+          const brandedUrl = buildBrandedShareUrl(shareMeta.shareCode, undefined, {
+            eventName: event.name,
+            photoSeq: shareMeta.photoSeq,
+          });
           if (brandedUrl) guestShareUrl = brandedUrl;
         }
         if (isCurrentPhoto()) {
@@ -1237,10 +1404,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             })()
               .then((result) => {
                 console.log('✅ Uploaded generated to SmugMug:', result.imageUrl);
-                // Upgrade sharing to the SmugMug direct URL when private mode is off, so
-                // text/email/WhatsApp/QR deliver the SmugMug link (private mode keeps
-                // guests on the event-storage copy). Never share a non-https URL.
-                if (!isPrivateMode && isCurrentPhoto() && result.imageUrl.startsWith('https')) {
+                // Keep branded guest links (and private-sharing storage copies). Only a
+                // public event whose branded code could not be read may still upgrade a
+                // raw storage URL to SmugMug. Never share a non-https URL.
+                if (
+                  isCurrentPhoto() &&
+                  shouldReplaceShareUrlWithSmugmug(localShareUrlRef.current, result.imageUrl, event)
+                ) {
                   setShareUrl(result.imageUrl);
                   localShareUrlRef.current = result.imageUrl;
                 }
@@ -1500,9 +1670,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
       const localShareUrl = overlayStoredUrl || bucketUrl;
       const shareableLocalUrl = localShareUrl.startsWith('https') ? localShareUrl : null;
+      // Every event (public and private sharing): guests get
+      // photo.funframephoto.com/<code>/<prettyFilename>.
       let guestShareUrl = shareableLocalUrl;
       if (shareableLocalUrl && photoRecordId && shouldUseBrandedShareLink(event)) {
-        const brandedUrl = buildBrandedShareUrl(await fetchEventPhotoShareCode(photoRecordId));
+        const shareMeta = await fetchEventPhotoShareMeta(photoRecordId);
+        const brandedUrl = buildBrandedShareUrl(shareMeta.shareCode, undefined, {
+          eventName: event.name,
+          photoSeq: shareMeta.photoSeq,
+        });
         if (brandedUrl) guestShareUrl = brandedUrl;
       }
       if (isCurrentPhoto()) {
@@ -1585,7 +1761,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             );
           })()
             .then((result) => {
-              if (!isPrivateMode && isCurrentPhoto() && result.imageUrl.startsWith('https')) {
+              if (
+                isCurrentPhoto() &&
+                shouldReplaceShareUrlWithSmugmug(localShareUrlRef.current, result.imageUrl, event)
+              ) {
                 setShareUrl(result.imageUrl);
                 localShareUrlRef.current = result.imageUrl;
               }
@@ -1894,7 +2073,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     };
 
     const ext = isStickerMode ? 'png' : 'jpg';
-    const filename = `${event.name.replace(/\s+/g, '_')}_${selectedPrompt?.name.replace(/\s+/g, '_')}_${Date.now()}.${ext}`;
+    let seqOrCode: number | string | null = null;
+    if (bucketPhotoId) {
+      const meta = await fetchEventPhotoShareMeta(bucketPhotoId);
+      seqOrCode = meta.photoSeq ?? meta.shareCode;
+    }
+    const filename = buildPrettyPhotoFilename(event.name, seqOrCode, ext);
 
     const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 
@@ -2069,6 +2253,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     if (view !== 'camera') return;
     cameraEnteredAtRef.current = Date.now();
     takePhotoInFlightRef.current = false;
+    setDropActive(false);
+    dragDepthRef.current = 0;
+    setUploadError('');
     startCamera();
   }, [view, facingMode, startCamera]);
 
@@ -3553,6 +3740,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       <div
         className="h-[100dvh] w-full bg-black relative flex flex-col items-center justify-center overflow-hidden"
         onClick={handleCameraBackgroundTap}
+        onDragEnter={handleCameraDragEnter}
+        onDragOver={handleCameraDragOver}
+        onDragLeave={handleCameraDragLeave}
+        onDrop={handleCameraPhotoDrop}
       >
         <video
           ref={videoRef}
@@ -3561,6 +3752,38 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           className={`absolute inset-0 h-full w-full object-cover ${facingMode === 'user' ? 'transform -scale-x-100' : ''}`}
         />
         <canvas ref={canvasRef} className="hidden" />
+        {photoUploadAllowed && (
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={handleUploadPhotoInput}
+        />
+        )}
+
+        {screenFlashVisible && (
+          <div
+            className="fixed inset-0 z-[9999] pointer-events-none"
+            style={{
+              backgroundColor: '#FFFFFF',
+              opacity: screenFlashFading ? 0 : 1,
+              transition: `opacity ${SCREEN_FLASH_FADE_MS}ms ease-out`,
+            }}
+            aria-hidden="true"
+          />
+        )}
+
+        {dropActive && photoUploadAllowed && (
+          <div
+            data-no-capture
+            className="absolute inset-0 z-[60] flex items-center justify-center bg-black/55 border-4 border-dashed border-white"
+          >
+            <p className="text-white text-xl md:text-3xl font-bold drop-shadow px-6 text-center">
+              {t('kiosk.dropPhotoHere')}
+            </p>
+          </div>
+        )}
 
         <div className="absolute inset-0 pointer-events-none z-30 flex items-center justify-center">
           <div className="relative w-full h-full flex items-center justify-center">
@@ -3588,8 +3811,19 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         </div>
 
         {cameraError && !countdown && (
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/60 p-6 pointer-events-none">
+          <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/60 p-6 pointer-events-none gap-3">
             <p className="text-white text-center text-lg md:text-2xl font-semibold">{t('kiosk.cameraAccessDenied')}</p>
+            {photoUploadAllowed && (
+              <p className="text-white/90 text-center text-sm md:text-lg font-medium">{t('kiosk.uploadPhotoInstead')}</p>
+            )}
+          </div>
+        )}
+
+        {uploadError && !countdown && (
+          <div className="absolute top-16 left-4 right-4 z-40 flex justify-center pointer-events-none">
+            <p className="bg-red-600/90 text-white text-sm md:text-base font-semibold px-4 py-2 rounded-full text-center">
+              {uploadError}
+            </p>
           </div>
         )}
 
@@ -3599,10 +3833,28 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           </div>
         )}
 
+        <div className="fixed top-4 left-4 z-40">
+          <button
+            type="button"
+            onClick={() => setFlashMode((mode) => nextFlashMode(mode))}
+            disabled={!!countdown || uploadBusy || !cameraReady || cameraError}
+            className={`backdrop-blur px-3 py-3 md:px-4 md:py-3 rounded-full border-2 active:scale-95 transition-all min-h-[44px] flex items-center gap-2 font-semibold text-sm ${
+              flashMode === 'off'
+                ? 'bg-white/80 text-slate-700 border-slate-300'
+                : 'bg-white text-slate-900 border-amber-300'
+            }`}
+            title={flashMode === 'auto' ? t('kiosk.flashAuto') : flashMode === 'on' ? t('kiosk.flashOn') : t('kiosk.flashOff')}
+            aria-label={flashMode === 'auto' ? t('kiosk.flashAuto') : flashMode === 'on' ? t('kiosk.flashOn') : t('kiosk.flashOff')}
+          >
+            {flashMode === 'off' ? <ZapOff className="w-5 h-5" /> : <Zap className={`w-5 h-5 ${flashMode === 'on' ? 'fill-amber-400 text-amber-500' : ''}`} />}
+            <span>{flashMode === 'auto' ? t('kiosk.flashAuto') : flashMode === 'on' ? t('kiosk.flashOn') : t('kiosk.flashOff')}</span>
+          </button>
+        </div>
+
         <div className="fixed top-4 right-4 z-40">
           <button
             onClick={toggleCamera}
-            disabled={!!countdown}
+            disabled={!!countdown || uploadBusy}
             className="bg-white/90 backdrop-blur text-slate-900 p-3 md:p-4 rounded-full hover:bg-white border-2 border-slate-300 active:scale-95 transition-all min-h-[44px] min-w-[44px] flex items-center justify-center"
             title={facingMode === 'user' ? t('kiosk.switchCamera') : t('kiosk.switchToFront')}
           >
@@ -3616,7 +3868,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               {t('kiosk.tapAnywhereToTakePhoto')}
             </p>
           )}
-          <div className="flex justify-center gap-4 md:gap-8 items-center">
+          <div className="flex justify-center gap-3 md:gap-8 items-center">
            <button
              onClick={() => {
                stopCamera();
@@ -3631,13 +3883,14 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                  from: 'camera',
                }));
              }}
+             disabled={!!countdown || uploadBusy}
              className="bg-white/90 backdrop-blur text-slate-900 px-4 py-3 md:p-4 rounded-full hover:bg-white border-2 border-slate-300 text-sm md:text-base min-h-[44px] font-semibold"
            >
              {t('kiosk.back')}
            </button>
            <button
              onClick={takePhoto}
-             disabled={!!countdown || !cameraReady || cameraError}
+             disabled={!!countdown || !cameraReady || cameraError || uploadBusy}
              className="h-16 w-16 md:h-24 md:w-24 rounded-full border-4 md:border-8 active:scale-95 transition-transform"
              style={{
                backgroundColor: 'white',
@@ -3645,6 +3898,18 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                boxShadow: `0 0 30px ${colors.primary}80`,
              }}
            />
+           {photoUploadAllowed && (
+           <button
+             type="button"
+             onClick={() => fileInputRef.current?.click()}
+             disabled={!!countdown || uploadBusy}
+             className="bg-white/90 backdrop-blur text-slate-900 px-3 py-3 md:px-4 md:py-3 rounded-full hover:bg-white border-2 border-slate-300 text-sm md:text-base min-h-[44px] font-semibold flex items-center gap-2"
+             title={t('kiosk.uploadPhoto')}
+           >
+             <Upload className="w-4 h-4 md:w-5 md:h-5" />
+             <span>{t('kiosk.uploadPhoto')}</span>
+           </button>
+           )}
           </div>
         </div>
       </div>
