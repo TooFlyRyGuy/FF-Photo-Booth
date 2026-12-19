@@ -92,6 +92,7 @@ const EVENT_SETTINGS_COLUMNS = [
   'print_enabled', 'print_paper_size', 'print_cut', 'print_delivery', 'print_max_copies', 'print_event_limit',
   'card_sheet_media',
   ...GUEST_REGENERATE_COLUMNS,
+  GUEST_THEME_COLUMN,
 ];
 const EVENT_IMAGE_COLUMN_LIST = Object.values(EVENT_IMAGE_COLUMNS);
 const EVENT_FULL_COLUMNS = [...EVENT_SETTINGS_COLUMNS, ...EVENT_IMAGE_COLUMN_LIST].join(', ');
@@ -662,10 +663,17 @@ export const getEvents = async (skipCache: boolean = false, includePrompts: bool
     accessibleEventIds = new Set((accessData || []).map(a => a.event_id));
   }
 
-  const { data: eventsData, error } = await supabase
+  let { data: eventsData, error }: { data: any[] | null; error: any } = await supabase
     .from('events')
-    .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, hide_skip_start_over, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, enabled_modes, credit_limit, credits_used')
+    .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, hide_skip_start_over, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, enabled_modes, credit_limit, credits_used, guest_theme')
     .order('event_date', { ascending: false });
+  if (error && isMissingColumnError(error) && /guest_theme/i.test(error.message || '')) {
+    // Older database without the guest_theme column: load the list without it.
+    ({ data: eventsData, error } = await supabase
+      .from('events')
+      .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, hide_skip_start_over, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, enabled_modes, credit_limit, credits_used')
+      .order('event_date', { ascending: false }));
+  }
 
   if (error) {
     console.error('Failed to fetch events:', error);
@@ -794,6 +802,7 @@ export const getEvents = async (skipCache: boolean = false, includePrompts: bool
       creditLimit: (event as any).credit_limit ?? null,
       creditsUsed: (event as any).credits_used ?? 0,
       unlimitedCredits: (event as any).unlimited_credits === true,
+      guestTheme: readGuestThemeFromRow(event as any),
     });
   }
 

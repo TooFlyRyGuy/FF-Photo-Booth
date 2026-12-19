@@ -264,9 +264,58 @@ const sanitizeUrl = (value: unknown): string => {
   return '';
 };
 
+/**
+ * Guest copy text. Spaces are kept exactly as typed (internal and trailing) because the theme editor
+ * normalizes on every keystroke; trimming here used to swallow the space right after a word, so
+ * "Welcome to Dev Bundle Test" came out as "WelcometoDevBundleTest". Use trimGuestThemeCopy()
+ * when the theme is saved.
+ */
 const sanitizeCopy = (value: unknown, maxLength = 140): string => {
   if (typeof value !== 'string') return '';
-  return value.trim().slice(0, maxLength);
+  return value.slice(0, maxLength);
+};
+
+export const GUEST_THEME_COPY_FIELDS = [
+  'brandName',
+  'welcomeTitle',
+  'welcomeSubtitle',
+  'startButtonLabel',
+  'modePickerTitle',
+  'sharingHeadline',
+] as const;
+
+/** Copy of the theme with leading/trailing spaces removed from the guest copy fields (for saving). */
+export const trimGuestThemeCopy = (theme: GuestTheme): GuestTheme => {
+  const out: Record<string, unknown> = { ...theme };
+  for (const key of GUEST_THEME_COPY_FIELDS) {
+    const v = out[key];
+    if (typeof v === 'string') out[key] = v.trim();
+  }
+  return out as unknown as GuestTheme;
+};
+
+/**
+ * Mode Picker tiles for the admin live preview, mirroring the kiosk Mode Select screen
+ * (components/KioskMode.tsx): fixed order, only enabled tiles for Regular Photo / Trading Card,
+ * and the "Video (coming soon)" tile unless Trading Card is on. Falls back to ['photo'] if empty.
+ */
+export const guestModePickerPreviewTiles = (
+  enabledModes: readonly string[] | null | undefined
+): { key: string; label: string; enabled: boolean }[] => {
+  const enabled = enabledModes && enabledModes.length > 0 ? enabledModes : ['photo'];
+  const hasCard = enabled.includes('card') || enabled.includes('trading_card');
+  const cards = [
+    { key: 'photo', label: 'AI Photo', enabled: enabled.includes('photo') },
+    { key: 'regular_photo', label: 'Photo', enabled: enabled.includes('regular_photo') },
+    { key: 'sticker', label: 'Sticker', enabled: enabled.includes('sticker') },
+    { key: 'card', label: 'Trading Card', enabled: hasCard },
+    { key: 'video', label: 'Video', enabled: false },
+  ];
+  return cards.filter((card) =>
+    card.key === 'card' || card.key === 'regular_photo'
+      ? card.enabled
+      : !(card.key === 'video' && hasCard)
+  );
 };
 
 const clamp = (value: number, min: number, max: number): number =>
@@ -644,5 +693,5 @@ export const readGuestThemeFromRow = (row: Record<string, any> | null | undefine
 export const guestThemeColumnPayload = (
   event: { guestTheme?: GuestTheme | null }
 ): Record<string, GuestTheme | null> => ({
-  [GUEST_THEME_COLUMN]: event.guestTheme ? normalizeGuestTheme(event.guestTheme) : null,
+  [GUEST_THEME_COLUMN]: event.guestTheme ? trimGuestThemeCopy(normalizeGuestTheme(event.guestTheme)) : null,
 });

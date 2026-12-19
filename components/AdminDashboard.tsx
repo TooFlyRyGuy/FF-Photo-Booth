@@ -2660,6 +2660,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                   eventName={editingEvent.name || ''}
                   value={editingEvent.guestTheme}
                   otherEvents={events}
+                  enabledModes={editingEvent.enabledModes}
                   onChange={(next) => setEditingEvent({ ...editingEvent, guestTheme: next })}
                 />
 

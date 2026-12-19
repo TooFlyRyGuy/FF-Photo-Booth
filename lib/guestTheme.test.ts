@@ -10,12 +10,14 @@ import {
   getGuestButtonStyle,
   getGuestScreenBackgroundStyle,
   getGuestThemeGoogleFontsUrl,
+  guestModePickerPreviewTiles,
   guestThemeColumnPayload,
   guestThemeToCssVars,
   isCustomThemeActive,
   normalizeGuestTheme,
   readGuestThemeFromRow,
   sanitizeHexColor,
+  trimGuestThemeCopy,
 } from './guestTheme.ts';
 
 describe('guestTheme', () => {
@@ -50,7 +52,8 @@ describe('guestTheme', () => {
     assert.equal(normalized.headingFont, DEFAULT_GUEST_THEME.headingFont);
     assert.equal(normalized.logoUrl, '');
     assert.equal(normalized.backgroundImageUrl, 'https://example.com/bg.jpg');
-    assert.equal(normalized.welcomeTitle, 'Welcome to Gala');
+    // Spaces are kept while editing; trimming happens only when saving (guestThemeColumnPayload).
+    assert.equal(normalized.welcomeTitle, '   Welcome to Gala   ');
     assert.equal(normalized.showLanguagePicker, false);
     assert.equal(normalized.showLastPhotoButton, true);
   });
@@ -148,5 +151,62 @@ describe('guestTheme', () => {
     const payload = guestThemeColumnPayload({ guestTheme: DEFAULT_GUEST_THEME });
     assert.ok(payload.guest_theme);
     assert.equal(payload.guest_theme.primaryColor, DEFAULT_GUEST_THEME.primaryColor);
+  });
+
+  it('keeps internal and trailing spaces in guest copy fields while typing', () => {
+    const fields = ['brandName', 'welcomeTitle', 'welcomeSubtitle', 'startButtonLabel', 'modePickerTitle', 'sharingHeadline'] as const;
+    // Simulate typing "Welcome to Dev Bundle Test" one character at a time through the editor's
+    // normalize-on-every-keystroke path.
+    for (const field of fields) {
+      let current = normalizeGuestTheme({ ...DEFAULT_GUEST_THEME });
+      let typed = '';
+      for (const ch of 'Welcome to Dev Bundle Test') {
+        typed += ch;
+        current = normalizeGuestTheme({ ...current, [field]: typed, enabled: true });
+        assert.equal(current[field], typed, field + ' lost characters while typing ' + JSON.stringify(typed));
+      }
+      assert.equal(current[field], 'Welcome to Dev Bundle Test');
+      const trailing = normalizeGuestTheme({ ...current, [field]: 'Welcome ' });
+      assert.equal(trailing[field], 'Welcome ');
+      const leading = normalizeGuestTheme({ ...current, [field]: ' Hi there ' });
+      assert.equal(leading[field], ' Hi there ');
+    }
+    // Still enforces the length limit.
+    assert.equal(normalizeGuestTheme({ brandName: 'a '.repeat(100) }).brandName.length, 80);
+  });
+
+  it('trims leading/trailing spaces from guest copy only when saving', () => {
+    const theme = normalizeGuestTheme({ welcomeTitle: '  Welcome to Dev Bundle Test ', brandName: 'Acme ' });
+    const trimmed = trimGuestThemeCopy(theme);
+    assert.equal(trimmed.welcomeTitle, 'Welcome to Dev Bundle Test');
+    assert.equal(trimmed.brandName, 'Acme');
+    const payload = guestThemeColumnPayload({ guestTheme: theme });
+    assert.ok(payload.guest_theme);
+    assert.equal(payload.guest_theme.welcomeTitle, 'Welcome to Dev Bundle Test');
+    assert.equal(payload.guest_theme.brandName, 'Acme');
+  });
+
+  it('reads a saved guest_theme (with spaces in copy) back from an events row', () => {
+    const saved = guestThemeColumnPayload({
+      guestTheme: normalizeGuestTheme({ ...DEFAULT_GUEST_THEME, enabled: true, welcomeTitle: 'Welcome to Dev Bundle Test', brandName: 'Dev Bundle' }),
+    });
+    const row = { id: 'evt', name: 'Dev Bundle Test', guest_theme: saved.guest_theme };
+    const parsed = readGuestThemeFromRow(row);
+    assert.ok(parsed);
+    assert.equal(parsed.enabled, true);
+    assert.equal(parsed.welcomeTitle, 'Welcome to Dev Bundle Test');
+    assert.equal(parsed.brandName, 'Dev Bundle');
+    assert.equal(isCustomThemeActive(parsed), true);
+  });
+
+  it('builds Mode Picker preview tiles from the enabled modes, like the kiosk', () => {
+    const labels = (modes: string[] | null | undefined) => guestModePickerPreviewTiles(modes).map((t) => t.label);
+    assert.deepEqual(labels(['photo']), ['AI Photo', 'Sticker', 'Video']);
+    assert.deepEqual(labels([]), ['AI Photo', 'Sticker', 'Video']);
+    assert.deepEqual(labels(undefined), ['AI Photo', 'Sticker', 'Video']);
+    assert.deepEqual(labels(['photo', 'regular_photo']), ['AI Photo', 'Photo', 'Sticker', 'Video']);
+    assert.deepEqual(labels(['regular_photo']), ['AI Photo', 'Photo', 'Sticker', 'Video']);
+    assert.equal(guestModePickerPreviewTiles(['regular_photo']).find((t) => t.key === 'photo')?.enabled, false);
+    assert.deepEqual(labels(['photo', 'sticker', 'card']), ['AI Photo', 'Sticker', 'Trading Card']);
   });
 });

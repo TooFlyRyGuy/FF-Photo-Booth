@@ -34,6 +34,7 @@ import {
   getGuestThemeGoogleFontsUrl,
   isCustomThemeActive,
   normalizeGuestTheme,
+  guestModePickerPreviewTiles,
 } from '../lib/guestTheme';
 import { getEventById } from '../services/backendService';
 import { uploadEventAssetFile, uploadEventImageFile } from '../services/eventAssets';
@@ -43,6 +44,8 @@ interface GuestThemeEditorProps {
   eventName: string;
   value: GuestTheme | null | undefined;
   otherEvents: Pick<Event, 'id' | 'name' | 'date'>[];
+  /** The event's enabled kiosk modes, so the Mode Picker preview matches the real kiosk. */
+  enabledModes?: readonly string[] | null;
   onChange: (next: GuestTheme | null) => void;
 }
 
@@ -60,6 +63,7 @@ export const GuestThemeEditor: React.FC<GuestThemeEditorProps> = ({
   eventName,
   value,
   otherEvents,
+  enabledModes,
   onChange,
 }) => {
   const isActive = isCustomThemeActive(value);
@@ -77,6 +81,7 @@ export const GuestThemeEditor: React.FC<GuestThemeEditorProps> = ({
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const contrast = useMemo(() => checkThemeContrast(theme), [theme]);
+  const previewModeTiles = useMemo(() => guestModePickerPreviewTiles(enabledModes), [enabledModes]);
 
   // Load selected Google Fonts for live preview
   useEffect(() => {
@@ -298,10 +303,10 @@ export const GuestThemeEditor: React.FC<GuestThemeEditorProps> = ({
                   {displayModeTitle}
                 </h3>
                 <div className={`grid gap-2 ${previewDevice === 'phone' ? 'grid-cols-1' : 'grid-cols-3'}`}>
-                  {['AI Photo', 'Regular Photo', 'Sticker'].map((label) => (
+                  {previewModeTiles.map(({ key, label, enabled }) => (
                     <div
-                      key={label}
-                      className="rounded-xl p-2.5 border text-center"
+                      key={key}
+                      className={`rounded-xl p-2.5 border text-center ${enabled ? '' : 'opacity-60'}`}
                       style={{
                         backgroundColor: theme.surfaceColor,
                         borderColor: theme.accentColor,
@@ -503,9 +508,9 @@ export const GuestThemeEditor: React.FC<GuestThemeEditorProps> = ({
                       value={theme.logoUrl.startsWith('data:') ? '' : theme.logoUrl}
                       onChange={(e) => updateTheme({ logoUrl: e.target.value })}
                       placeholder="https://..."
-                      className="flex-1 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
+                      className="min-w-0 flex-1 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
                     />
-                    <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-medium text-slate-800 cursor-pointer">
+                    <label className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-medium text-slate-800 cursor-pointer">
                       <Upload className="w-3.5 h-3.5" />
                       {uploadingField === 'logoUrl' ? '...' : 'Upload'}
                       <input
@@ -652,9 +657,9 @@ export const GuestThemeEditor: React.FC<GuestThemeEditorProps> = ({
                       value={theme.backgroundImageUrl.startsWith('data:') ? '' : theme.backgroundImageUrl}
                       onChange={(e) => updateTheme({ backgroundImageUrl: e.target.value })}
                       placeholder="https://..."
-                      className="flex-1 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
+                      className="min-w-0 flex-1 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
                     />
-                    <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-medium text-slate-800 cursor-pointer">
+                    <label className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-medium text-slate-800 cursor-pointer">
                       <Upload className="w-3.5 h-3.5" />
                       {uploadingField === 'backgroundImageUrl' ? '...' : 'Upload'}
                       <input
@@ -678,9 +683,9 @@ export const GuestThemeEditor: React.FC<GuestThemeEditorProps> = ({
                         value={theme.backgroundVideoUrl}
                         onChange={(e) => updateTheme({ backgroundVideoUrl: e.target.value })}
                         placeholder="https://.../loop.mp4"
-                        className="flex-1 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
+                        className="min-w-0 flex-1 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
                       />
-                      <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-medium text-slate-800 cursor-pointer">
+                      <label className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-medium text-slate-800 cursor-pointer">
                         <Upload className="w-3.5 h-3.5" />
                         {uploadingField === 'backgroundVideoUrl' ? '...' : 'Upload'}
                         <input
@@ -700,9 +705,9 @@ export const GuestThemeEditor: React.FC<GuestThemeEditorProps> = ({
                         value={theme.backgroundVideoPosterUrl.startsWith('data:') ? '' : theme.backgroundVideoPosterUrl}
                         onChange={(e) => updateTheme({ backgroundVideoPosterUrl: e.target.value })}
                         placeholder="https://..."
-                        className="flex-1 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
+                        className="min-w-0 flex-1 bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900"
                       />
-                      <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-medium text-slate-800 cursor-pointer">
+                      <label className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-300 text-xs font-medium text-slate-800 cursor-pointer">
                         <Upload className="w-3.5 h-3.5" />
                         {uploadingField === 'backgroundVideoPosterUrl' ? '...' : 'Upload'}
                         <input
