@@ -38,6 +38,7 @@ import JSZip from 'jszip';
 import { jsPDF } from 'jspdf';
 import { COMMON_TIMEZONES, detectUserTimezone, getTimezoneAbbreviation, formatTimeInTimezone } from '../services/timezoneService';
 import LanguageModal from './LanguageModal';
+import { GuestThemeEditor } from './GuestThemeEditor';
 import { Globe } from 'lucide-react';
 
 interface AdminProps {
@@ -2652,6 +2653,15 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     </label>
                   </div>
                 </div>
+
+                {/* Brandable Guest Experience (GuestThemeEditor) */}
+                <GuestThemeEditor
+                  eventId={editingEvent.id || ''}
+                  eventName={editingEvent.name || ''}
+                  value={editingEvent.guestTheme}
+                  otherEvents={events}
+                  onChange={(next) => setEditingEvent({ ...editingEvent, guestTheme: next })}
+                />
 
                 {/* Language Settings */}
                 <div className="pt-6 border-t-2 border-slate-200">

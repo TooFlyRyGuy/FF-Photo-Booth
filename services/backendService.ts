@@ -5,6 +5,7 @@ import { addHours } from './timezoneService';
 import { buildEventPromptRows, promptOverlayFieldsFromRow } from '../lib/overlayResolve';
 import { eventPrintColumns, isMissingPrintSchema, readEventPrintSettings } from '../lib/printStation';
 import { GUEST_REGENERATE_COLUMNS, guestRegenerateColumns, readGuestRegenerateSettings } from '../lib/guestRegenerate';
+import { GUEST_THEME_COLUMN, guestThemeColumnPayload, readGuestThemeFromRow } from '../lib/guestTheme';
 import { EVENT_IMAGE_COLUMNS, EVENT_IMAGE_FIELDS, EVENT_IMAGE_KEYS, EventImageValues, changedEventImageKeys, generateEventId, isInlineImage, pickEventImages } from '../lib/eventAssets';
 import { hostInlineEventImage } from './eventAssets';
 import { ensureSmugMugGalleryForEvent } from '../lib/smugmugAutoGallery';
@@ -886,6 +887,7 @@ const mapEventDataToEvent = (eventData: any, prompts: Prompt[] = []): Event => {
     unlimitedCredits: eventData.unlimited_credits === true,
     ...readEventPrintSettings(eventData),
     ...readGuestRegenerateSettings(eventData),
+    guestTheme: readGuestThemeFromRow(eventData),
   };
 };
 
@@ -1067,6 +1069,16 @@ export const getPromptById = async (promptId: string): Promise<Prompt> => {
  * `options.newEventId` lets the editor upload images under the id a new event will get.
  */
 /** Remove the Guest Regenerate columns from a save payload. Returns true if any were present. */
+/** Remove the guest_theme column from a save payload if not yet in the database. */
+const dropGuestThemeColumn = (eventData: Record<string, any>): boolean => {
+  if (GUEST_THEME_COLUMN in eventData) {
+    delete eventData[GUEST_THEME_COLUMN];
+    console.warn('guest_theme column is not in the database yet; saving the event without it.');
+    return true;
+  }
+  return false;
+};
+
 const dropGuestRegenerateColumns = (eventData: Record<string, any>): boolean => {
   let dropped = false;
   for (const column of GUEST_REGENERATE_COLUMNS) {
@@ -1156,6 +1168,8 @@ export const saveEvent = async (
     credit_limit: event.creditLimit ?? null,
     // Guest Regenerate settings (skipped automatically if the columns are not in the database yet).
     ...guestRegenerateColumns(event),
+    // Brandable guest experience theme (skipped automatically if guest_theme column is not in the DB yet).
+    ...guestThemeColumnPayload(event),
   };
 
   // Only platform admins may write this flag. Omit it otherwise so a non-admin
@@ -1196,7 +1210,15 @@ export const saveEvent = async (
       ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
     }
 
+    if (error && isMissingColumnError(error) && GUEST_THEME_COLUMN in eventData && /guest_theme/i.test(error.message || '') && dropGuestThemeColumn(eventData)) {
+      ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
+    }
+
     if (error && isMissingColumnError(error) && dropGuestRegenerateColumns(eventData)) {
+      ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
+    }
+
+    if (error && isMissingColumnError(error) && dropGuestThemeColumn(eventData)) {
       ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
     }
 
@@ -1224,7 +1246,23 @@ export const saveEvent = async (
         .single());
     }
 
+    if (error && isMissingColumnError(error) && GUEST_THEME_COLUMN in eventData && /guest_theme/i.test(error.message || '') && dropGuestThemeColumn(eventData)) {
+      ({ data: newEvent, error } = await supabase
+        .from('events')
+        .insert([eventData])
+        .select('id')
+        .single());
+    }
+
     if (error && isMissingColumnError(error) && dropGuestRegenerateColumns(eventData)) {
+      ({ data: newEvent, error } = await supabase
+        .from('events')
+        .insert([eventData])
+        .select('id')
+        .single());
+    }
+
+    if (error && isMissingColumnError(error) && dropGuestThemeColumn(eventData)) {
       ({ data: newEvent, error } = await supabase
         .from('events')
         .insert([eventData])
