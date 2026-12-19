@@ -276,6 +276,12 @@ export interface Event {
   galleryEnabled?: boolean;
   showAccountPromo?: boolean;
   hideSkipStartOver?: boolean;
+  /** Guest Regenerate: show a Regenerate button on the sharing screen (default false). */
+  allowGuestRegenerate?: boolean;
+  /** Guest Regenerate: max regenerations per guest photo, 1-10 (default 2). */
+  maxGuestRegenerations?: number;
+  /** Guest Regenerate: hide Regenerate once the guest has shared (default true). */
+  hideRegenerateAfterShare?: boolean;
   smsEnabled?: boolean;
   whatsappEnabled?: boolean;
   emailEnabled?: boolean;

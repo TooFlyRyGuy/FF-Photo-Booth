@@ -8,6 +8,7 @@ import { DEFAULT_SHARING_TIMEOUT_SECONDS, MAX_SHARING_TIMEOUT_SECONDS, MIN_SHARI
 import { normalizeOverlayMode, PromptOverlayMode } from '../lib/overlayResolve';
 import { EVENT_IMAGE_FIELDS, EventImageKey, generateEventId } from '../lib/eventAssets';
 import { mergeSavedEventIntoList, sortEventsByDate, EventDateSort } from '../lib/eventList';
+import { DEFAULT_MAX_GUEST_REGENERATIONS, MAX_GUEST_REGENERATIONS, MIN_GUEST_REGENERATIONS, clampMaxGuestRegenerations } from '../lib/guestRegenerate';
 import { uploadEventImageFile } from '../services/eventAssets';
 import { UserProfile, UserSettings, GlobalSettings, UserCredits, Event, Prompt, ConcurrentEventLimit, EventAccessCode } from '../types';
 import { Loader2, LayoutDashboard, Calendar, Settings as SettingsIcon, LogOut, Zap, Camera, MessageSquare, Plus, Save, Send, X, Image as ImageIcon, Upload, Check, Link2, ExternalLink, ChartBar as BarChart3, Trash2, Pencil, CreditCard, Menu, ChevronLeft, ChevronRight, BookImage, GripVertical, RefreshCw, Images, Users, DollarSign, Search, User as UserIcon, Package, Printer, CircleUser as UserCircle, Copy, Crown, Ticket, Circle as HelpCircle, Smartphone, RotateCcw, QrCode, Download, Clock, MonitorPlay, AlertCircle, FileText, ShieldAlert } from 'lucide-react';
@@ -734,6 +735,9 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       timezone: defaultTz,
       sharingScreenTimeout: 30,
       hideSkipStartOver: false,
+      allowGuestRegenerate: false,
+      maxGuestRegenerations: DEFAULT_MAX_GUEST_REGENERATIONS,
+      hideRegenerateAfterShare: true,
       // New events default to Latest (Nano Banana 3).
       geminiModel: 'latest',
     });
@@ -3002,6 +3006,61 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     <p className="text-xs text-slate-500 ml-8">
                       When enabled, all "Start Over" and "Skip & Start Over" buttons are removed from the sharing screen. The kiosk will still auto-reset after the timeout — guests just won't see a manual restart link. If the timeout is set to No timeout, the Start Over links always stay visible.
                     </p>
+                  </div>
+
+                  <div className="pt-4 border-t border-slate-200">
+                    <label className="flex items-center gap-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editingEvent.allowGuestRegenerate === true}
+                        onChange={(e) => setEditingEvent({...editingEvent, allowGuestRegenerate: e.target.checked})}
+                        className="w-5 h-5 rounded border-slate-300 bg-slate-50 text-green-700 focus:ring-2 focus:ring-green-700"
+                      />
+                      <span className="text-black">Allow guest photo regeneration</span>
+                    </label>
+                    <p className="text-xs text-slate-500 ml-8">
+                      When enabled, guests see a "Regenerate" button on the sharing screen. It re-runs the AI on the same photo and style, and each regeneration uses credits like a normal generation.
+                    </p>
+                    {editingEvent.allowGuestRegenerate === true && (
+                      <div className="ml-8 mt-3 space-y-3">
+                        <div>
+                          <label className="block text-sm font-medium text-slate-700 mb-1">Max regenerations per guest</label>
+                          <input
+                            type="number"
+                            min={MIN_GUEST_REGENERATIONS}
+                            max={MAX_GUEST_REGENERATIONS}
+                            value={editingEvent.maxGuestRegenerations ?? DEFAULT_MAX_GUEST_REGENERATIONS}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setEditingEvent({
+                                ...editingEvent,
+                                maxGuestRegenerations: raw === '' ? undefined : clampMaxGuestRegenerations(raw),
+                              });
+                            }}
+                            onBlur={() => setEditingEvent({
+                              ...editingEvent,
+                              maxGuestRegenerations: clampMaxGuestRegenerations(editingEvent.maxGuestRegenerations),
+                            })}
+                            className="w-24 bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-black focus:ring-2 focus:ring-green-700 focus:border-transparent"
+                          />
+                          <p className="text-xs text-slate-500 mt-1">Between 1 and 10. Default 2.</p>
+                        </div>
+                        <div>
+                          <label className="flex items-center gap-3 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editingEvent.hideRegenerateAfterShare !== false}
+                              onChange={(e) => setEditingEvent({...editingEvent, hideRegenerateAfterShare: e.target.checked})}
+                              className="w-5 h-5 rounded border-slate-300 bg-slate-50 text-green-700 focus:ring-2 focus:ring-green-700"
+                            />
+                            <span className="text-black">Hide Regenerate after guest shares</span>
+                          </label>
+                          <p className="text-xs text-slate-500 ml-8">
+                            When enabled, the Regenerate button disappears once the guest texts, emails, downloads, prints, or opens the QR code for their photo.
+                          </p>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="pt-4 border-t border-slate-200">

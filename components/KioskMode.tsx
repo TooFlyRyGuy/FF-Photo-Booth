@@ -27,6 +27,7 @@ import { CARD_AI_ASPECT, buildCardPrompt, cardCreditCost, cardValuesFromAnswers,
 import { renderTradingCard } from '../services/cardComposer';
 import { getTimezoneAbbreviation } from '../services/timezoneService';
 import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingCountdownShouldTick, sharingTimeoutSeconds, showSharingCountdown, showStartOverControls, THANK_YOU_HOLD_SECONDS, type SharingLayout } from '../lib/sharingScreen';
+import { canShowGuestRegenerate, guestHasSharedPhoto, regenerationsLeft } from '../lib/guestRegenerate';
 import { canRestoreRecentPhoto, recentPhotoRemainingMs, snapshotRecentKioskPhoto, type RecentKioskPhoto } from '../lib/recentKioskPhotos';
 import { CAMERA_TAP_GUARD_MS, shouldStartCaptureFromCameraTap } from '../lib/kioskCameraCapture';
 import { QUEUE_HOLD_IDLE_MS, shouldHoldProcessingForQueueInput } from '../lib/kioskQueueHold';
@@ -189,6 +190,18 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [shareInputFocused, setShareInputFocused] = useState(false);
   // Set once the guest downloads the photo on the sharing screen; cleared for each new photo and on reset.
   const [photoDownloaded, setPhotoDownloaded] = useState(false);
+  // Guest Regenerate: how many times this guest photo has been regenerated (reset for each new capture).
+  const [regenerationsUsed, setRegenerationsUsed] = useState(0);
+  const [qrOpened, setQrOpened] = useState(false);
+  const regenerateRunRef = useRef(false);
+  const regenerateInFlightRef = useRef(false);
+  const previousResultRef = useRef<{
+    finalImage: string | null;
+    generatedImageUrl: string | null;
+    generatedImageId: string | null;
+    shareUrl: string | null;
+    bucketPhotoId: string | null;
+  } | null>(null);
   const [recentPhoto, setRecentPhoto] = useState<RecentKioskPhoto | null>(null);
   const recentPhotoRef = useRef<RecentKioskPhoto | null>(null);
   recentPhotoRef.current = recentPhoto;
@@ -557,6 +570,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               const dataUrl = URL.createObjectURL(blob);
               setCapturedImage(dataUrl);
               setCapturedImageBlob(blob);
+              setRegenerationsUsed(0);
+              setQrOpened(false);
               startCaptureUpload(blob);
               setView('review');
               stopCamera();
@@ -629,11 +644,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   };
 
   // --- GENERATION LOGIC ---
-  const handleGenerate = async () => {
+  // regenerate is true only when called from the Guest Regenerate button (a click event is not true).
+  const handleGenerate = async (regenerate: unknown = false) => {
+    const isRegenerate = regenerate === true;
     if (!capturedImage || !selectedPrompt) return;
+    regenerateRunRef.current = regenerate === true;
 
     if (!globalSettings || !userSettings) {
       setErrorMsg('Configuration not loaded. Please try again.');
+      if (isRegenerate) restoreAfterFailedRegenerate();
       return;
     }
 
@@ -655,7 +674,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
       if (!event.userId) {
         setErrorMsg('Event owner not found. Please contact the administrator.');
-        setView('camera');
+        if (isRegenerate) restoreAfterFailedRegenerate(); else setView('camera');
         return;
       }
 
@@ -666,7 +685,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           hasGlobalSettings: !!globalSettings
         });
         setErrorMsg('Gemini AI is not configured. Please contact the administrator.');
-        setView('camera');
+        if (isRegenerate) restoreAfterFailedRegenerate(); else setView('camera');
         return;
       }
 
@@ -704,7 +723,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           setUploadProgress('');
           setSmsQueued(false);
           setEmailQueued(false);
-          setView('event-limit-reached');
+          if (isRegenerate) {
+            restoreAfterFailedRegenerate();
+            setErrorMsg(t('kiosk.regenerateUnavailable'));
+          } else {
+            setView('event-limit-reached');
+          }
           return;
         }
       }
@@ -810,6 +834,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setPrintFeedbackText('');
       setDeliveryCountdown(sharingTimeout);
       setPhotoDownloaded(false);
+      setQrOpened(false);
+      if (regenerateRunRef.current) {
+        regenerateRunRef.current = false;
+        previousResultRef.current = null;
+        setRegenerationsUsed((n) => n + 1);
+      }
       if (!shouldHoldProcessingForQueueInput({
         phoneTyped: phoneNumberRef.current,
         emailTyped: emailAddressRef.current,
@@ -1156,8 +1186,63 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setErrorMsg(err.message || "AI Generation Failed");
       setSmsQueued(false);
       setEmailQueued(false);
-      setView('review');
+      if (isRegenerate) restoreAfterFailedRegenerate(); else setView('review');
     }
+  };
+
+  // Guest Regenerate: a failed regeneration keeps the photo the guest already has and returns to it.
+  const restoreAfterFailedRegenerate = () => {
+    regenerateRunRef.current = false;
+    const prev = previousResultRef.current;
+    previousResultRef.current = null;
+    if (prev) {
+      setFinalImage(prev.finalImage);
+      setGeneratedImageUrl(prev.generatedImageUrl);
+      setGeneratedImageId(prev.generatedImageId);
+      setShareUrl(prev.shareUrl);
+      localShareUrlRef.current = prev.shareUrl;
+      setBucketPhotoId(prev.bucketPhotoId);
+    }
+    setUploadProgress('');
+    setDeliveryCountdown(sharingTimeout);
+    setView('result');
+  };
+
+  const guestSharedPhoto = guestHasSharedPhoto({
+    smsSent,
+    emailSent,
+    whatsappSent,
+    smsQueued,
+    emailQueued,
+    downloaded: photoDownloaded,
+    printStarted: printFeedback === 'sending' || printFeedback === 'sent' || copiesSent > 0,
+    qrOpened,
+  });
+  const guestRegenerateVisible = canShowGuestRegenerate({
+    settings: event,
+    view,
+    regenerationsUsed,
+    hasSourceImage: !!capturedImage,
+    hasSelectedPrompt: !!selectedPrompt,
+    shared: guestSharedPhoto,
+  });
+  const guestRegenerationsLeft = regenerationsLeft(event, regenerationsUsed);
+
+  const handleGuestRegenerate = () => {
+    if (regenerateInFlightRef.current || !guestRegenerateVisible) return;
+    regenerateInFlightRef.current = true;
+    previousResultRef.current = {
+      finalImage,
+      generatedImageUrl,
+      generatedImageId,
+      shareUrl,
+      bucketPhotoId,
+    };
+    setActiveSheet(null);
+    setDeliveryCountdown(sharingTimeout);
+    void handleGenerate(true).finally(() => {
+      regenerateInFlightRef.current = false;
+    });
   };
 
   // --- SMS LOGIC ---
@@ -1272,6 +1357,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setPrintFeedbackText('');
     setShareInputFocused(false);
     setPhotoDownloaded(false);
+    setRegenerationsUsed(0);
+    setQrOpened(false);
+    previousResultRef.current = null;
     stopCamera();
   };
 
@@ -1323,6 +1411,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setActiveSheet(null);
     setShareInputFocused(false);
     setPhotoDownloaded(false);
+    setRegenerationsUsed(0);
+    setQrOpened(false);
     setDeliveryCountdown(sharingTimeout);
     setView('result');
   };
@@ -3185,7 +3275,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       error: printFeedback === 'error',
     };
     const downloadIcon: ShareIcon = { id: 'download', label: t('kiosk.shareDownload'), icon: <Download className={iconClass} />, onClick: () => { void handleDownload(); } };
-    const qrIcon: ShareIcon = { id: 'qr', label: t('kiosk.shareQr'), icon: <QrCode className={iconClass} />, onClick: () => setActiveSheet('qr') };
+    const qrIcon: ShareIcon = { id: 'qr', label: t('kiosk.shareQr'), icon: <QrCode className={iconClass} />, onClick: () => { setQrOpened(true); setActiveSheet('qr'); } };
     const galleryIcon: ShareIcon = { id: 'gallery', label: t('kiosk.shareGallery'), icon: <Images className={iconClass} />, onClick: openGallery };
     const whatsappIcon: ShareIcon = { id: 'whatsapp', label: t('kiosk.shareWhatsApp'), icon: <MessageCircle className={iconClass} />, onClick: () => setActiveSheet('whatsapp') };
     const smsIcon: ShareIcon = { id: 'sms', label: t('kiosk.sms'), icon: <Smartphone className={iconClass} />, onClick: () => setActiveSheet('sms'), done: smsSent, busy: smsSending };
@@ -3462,6 +3552,16 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
             {renderIconRow()}
 
+            {view === 'result' && guestRegenerateVisible && (
+              <button
+                type="button"
+                onClick={handleGuestRegenerate}
+                className="w-full max-w-md mx-auto bg-white border-2 border-slate-900 text-slate-900 font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl hover:bg-slate-100 active:bg-slate-100 transition-colors flex items-center justify-center gap-2 min-h-[52px]"
+              >
+                <Sparkles size={18} className="md:w-6 md:h-6" /> {t('kiosk.regenerate')} ({t('kiosk.regenerationsLeft', { count: guestRegenerationsLeft })})
+              </button>
+            )}
+
             {view !== 'thank-you' && (
               <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
                 {renderCountdown('text-xs md:text-sm text-slate-500')}
@@ -3579,6 +3679,17 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     )}
                     {renderIconRow()}
                   </div>
+                )}
+
+
+                {view === 'result' && guestRegenerateVisible && (
+                  <button
+                    type="button"
+                    onClick={handleGuestRegenerate}
+                    className="w-full max-w-md mx-auto bg-white border-2 border-slate-900 text-slate-900 font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl hover:bg-slate-100 active:bg-slate-100 transition-colors flex items-center justify-center gap-2 min-h-[52px]"
+                  >
+                    <Sparkles size={18} className="md:w-6 md:h-6" /> {t('kiosk.regenerate')} ({t('kiosk.regenerationsLeft', { count: guestRegenerationsLeft })})
+                  </button>
                 )}
 
                 {renderCountdown('text-xs md:text-sm text-slate-500')}
