@@ -1,5 +1,11 @@
 import { supabase } from '../lib/supabase';
 import { storageSpecForDataUrl } from '../lib/stickerKey';
+import {
+  ORIGINAL_PHOTO_JPEG_QUALITY,
+  ORIGINAL_PHOTO_MAX_DIMENSION,
+  originalPhotoFileName,
+  originalPhotoStoragePath,
+} from '../lib/originalPhotoArchive';
 
 export interface UploadImageResult {
   url: string;
@@ -168,6 +174,70 @@ export async function uploadGeneratedPhoto(
     return { url: publicUrl, path: data.path };
   } catch (error) {
     console.error('Event photo upload error:', error);
+    return {
+      url: '',
+      path: '',
+      error: error instanceof Error ? error.message : 'Unknown error',
+    };
+  }
+}
+
+async function blobFromOriginalSource(imageData: Blob | string): Promise<Blob> {
+  if (typeof imageData !== 'string') {
+    return imageData;
+  }
+  if (imageData.startsWith('data:')) {
+    return base64ToBlob(imageData);
+  }
+  const response = await fetch(imageData);
+  if (!response.ok) {
+    throw new Error(`Could not read the captured photo (${response.status})`);
+  }
+  return response.blob();
+}
+
+/**
+ * Permanently store the guest's original camera photo in event-photos at
+ * `<event_id>/originals/<timestamp>-<random>.jpg`. Failures return an error
+ * result so callers can keep saving the AI photo.
+ */
+export async function uploadOriginalPhoto(
+  imageData: Blob | string,
+  eventId: string
+): Promise<UploadImageResult> {
+  try {
+    const blob = await blobFromOriginalSource(imageData);
+    let jpegBlob = blob;
+    try {
+      jpegBlob = await compressImage(blob, ORIGINAL_PHOTO_MAX_DIMENSION, ORIGINAL_PHOTO_JPEG_QUALITY);
+    } catch (compressErr) {
+      console.warn('Original photo compression failed, uploading the captured file:', compressErr);
+      if (blob.type && blob.type !== 'image/jpeg') {
+        throw compressErr;
+      }
+    }
+
+    const filePath = originalPhotoStoragePath(eventId, originalPhotoFileName());
+
+    const { data, error } = await supabase.storage
+      .from('event-photos')
+      .upload(filePath, jpegBlob, {
+        contentType: 'image/jpeg',
+        upsert: false,
+      });
+
+    if (error) {
+      console.warn('Original photo upload error:', error);
+      return { url: '', path: '', error: error.message };
+    }
+
+    const { data: { publicUrl } } = supabase.storage
+      .from('event-photos')
+      .getPublicUrl(data.path);
+
+    return { url: publicUrl, path: data.path };
+  } catch (error) {
+    console.warn('Original photo upload error:', error);
     return {
       url: '',
       path: '',
