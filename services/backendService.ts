@@ -4,6 +4,7 @@ import { eventPhotoEmailImageUrl } from '../lib/smugmugImage';
 import { addHours } from './timezoneService';
 import { buildEventPromptRows, promptOverlayFieldsFromRow } from '../lib/overlayResolve';
 import { eventPrintColumns, isMissingPrintSchema, readEventPrintSettings } from '../lib/printStation';
+import { GUEST_REGENERATE_COLUMNS, guestRegenerateColumns, readGuestRegenerateSettings } from '../lib/guestRegenerate';
 import { EVENT_IMAGE_COLUMNS, EVENT_IMAGE_FIELDS, EVENT_IMAGE_KEYS, EventImageValues, changedEventImageKeys, generateEventId, isInlineImage, pickEventImages } from '../lib/eventAssets';
 import { hostInlineEventImage } from './eventAssets';
 import { ensureSmugMugGalleryForEvent } from '../lib/smugmugAutoGallery';
@@ -89,6 +90,7 @@ const EVENT_SETTINGS_COLUMNS = [
   'credit_limit', 'credits_used', 'unlimited_credits',
   'print_enabled', 'print_paper_size', 'print_cut', 'print_delivery', 'print_max_copies', 'print_event_limit',
   'card_sheet_media',
+  ...GUEST_REGENERATE_COLUMNS,
 ];
 const EVENT_IMAGE_COLUMN_LIST = Object.values(EVENT_IMAGE_COLUMNS);
 const EVENT_FULL_COLUMNS = [...EVENT_SETTINGS_COLUMNS, ...EVENT_IMAGE_COLUMN_LIST].join(', ');
@@ -883,6 +885,7 @@ const mapEventDataToEvent = (eventData: any, prompts: Prompt[] = []): Event => {
     creditsUsed: eventData.credits_used ?? 0,
     unlimitedCredits: eventData.unlimited_credits === true,
     ...readEventPrintSettings(eventData),
+    ...readGuestRegenerateSettings(eventData),
   };
 };
 
@@ -1063,6 +1066,19 @@ export const getPromptById = async (promptId: string): Promise<Prompt> => {
  * - Nothing is re-read afterwards. The returned event is the one passed in (plus the new id / hosted URLs).
  * `options.newEventId` lets the editor upload images under the id a new event will get.
  */
+/** Remove the Guest Regenerate columns from a save payload. Returns true if any were present. */
+const dropGuestRegenerateColumns = (eventData: Record<string, any>): boolean => {
+  let dropped = false;
+  for (const column of GUEST_REGENERATE_COLUMNS) {
+    if (column in eventData) {
+      delete eventData[column];
+      dropped = true;
+    }
+  }
+  if (dropped) console.warn('Guest Regenerate columns are not in the database yet; saving the event without them.');
+  return dropped;
+};
+
 export const saveEvent = async (
   event: Event,
   options: { newEventId?: string; writeUnlimitedCredits?: boolean } = {}
@@ -1138,6 +1154,8 @@ export const saveEvent = async (
     enabled_modes: event.enabledModes || ['photo'],
     event_source: isUpdate ? undefined : eventSource,
     credit_limit: event.creditLimit ?? null,
+    // Guest Regenerate settings (skipped automatically if the columns are not in the database yet).
+    ...guestRegenerateColumns(event),
   };
 
   // Only platform admins may write this flag. Omit it otherwise so a non-admin
@@ -1172,9 +1190,13 @@ export const saveEvent = async (
       .update(eventData)
       .eq('id', event.id);
 
-    if (error && isMissingColumnError(error) && 'unlimited_credits' in eventData) {
+    if (error && isMissingColumnError(error) && 'unlimited_credits' in eventData && /unlimited_credits/i.test(error.message || '')) {
       console.warn('unlimited_credits column is not in the database yet; saving without it:', error.message);
       delete eventData.unlimited_credits;
+      ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
+    }
+
+    if (error && isMissingColumnError(error) && dropGuestRegenerateColumns(eventData)) {
       ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
     }
 
@@ -1192,9 +1214,17 @@ export const saveEvent = async (
       .select('id')
       .single();
 
-    if (error && isMissingColumnError(error) && 'unlimited_credits' in eventData) {
+    if (error && isMissingColumnError(error) && 'unlimited_credits' in eventData && /unlimited_credits/i.test(error.message || '')) {
       console.warn('unlimited_credits column is not in the database yet; saving without it:', error.message);
       delete eventData.unlimited_credits;
+      ({ data: newEvent, error } = await supabase
+        .from('events')
+        .insert([eventData])
+        .select('id')
+        .single());
+    }
+
+    if (error && isMissingColumnError(error) && dropGuestRegenerateColumns(eventData)) {
       ({ data: newEvent, error } = await supabase
         .from('events')
         .insert([eventData])
