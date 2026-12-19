@@ -108,12 +108,13 @@ test('HTML preview is XSS-safe and keeps image URLs on photo.funframephoto.com',
   assert.equal(escapeHtml(`"&<>'`), '&quot;&amp;&lt;&gt;&#39;');
 });
 
-test('share-link function serves HTML preview or raw/download image bytes', () => {
+test('share-link function streams direct image bytes and parses pretty filename paths', () => {
   const shareLink = readFileSync(new URL('../supabase/functions/share-link/index.ts', import.meta.url), 'utf8');
-  assert.match(shareLink, /wantsShareHtmlPreview\(/);
-  assert.match(shareLink, /renderSharePreviewHtml\(/);
-  assert.match(shareLink, /text\/html; charset=utf-8/);
-  assert.match(shareLink, /raw/);
+  assert.equal(shareLink.includes('wantsShareHtmlPreview('), false);
+  assert.equal(shareLink.includes('renderSharePreviewHtml('), false);
+  assert.equal(shareLink.includes('text/html; charset=utf-8'), false);
+  assert.match(shareLink, /parseShareLinkCode\(/);
   assert.match(shareLink, /dl.*=== '1' \? 'attachment' : 'inline'/);
   assert.match(shareLink, /Content-Disposition/);
+  assert.match(shareLink, /image\/jpeg|image\/\$\{/);
 });
