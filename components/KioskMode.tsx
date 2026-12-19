@@ -29,6 +29,16 @@ import { getTimezoneAbbreviation } from '../services/timezoneService';
 import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingCountdownShouldTick, sharingTimeoutSeconds, showSharingCountdown, showStartOverControls, THANK_YOU_HOLD_SECONDS, type SharingLayout } from '../lib/sharingScreen';
 import { canShowGuestRegenerate, guestHasSharedPhoto, regenerationsLeft } from '../lib/guestRegenerate';
 import {
+  getFontCssFamily,
+  getGuestButtonStyle,
+  getGuestLogoHeightClass,
+  getGuestScreenBackgroundStyle,
+  getGuestThemeGoogleFontsUrl,
+  guestThemeToCssVars,
+  isCustomThemeActive,
+  normalizeGuestTheme,
+} from '../lib/guestTheme';
+import {
   REGULAR_PHOTO_FILE_LABEL,
   deferStartCreditCheck,
   eventIsRegularPhotoOnly,
@@ -341,12 +351,100 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     return 'active';
   }, [event.startDatetime, event.endDatetime]);
 
-  const getBrandingColors = () => ({
-    primary: event.primaryColor || '#6366f1',
-    secondary: event.secondaryColor || '#8b5cf6',
-    accent: event.accentColor || '#ec4899',
-    background: event.backgroundColor || '#f8fafc',
-  });
+  const customTheme = isCustomThemeActive(event.guestTheme) ? normalizeGuestTheme(event.guestTheme) : null;
+  const customThemeVars = customTheme ? (guestThemeToCssVars(customTheme) as React.CSSProperties) : undefined;
+
+  useEffect(() => {
+    if (!customTheme) return;
+    const url = getGuestThemeGoogleFontsUrl(customTheme);
+    if (!url) return;
+    const linkId = 'kiosk-guest-theme-fonts';
+    let link = document.getElementById(linkId) as HTMLLinkElement | null;
+    if (!link) {
+      link = document.createElement('link');
+      link.id = linkId;
+      link.rel = 'stylesheet';
+      document.head.appendChild(link);
+    }
+    if (link.href !== url) {
+      link.href = url;
+    }
+  }, [customTheme?.headingFont, customTheme?.bodyFont]);
+
+  const renderCustomThemeMedia = (isStartScreen: boolean) => {
+    if (!customTheme) return null;
+    const showMedia = isStartScreen || customTheme.flowBackgroundMode === 'match-start';
+    if (!showMedia) return null;
+    if (customTheme.backgroundType === 'video' && customTheme.backgroundVideoUrl) {
+      return (
+        <>
+          <video
+            src={customTheme.backgroundVideoUrl}
+            poster={customTheme.backgroundVideoPosterUrl || undefined}
+            autoPlay
+            loop
+            muted
+            playsInline
+            className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+          />
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{ backgroundColor: `rgba(0, 0, 0, ${customTheme.scrimOpacity})` }}
+          />
+        </>
+      );
+    }
+    if (customTheme.backgroundType === 'image' && customTheme.backgroundImageUrl) {
+      return (
+        <>
+          <img
+            src={customTheme.backgroundImageUrl}
+            alt=""
+            className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+          />
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{ backgroundColor: `rgba(0, 0, 0, ${customTheme.scrimOpacity})` }}
+          />
+        </>
+      );
+    }
+    return null;
+  };
+
+  const renderCustomThemeLogo = (isStartScreen: boolean) => {
+    if (!customTheme || !customTheme.logoUrl || customTheme.logoPosition === 'hidden') return null;
+    if (isStartScreen ? !customTheme.showLogoOnStart : !customTheme.showLogoOnFlow) return null;
+    const posClass =
+      customTheme.logoPosition === 'top-left'
+        ? 'top-4 left-4 md:top-8 md:left-8'
+        : 'top-4 left-1/2 -translate-x-1/2 md:top-8';
+    return (
+      <div className={`absolute ${posClass} z-20 pointer-events-none`}>
+        <img
+          src={customTheme.logoUrl}
+          alt={customTheme.brandName || event.name}
+          className={`${getGuestLogoHeightClass(customTheme.logoSize)} object-contain`}
+        />
+      </div>
+    );
+  };
+
+  const getBrandingColors = () => (
+    customTheme
+      ? {
+          primary: customTheme.primaryColor,
+          secondary: customTheme.secondaryColor,
+          accent: customTheme.accentColor,
+          background: customTheme.backgroundColor,
+        }
+      : {
+          primary: event.primaryColor || '#6366f1',
+          secondary: event.secondaryColor || '#8b5cf6',
+          accent: event.accentColor || '#ec4899',
+          background: event.backgroundColor || '#f8fafc',
+        }
+  );
 
   // Filled sharing buttons use the event's own palette (primary, then accent, then secondary),
   // with an automatic white or dark label for contrast. No usable palette keeps the old green.
@@ -2481,6 +2579,147 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   // 1. ATTRACT SCREEN
   if (view === 'attract') {
     const colors = getBrandingColors();
+    if (customTheme) {
+      const customCornerControls = renderKioskCornerControls(true);
+      const startBgStyle = {
+        ...customThemeVars,
+        ...getGuestScreenBackgroundStyle(customTheme, true),
+      } as React.CSSProperties;
+      const startBtnStyle = getGuestButtonStyle(customTheme) as React.CSSProperties;
+      const headingFontStyle = {
+        fontFamily: getFontCssFamily(customTheme.headingFont),
+        color: customTheme.textColor,
+      };
+      const welcomeTitle = customTheme.welcomeTitle || t('kiosk.tapToStart');
+      const welcomeSubtitle =
+        customTheme.welcomeSubtitle || customTheme.brandName || t('kiosk.aiPhotoExperience');
+      const startCtaLabel = customTheme.startButtonLabel || t('kiosk.tapToStart');
+
+      return (
+        <div
+          onClick={handleTapToStart}
+          className="h-[100dvh] w-full relative flex flex-col items-center justify-center cursor-pointer overflow-hidden"
+          style={startBgStyle}
+        >
+          {renderCustomThemeMedia(true)}
+          {renderCustomThemeLogo(true)}
+
+          <div
+            className={`z-10 text-center space-y-4 md:space-y-6 px-6 max-w-3xl ${
+              customTheme.logoUrl && customTheme.showLogoOnStart && customTheme.logoPosition === 'top-center'
+                ? 'mt-24 md:mt-36'
+                : ''
+            }`}
+          >
+            {isCheckingCredits ? (
+              <>
+                <div
+                  className="animate-spin rounded-full h-16 w-16 md:h-24 md:w-24 border-b-4 mx-auto"
+                  style={{ borderColor: customTheme.primaryColor }}
+                />
+                <p className="text-xl md:text-3xl font-light" style={{ color: customTheme.textColor }}>
+                  {t('kiosk.checkingCredits')}
+                </p>
+              </>
+            ) : (
+              <>
+                {customTheme.showTitleOnStart && (
+                  <h1
+                    className="text-4xl md:text-6xl lg:text-7xl font-bold leading-tight drop-shadow-sm"
+                    style={headingFontStyle}
+                  >
+                    {welcomeTitle}
+                  </h1>
+                )}
+                {customTheme.showSubtitleOnStart && (
+                  <p
+                    className="text-base md:text-xl lg:text-2xl font-light tracking-[0.18em] md:tracking-[0.28em] uppercase opacity-90"
+                    style={{ color: customTheme.textColor }}
+                  >
+                    {welcomeSubtitle}
+                  </p>
+                )}
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleTapToStart();
+                    }}
+                    className="px-8 md:px-12 py-3.5 md:py-5 text-lg md:text-2xl font-bold tracking-wide transition-transform active:scale-95 hover:scale-[1.02]"
+                    style={startBtnStyle}
+                  >
+                    {startCtaLabel}
+                  </button>
+                </div>
+                {event.limitPhotosPerDevice && deviceLimitRemaining !== null && deviceLimitRemaining > 0 && (
+                  <p className="text-sm md:text-lg font-medium opacity-85 mt-2" style={{ color: customTheme.textColor }}>
+                    {deviceLimitRemaining} of {event.maxPhotosPerDevice}{' '}
+                    {event.maxPhotosPerDevice === 1 ? t('kiosk.photoRemaining') : t('kiosk.photosRemaining')}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+
+          {customTheme.showLastPhotoButton && !isCheckingCredits && canRestoreRecentPhoto(recentPhoto) && (
+            <div
+              className="absolute bottom-4 right-4 md:bottom-10 md:right-10 z-50 pb-[env(safe-area-inset-bottom)]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={handleShareLastPhoto}
+                className="backdrop-blur-sm border shadow-sm rounded-full text-xs md:text-sm font-medium px-4 md:px-5 py-2.5 md:py-3 min-h-[44px] inline-flex items-center transition-opacity hover:opacity-90"
+                style={{
+                  backgroundColor: customTheme.surfaceColor,
+                  color: customTheme.textColor,
+                  borderColor: `${customTheme.textColor}33`,
+                }}
+              >
+                {t('kiosk.shareLastPhoto')}
+              </button>
+            </div>
+          )}
+
+          {customTheme.showLanguagePicker && eventLanguages.length > 1 && !event.hideLanguageSelector && (
+            <div
+              className="absolute bottom-4 left-1/2 -translate-x-1/2 md:bottom-10 z-50 pb-[env(safe-area-inset-bottom)]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className="flex items-center gap-1.5 backdrop-blur-sm rounded-full p-1 border shadow-sm"
+                style={{
+                  backgroundColor: customTheme.surfaceColor,
+                  borderColor: `${customTheme.textColor}33`,
+                }}
+              >
+                {eventLanguages.map((lang) => {
+                  const langOption = SUPPORTED_LANGUAGES.find((l) => l.code === lang);
+                  const active = kioskLanguage === lang;
+                  return (
+                    <button
+                      key={lang}
+                      onClick={() => setKioskLanguage(lang)}
+                      className="px-3 py-1.5 rounded-full text-xs font-medium transition-all"
+                      style={
+                        active
+                          ? { backgroundColor: customTheme.primaryColor, color: customTheme.buttonTextColor }
+                          : { color: customTheme.textColor }
+                      }
+                      title={langOption?.label}
+                    >
+                      {langOption?.nativeLabel || lang}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          {customCornerControls}
+        </div>
+      );
+    }
     const backgroundImage = event.backgroundImageUrl || 'https://images.unsplash.com/photo-1535189043414-47a3c49a0bed?q=80&w=2670&auto=format&fit=crop';
 
     return (
@@ -2880,11 +3119,25 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     };
 
     return (
-      <div className="h-[100dvh] w-full bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 flex flex-col p-4 md:p-8 overflow-hidden">
-        <h2 className="text-2xl md:text-4xl font-display text-slate-900 mb-4 md:mb-6 text-center flex-shrink-0">Choose Your Mode</h2>
+      <div
+        className={`h-[100dvh] w-full relative flex flex-col p-4 md:p-8 overflow-hidden ${
+          customTheme ? '' : 'bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100'
+        }`}
+        style={customTheme ? ({ ...customThemeVars, ...getGuestScreenBackgroundStyle(customTheme, false) } as React.CSSProperties) : undefined}
+      >
+        {renderCustomThemeMedia(false)}
+        {renderCustomThemeLogo(false)}
+        <h2
+          className={`relative z-10 text-2xl md:text-4xl font-display mb-4 md:mb-6 text-center flex-shrink-0 ${
+            customTheme ? 'font-bold mt-8 md:mt-10' : 'text-slate-900'
+          }`}
+          style={customTheme ? { fontFamily: getFontCssFamily(customTheme.headingFont), color: customTheme.textColor } : undefined}
+        >
+          {customTheme?.modePickerTitle || 'Choose Your Mode'}
+        </h2>
 
         {/* Compact cards: icon-left rows on phones, compact tiles in a grid on wider screens, sized to the screen so every mode fits without scrolling. */}
-        <div className="flex-1 min-h-0 pb-2 flex items-center justify-center">
+        <div className="relative z-10 flex-1 min-h-0 pb-2 flex items-center justify-center">
           <div className={`grid grid-cols-1 ${modeCards.length >= 4 ? 'sm:grid-cols-2 sm:max-w-2xl' : 'sm:grid-cols-3 sm:max-w-4xl'} auto-rows-fr gap-3 sm:gap-6 w-full mx-auto max-h-full`}>
             {modeCards.map(card => (
               <button
@@ -2896,14 +3149,36 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     ? 'border-slate-300 hover:scale-105 active:scale-95 cursor-pointer'
                     : 'border-slate-200 cursor-not-allowed opacity-60'
                 }`}
-                style={{ borderColor: card.enabled ? '#cbd5e1' : '#e2e8f0' }}
+                style={
+                  customTheme
+                    ? {
+                        backgroundColor: customTheme.surfaceColor,
+                        borderColor: card.enabled ? `${customTheme.textColor}33` : `${customTheme.textColor}1a`,
+                        color: customTheme.textColor,
+                      }
+                    : { borderColor: card.enabled ? '#cbd5e1' : '#e2e8f0' }
+                }
                 onMouseEnter={(e) => { if (card.enabled) e.currentTarget.style.borderColor = colors.accent; }}
-                onMouseLeave={(e) => { if (card.enabled) e.currentTarget.style.borderColor = '#cbd5e1'; }}
+                onMouseLeave={(e) => {
+                  if (card.enabled) {
+                    e.currentTarget.style.borderColor = customTheme ? `${customTheme.textColor}33` : '#cbd5e1';
+                  }
+                }}
               >
                 <span className="text-4xl sm:text-5xl flex-shrink-0 leading-none">{card.icon}</span>
                 <span className="flex flex-col min-w-0 sm:items-center">
-                  <h3 className="text-lg sm:text-2xl font-bold text-slate-900 leading-tight">{card.label}</h3>
-                  <p className="text-sm sm:text-base text-slate-600 leading-snug">{card.desc}</p>
+                  <h3
+                    className={`text-lg sm:text-2xl font-bold leading-tight ${customTheme ? '' : 'text-slate-900'}`}
+                    style={customTheme ? { fontFamily: getFontCssFamily(customTheme.headingFont), color: customTheme.textColor } : undefined}
+                  >
+                    {card.label}
+                  </h3>
+                  <p
+                    className={`text-sm sm:text-base leading-snug ${customTheme ? 'opacity-80' : 'text-slate-600'}`}
+                    style={customTheme ? { color: customTheme.textColor } : undefined}
+                  >
+                    {card.desc}
+                  </p>
                 </span>
                 {!card.enabled && (
                   <span className="absolute top-2 right-3 bg-slate-200 text-slate-600 text-xs font-semibold px-2 py-1 rounded-full">Soon</span>
@@ -2913,8 +3188,14 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           </div>
         </div>
 
-        <div className="flex-shrink-0 text-center pt-2">
-          <button onClick={() => setView('attract')} className="text-slate-600 hover:text-slate-900 py-2 px-4 min-h-[44px]">{t('kiosk.cancel')}</button>
+        <div className="relative z-10 flex-shrink-0 text-center pt-2">
+          <button
+            onClick={() => setView('attract')}
+            className={`py-2 px-4 min-h-[44px] ${customTheme ? 'opacity-85 hover:opacity-100' : 'text-slate-600 hover:text-slate-900'}`}
+            style={customTheme ? { color: customTheme.textColor } : undefined}
+          >
+            {t('kiosk.cancel')}
+          </button>
         </div>
       </div>
     );
@@ -3839,8 +4120,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       // TOUCH LAYOUT: photo fills every pixel left after the header and the icon bar.
       return (
         <div
-          className={`h-[100dvh] w-full min-h-0 bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 flex overflow-hidden ${shortLandscape ? 'flex-row' : 'flex-col'}`}
+          className={`h-[100dvh] w-full min-h-0 relative flex overflow-hidden ${
+            customTheme ? '' : 'bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100'
+          } ${shortLandscape ? 'flex-row' : 'flex-col'}`}
           style={{
+            ...(customTheme ? { ...customThemeVars, ...getGuestScreenBackgroundStyle(customTheme, false) } : {}),
             paddingTop: 'env(safe-area-inset-top)',
             paddingLeft: 'env(safe-area-inset-left)',
             paddingRight: 'env(safe-area-inset-right)',
@@ -3865,7 +4149,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           )}
           {!shortLandscape && view === 'result' && (
             <div className="flex-shrink-0 text-center pt-3 md:pt-5 px-4">
-              <h2 className="text-lg md:text-3xl text-slate-900 font-display font-bold">{t('kiosk.getYourPhoto')}</h2>
+              <h2
+                className={`text-lg md:text-3xl font-display font-bold ${customTheme ? '' : 'text-slate-900'}`}
+                style={customTheme ? { fontFamily: getFontCssFamily(customTheme.headingFont), color: customTheme.textColor } : undefined}
+              >
+                {customTheme?.sharingHeadline || t('kiosk.getYourPhoto')}
+              </h2>
               <p className="text-xs md:text-base text-slate-600">
                 {!shareUrl ? t('kiosk.downloadNow') : t('kiosk.tapToShare')}
               </p>
@@ -3906,7 +4195,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               </div>
             )}
             {shortLandscape && view === 'result' && (
-              <h2 className="text-lg text-center text-slate-900 font-display font-bold">{t('kiosk.getYourPhoto')}</h2>
+              <h2
+                className={`text-lg text-center font-display font-bold ${customTheme ? '' : 'text-slate-900'}`}
+                style={customTheme ? { fontFamily: getFontCssFamily(customTheme.headingFont), color: customTheme.textColor } : undefined}
+              >
+                {customTheme?.sharingHeadline || t('kiosk.getYourPhoto')}
+              </h2>
             )}
 
             {errorMsg && !activeSheet && (
@@ -3956,7 +4250,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     // DESKTOP LAYOUT (mouse, 1024px+): today's split view, image sizing unchanged.
     return (
       <div
-        className="h-[100dvh] w-full min-h-0 bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 flex flex-col lg:flex-row overflow-hidden"
+        className={`h-[100dvh] w-full min-h-0 flex flex-col lg:flex-row overflow-hidden ${
+          customTheme ? '' : 'bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100'
+        }`}
+        style={customTheme ? ({ ...customThemeVars, ...getGuestScreenBackgroundStyle(customTheme, false) } as React.CSSProperties) : undefined}
         onPointerDown={view === 'thank-you' ? undefined : bumpShareActivity}
         onKeyDown={view === 'thank-you' ? undefined : bumpShareActivity}
       >
@@ -4024,7 +4321,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
            ) : (
              <>
                 <div>
-                    <h2 className="text-xl md:text-3xl lg:text-4xl text-slate-900 font-display font-bold mb-1 md:mb-2">{t('kiosk.getYourPhoto')}</h2>
+                    <h2
+                      className="text-xl md:text-3xl lg:text-4xl text-slate-900 font-display font-bold mb-1 md:mb-2"
+                      style={customTheme ? { fontFamily: getFontCssFamily(customTheme.headingFont) } : undefined}
+                    >
+                      {customTheme?.sharingHeadline || t('kiosk.getYourPhoto')}
+                    </h2>
                     <p className="text-xs md:text-base text-slate-600">
                       {!shareUrl ? t('kiosk.downloadNow') : event.downloadEnabled !== false ? t('kiosk.downloadNowOrSent') : t('kiosk.getItSent')}
                     </p>

@@ -1,4 +1,5 @@
 import type { CardLayoutConfig, CardSheetMedia } from './lib/cardLayout';
+import type { GuestTheme } from './lib/guestTheme';
 export enum UserRole {
   USER = 'user',
   ADMIN = 'admin'
@@ -325,6 +326,8 @@ export interface Event {
   printEventLimit?: number | null;
   /** Trading card sheet media. '5x7' (default): two cards per sheet, printer cuts. '4x6': one card per sheet, staff trim and fold. */
   cardSheetMedia?: CardSheetMedia;
+  /** Optional per-event guest experience branding theme (styles kiosk screens only; separate from overlays). */
+  guestTheme?: GuestTheme | null;
 }
 
 export interface EventAccessCode {
