@@ -37,6 +37,7 @@ import {
   guestThemeToCssVars,
   isCustomThemeActive,
   normalizeGuestTheme,
+  shouldShowKioskFullscreenButton,
 } from '../lib/guestTheme';
 import {
   REGULAR_PHOTO_FILE_LABEL,
@@ -4437,10 +4438,18 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     }
   };
 
-  // Exit Kiosk, with the Full Screen toggle next to it.
+  // Hidden while already fullscreen, while automatic fullscreen is on, or when the event hides it.
+  const showFullscreenButton = shouldShowKioskFullscreenButton({
+    isFullscreen: isFullscreen || (typeof document !== 'undefined' && !!(document.fullscreenElement || (document as any).webkitFullscreenElement)),
+    fullscreenEnabled,
+    guestTheme: event.guestTheme,
+  });
+
+  // Exit Kiosk, with the Full Screen toggle next to it (when shown).
   const renderKioskCornerControls = (stopPropagation = false) => (
     <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50 flex items-center gap-1 md:gap-2">
       <button onClick={stopPropagation ? (e) => { e.stopPropagation(); handleExitKiosk(); } : handleExitKiosk} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">{t('kiosk.exitKiosk')}</button>
+      {showFullscreenButton && (
       <button
         type="button"
         onClick={handleToggleFullscreen}
@@ -4449,6 +4458,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
         {isFullscreen ? t('kiosk.exitFullScreen') : t('kiosk.fullScreen')}
       </button>
+      )}
     </div>
   );
 
