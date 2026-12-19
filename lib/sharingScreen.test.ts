@@ -187,6 +187,12 @@ test('countdown pauses while a guest photo is regenerating', () => {
   assert.equal(sharingCountdownShouldTick({ ...ready, regenerateInFlight: false }), true);
 });
 
+test('countdown ticks for a deferred unapproved photo that has no share link yet', () => {
+  assert.equal(sharingCountdownShouldTick({ view: 'result', sharingScreenTimeout: 30, shareUrl: null }), false);
+  assert.equal(sharingCountdownShouldTick({ view: 'result', sharingScreenTimeout: 30, shareUrl: null, deferredPending: true }), true);
+  assert.equal(sharingCountdownShouldTick({ view: 'result', sharingScreenTimeout: 0, shareUrl: null, deferredPending: true }), false);
+});
+
 test('kiosk restarts the countdown after a download and offers Full Screen next to Exit Kiosk', () => {
   const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
   const dl = kiosk.indexOf('const handleDownload = async () => {');

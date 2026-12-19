@@ -82,7 +82,7 @@ test('auto-print waits for the saved record', () => {
 });
 
 test('SMS and email buttons wait for both the link and the photo record', () => {
-  assert.match(kiosk, /const sendLinkReady = !!shareUrl && !!generatedImageId;/);
+  assert.match(kiosk, /const sendLinkReady = sharingActionsReady\(/);
   assert.match(kiosk, /disabled=\{(?:regenerateInFlight \|\| )?smsSending \|\| phoneNumber\.length < 10 \|\| !sendLinkReady\}/);
   assert.match(kiosk, /disabled=\{(?:regenerateInFlight \|\| )?emailSending \|\| !isValidGuestEmail\(emailAddress\) \|\| !sendLinkReady\}/);
 });

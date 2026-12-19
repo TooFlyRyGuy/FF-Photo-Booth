@@ -49,6 +49,15 @@ import {
   shouldHoldQueuedSendForApproval,
 } from '../lib/guestRegenerate';
 import {
+  countdownMayTickWithoutShareUrl,
+  sharingActionsReady,
+  shouldAutoPrintUnapprovedTry,
+  shouldDeferPhotoSave,
+  shouldHideRegenerateAfterCommit,
+  type DeferredSaveStatus,
+  type SavedPhotoIds,
+} from '../lib/deferredPhotoSave';
+import {
   getFontCssFamily,
   getGuestButtonStyle,
   getGuestLogoHeightClass,
@@ -282,6 +291,24 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     shareUrl: string | null;
     bucketPhotoId: string | null;
   } | null>(null);
+  const [deferredSaveStatus, setDeferredSaveStatus] = useState<DeferredSaveStatus>('none');
+  const deferredSaveStatusRef = useRef<DeferredSaveStatus>('none');
+  const [qrSaving, setQrSaving] = useState(false);
+  const shareUrlRef = useRef<string | null>(null);
+  const generatedImageIdRef = useRef<string | null>(null);
+  const bucketPhotoIdRef = useRef<string | null>(null);
+  const pendingSaveRef = useRef<{
+    run: () => Promise<SavedPhotoIds | null>;
+    reservationId: string | null;
+    creditCost: number;
+  } | null>(null);
+  const previousPendingSaveRef = useRef<{
+    run: () => Promise<SavedPhotoIds | null>;
+    reservationId: string | null;
+    creditCost: number;
+  } | null>(null);
+  const commitPromiseRef = useRef<Promise<SavedPhotoIds | null> | null>(null);
+  const timeoutSaveInFlightRef = useRef(false);
   const [recentPhoto, setRecentPhoto] = useState<RecentKioskPhoto | null>(null);
   const recentPhotoRef = useRef<RecentKioskPhoto | null>(null);
   recentPhotoRef.current = recentPhoto;
@@ -308,6 +335,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   queuedSendReleasedRef.current = queuedSendReleased;
   phoneNumberRef.current = phoneNumber;
   emailAddressRef.current = emailAddress;
+  shareUrlRef.current = shareUrl;
+  generatedImageIdRef.current = generatedImageId;
+  bucketPhotoIdRef.current = bucketPhotoId;
+  deferredSaveStatusRef.current = deferredSaveStatus;
   queueInputFocusedRef.current = queueInputFocused;
   const markQueueActivity = () => {
     const now = Date.now();
@@ -965,6 +996,99 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     return uploadResult.url;
   };
 
+  const setDeferredStatus = (status: DeferredSaveStatus) => {
+    deferredSaveStatusRef.current = status;
+    setDeferredSaveStatus(status);
+  };
+
+  // Discarded regenerations still used the AI, so settle credits without writing the photo.
+  const settleDiscardedPendingSave = async (pending: {
+    reservationId: string | null;
+    creditCost: number;
+  }) => {
+    try {
+      if (eventHasUnlimitedCredits(event)) {
+        void logBypassedEventCreditUsage(event.id, pending.creditCost);
+      } else if (event.userId) {
+        const consumed = await consumeCredit(event.userId, pending.creditCost);
+        if (!consumed) console.error('Failed to consume credit for a discarded regeneration');
+      }
+      if (pending.reservationId) {
+        await finishEventCreditReservation(pending.reservationId, true).catch(() => false);
+      }
+    } catch (err) {
+      console.error('Could not settle credits for a discarded photo:', err);
+      if (pending.reservationId) {
+        await finishEventCreditReservation(pending.reservationId, false).catch(() => false);
+      }
+    }
+  };
+
+  const discardPendingPhoto = () => {
+    const pending = pendingSaveRef.current;
+    pendingSaveRef.current = null;
+    previousPendingSaveRef.current = null;
+    commitPromiseRef.current = null;
+    if (pending && deferredSaveStatusRef.current !== 'committed' && deferredSaveStatusRef.current !== 'committing') {
+      void settleDiscardedPendingSave(pending);
+      setDeferredStatus('discarded');
+    } else if (deferredSaveStatusRef.current === 'pending') {
+      setDeferredStatus('discarded');
+    }
+  };
+
+  const commitPendingPhotoIfNeeded = async (): Promise<SavedPhotoIds | null> => {
+    if (shareUrlRef.current && generatedImageIdRef.current) {
+      return {
+        shareUrl: shareUrlRef.current,
+        generatedImageId: generatedImageIdRef.current,
+        photoRecordId: bucketPhotoIdRef.current,
+      };
+    }
+    if (!shouldDeferPhotoSave(event.allowGuestRegenerate)) return null;
+    if (commitPromiseRef.current) return commitPromiseRef.current;
+    const pending = pendingSaveRef.current;
+    if (!pending) return null;
+
+    setDeferredStatus('committing');
+    const promise = (async () => {
+      try {
+        const saved = await pending.run();
+        if (saved?.shareUrl && saved.generatedImageId) {
+          pendingSaveRef.current = null;
+          shareUrlRef.current = saved.shareUrl;
+          generatedImageIdRef.current = saved.generatedImageId;
+          bucketPhotoIdRef.current = saved.photoRecordId;
+          setDeferredStatus('committed');
+          return saved;
+        }
+        setDeferredStatus('pending');
+        return null;
+      } catch (err) {
+        console.error('Deferred photo save failed:', err);
+        setDeferredStatus('pending');
+        return null;
+      } finally {
+        commitPromiseRef.current = null;
+      }
+    })();
+    commitPromiseRef.current = promise;
+    return promise;
+  };
+
+  const maybeAutoPrintAfterCommit = (saved: SavedPhotoIds | null) => {
+    if (!saved?.generatedImageId) return;
+    const settings = readEventPrintSettings(event);
+    if (!shouldAutoPrint(settings)) return;
+    if (!shouldAutoPrintUnapprovedTry({
+      allowGuestRegenerate: event.allowGuestRegenerate,
+      autoPrintEnabled: true,
+      status: 'committed',
+    })) return;
+    if (copiesSentRef.current > 0) return;
+    void handlePrintRef.current(1, saved.generatedImageId);
+  };
+
   // --- GENERATION LOGIC ---
   // regenerate is true only when called from the Guest Regenerate button (a click event is not true).
   const handleGenerate = async (regenerate: unknown = false) => {
@@ -1145,8 +1269,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       const finalComposite = genImage;
       const printSettings = readEventPrintSettings(event);
       const autoPrint = shouldAutoPrint(printSettings);
+      const deferPhotoSave = shouldDeferPhotoSave(event.allowGuestRegenerate);
 
-      // 4. Show the photo now. Saving it, the analytics record and credits finish in the background.
+      // 4. Show the photo now. Saving it, the analytics record and credits finish in the background
+      //    unless Guest Regenerate is on: then the photo stays in memory until the guest keeps it.
       //    Sharing waits on its own: SMS/email/QR/WhatsApp need shareUrl, and SMS/email/print also need
       //    generatedImageId. Both are set below once the save lands, and anything the guest queued
       //    sends then (see the queued-send effect).
@@ -1156,11 +1282,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         copiesSentRef.current = 0;
         setCopiesSent(0);
         setPrintCopies(1);
-        setPrintFeedback(autoPrint ? 'sending' : 'idle');
+        setPrintFeedback(autoPrint && !deferPhotoSave ? 'sending' : 'idle');
         setPrintFeedbackText('');
         setDeliveryCountdown(sharingTimeout);
         setPhotoDownloaded(false);
         setQrOpened(false);
+        setQrSaving(false);
         if (regenerateRunRef.current) {
           regenerateRunRef.current = false;
           previousResultRef.current = null;
@@ -1185,7 +1312,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       let reservationSettled = false;
       const isCurrentPhoto = () => deliveryEpochRef.current === sendEpoch;
 
-      const savePhotoInBackground = async () => {
+      const savePhotoInBackground = async (): Promise<SavedPhotoIds | null> => {
         let bucketUrl = cleanImage;
         let bucketPath = '';
         let photoRecordId: string | null = null;
@@ -1275,7 +1402,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           },
           retentionDays
         ), { isSuccess: (id) => !!id });
-        if (isCurrentPhoto()) setBucketPhotoId(photoRecordId);
+        if (isCurrentPhoto()) {
+          setBucketPhotoId(photoRecordId);
+          bucketPhotoIdRef.current = photoRecordId;
+        }
 
         // Sharing: guests always get the overlaid version. Set the locally archived overlaid
         // copy right away so sharing is instant, then swap in the branded link when the
@@ -1302,6 +1432,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           if (guestShareUrl) {
             setShareUrl(guestShareUrl);
             localShareUrlRef.current = guestShareUrl;
+            shareUrlRef.current = guestShareUrl;
           }
         }
 
@@ -1353,19 +1484,20 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           }
           if (isCurrentPhoto()) {
             setErrorMsg(t('kiosk.photoSaveFailed'));
-            if (autoPrint) {
+            if (autoPrint && !deferPhotoSave) {
               setPrintFeedback('error');
               setPrintFeedbackText(t('kiosk.printNotReady'));
             }
           }
-          return;
+          return null;
         }
 
         if (isCurrentPhoto()) {
           setGeneratedImageId(imageId);
-          if (autoPrint && printableUrl) {
+          generatedImageIdRef.current = imageId;
+          if (autoPrint && !deferPhotoSave && printableUrl) {
             void handlePrintRef.current(1, imageId);
-          } else if (autoPrint && !printableUrl) {
+          } else if (autoPrint && !deferPhotoSave && !printableUrl) {
             setPrintFeedback('error');
             setPrintFeedbackText(t('kiosk.printNotReady'));
           }
@@ -1407,6 +1539,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             console.error('Failed to increment device usage:', err);
           }
         }
+
+        const savedShareUrl = guestShareUrl || shareUrlRef.current;
+        if (!savedShareUrl || !imageId) return null;
+        return { shareUrl: savedShareUrl, generatedImageId: imageId, photoRecordId };
       };
 
       const startGalleryUploads = (photoRecordId: string | null, bucketUrl: string) => {
@@ -1516,7 +1652,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
       };
 
-      void savePhotoInBackground().catch(async (saveErr) => {
+      const runSavePhotoInBackground = () => savePhotoInBackground().catch(async (saveErr) => {
         // Nothing above should throw, but if it does, never leave the event's credits held.
         console.error('Background photo save failed:', saveErr);
         if (backgroundReservationId && !reservationSettled) {
@@ -1524,7 +1660,37 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           await finishEventCreditReservation(backgroundReservationId, false).catch(() => false);
         }
         if (isCurrentPhoto()) setErrorMsg(t('kiosk.photoSaveFailed'));
+        return null;
       });
+
+      if (deferPhotoSave) {
+        if (isCurrentGeneration()) {
+          if (isRegenerate && previousPendingSaveRef.current) {
+            void settleDiscardedPendingSave(previousPendingSaveRef.current);
+            previousPendingSaveRef.current = null;
+          }
+          pendingSaveRef.current = {
+            run: runSavePhotoInBackground,
+            reservationId: backgroundReservationId,
+            creditCost,
+          };
+          deferredSaveStatusRef.current = 'pending';
+          setDeferredSaveStatus('pending');
+        } else if (backgroundReservationId && !reservationSettled) {
+          reservationSettled = true;
+          void finishEventCreditReservation(backgroundReservationId, false).catch(() => false);
+        }
+      } else {
+        void savePhotoInBackground().catch(async (saveErr) => {
+          // Nothing above should throw, but if it does, never leave the event's credits held.
+          console.error('Background photo save failed:', saveErr);
+          if (backgroundReservationId && !reservationSettled) {
+            reservationSettled = true;
+            await finishEventCreditReservation(backgroundReservationId, false).catch(() => false);
+          }
+          if (isCurrentPhoto()) setErrorMsg(t('kiosk.photoSaveFailed'));
+        });
+      }
     } catch (err: any) {
       if (eventCreditReservationId) {
         const reservationId = eventCreditReservationId;
@@ -1859,13 +2025,23 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     regenerateRunRef.current = false;
     const prev = previousResultRef.current;
     previousResultRef.current = null;
+    if (previousPendingSaveRef.current) {
+      pendingSaveRef.current = previousPendingSaveRef.current;
+      previousPendingSaveRef.current = null;
+      if (shouldDeferPhotoSave(event.allowGuestRegenerate) && !prev?.shareUrl) {
+        setDeferredStatus('pending');
+      }
+    }
     if (prev) {
       setFinalImage(prev.finalImage);
       setGeneratedImageUrl(prev.generatedImageUrl);
       setGeneratedImageId(prev.generatedImageId);
       setShareUrl(prev.shareUrl);
       localShareUrlRef.current = prev.shareUrl;
+      shareUrlRef.current = prev.shareUrl;
+      generatedImageIdRef.current = prev.generatedImageId;
       setBucketPhotoId(prev.bucketPhotoId);
+      bucketPhotoIdRef.current = prev.bucketPhotoId;
     }
     setUploadProgress('');
     setDeliveryCountdown(sharingTimeout);
@@ -1901,7 +2077,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     regenerationsUsed,
     hasSourceImage: !!capturedImage,
     hasSelectedPrompt: !!selectedPrompt,
-    shared: guestSharedPhoto,
+    shared: guestSharedPhoto || shouldHideRegenerateAfterCommit({
+      allowGuestRegenerate: event.allowGuestRegenerate,
+      status: deferredSaveStatus,
+      shared: guestSharedPhoto,
+    }),
   });
   const guestRegenerationsLeft = regenerationsLeft(event, regenerationsUsed);
   const approveAndSendVisible = canShowApproveAndSend({
@@ -1927,6 +2107,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       shareUrl,
       bucketPhotoId,
     };
+    previousPendingSaveRef.current = pendingSaveRef.current;
     setActiveSheet(null);
     setDeliveryCountdown(sharingTimeout);
     void handleGenerate(true).finally(() => {
@@ -1941,13 +2122,27 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setQueuedSendReleased(true);
   };
 
+  const handleApproveAndSend = async () => {
+    const saved = await commitPendingPhotoIfNeeded();
+    if (shouldDeferPhotoSave(event.allowGuestRegenerate) && !saved && !(shareUrlRef.current && generatedImageIdRef.current)) {
+      setErrorMsg(t('kiosk.photoSaveFailed'));
+      return;
+    }
+    maybeAutoPrintAfterCommit(saved);
+    releaseHeldQueuedSend();
+  };
+
   // --- SMS LOGIC ---
   const handleSendSms = async () => {
-    if (phoneNumber.length < 10 || !shareUrl || !generatedImageId) return;
+    if (phoneNumber.length < 10) return;
     if (smsInFlightRef.current) return;
+    const saved = await commitPendingPhotoIfNeeded();
+    maybeAutoPrintAfterCommit(saved);
+    const pageUrl = saved?.shareUrl || shareUrlRef.current || shareUrl;
+    const imageId = saved?.generatedImageId || generatedImageIdRef.current || generatedImageId;
+    if (!pageUrl || !imageId) return;
 
     const phone = phoneNumber;
-    const imageId = generatedImageId;
     const epochAtSend = deliveryEpochRef.current;
     autoSendStartedRef.current.add(`${imageId}:sms:${phone}`);
     smsInFlightRef.current = true;
@@ -1955,7 +2150,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     beginSending('sms');
     setErrorMsg('');
     try {
-      const ok = await sendSms(phone, shareUrl, imageId, event.id);
+      const ok = await sendSms(phone, pageUrl, imageId, event.id);
       if (deliveryEpochRef.current !== epochAtSend) return;
       if (!ok) {
         autoSendStartedRef.current.delete(`${imageId}:sms:${phone}`);
@@ -1977,13 +2172,16 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     }
   };
 
-  const handleSendWhatsApp = () => {
-    if (!shareUrl) return;
+  const handleSendWhatsApp = async () => {
+    const saved = await commitPendingPhotoIfNeeded();
+    maybeAutoPrintAfterCommit(saved);
+    const pageUrl = saved?.shareUrl || shareUrlRef.current || shareUrl;
+    if (!pageUrl) return;
 
     const template = smsMessageOrDefault(event.smsMessage);
     const message = template
       .replace(/\{event_name\}/g, event.name)
-      .replace(/\{image_url\}/g, shareUrl);
+      .replace(/\{image_url\}/g, pageUrl);
     window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
     setWhatsappSent(true);
     setDeliveryCountdown(sharingTimeout);
@@ -1991,11 +2189,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   };
 
   const handleSendEmail = async () => {
-    if (!isValidGuestEmail(emailAddress) || !shareUrl || !generatedImageId) return;
+    if (!isValidGuestEmail(emailAddress)) return;
     if (emailInFlightRef.current) return;
+    const saved = await commitPendingPhotoIfNeeded();
+    maybeAutoPrintAfterCommit(saved);
+    const pageUrl = saved?.shareUrl || shareUrlRef.current || shareUrl;
+    const imageId = saved?.generatedImageId || generatedImageIdRef.current || generatedImageId;
+    if (!pageUrl || !imageId) return;
 
     const email = emailAddress.trim();
-    const imageId = generatedImageId;
     const epochAtSend = deliveryEpochRef.current;
     autoSendStartedRef.current.add(`${imageId}:email:${email}`);
     emailInFlightRef.current = true;
@@ -2003,7 +2205,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     beginSending('email');
     setErrorMsg('');
     try {
-      const ok = await sendEmail(emailAddress.trim(), shareUrl, generatedImageId, event.id);
+      const ok = await sendEmail(emailAddress.trim(), pageUrl, imageId, event.id);
       if (deliveryEpochRef.current !== epochAtSend) return;
       if (!ok) {
         autoSendStartedRef.current.delete(`${imageId}:email:${email}`);
@@ -2063,12 +2265,28 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     queuedSendReleasedRef.current = false;
     pendingSharingTimeoutRef.current = false;
     pendingResetAfterHeldSendRef.current = false;
+    pendingSaveRef.current = null;
+    previousPendingSaveRef.current = null;
+    commitPromiseRef.current = null;
+    timeoutSaveInFlightRef.current = false;
+    deferredSaveStatusRef.current = 'none';
+    setDeferredSaveStatus('none');
+    setQrSaving(false);
+    shareUrlRef.current = null;
+    generatedImageIdRef.current = null;
+    bucketPhotoIdRef.current = null;
     stopCamera();
+  };
+
+  const handleSkipOrStartOver = () => {
+    discardPendingPhoto();
+    resetKiosk();
   };
 
   const finishSharingScreenTimeout = () => {
     pendingSharingTimeoutRef.current = false;
     pendingResetAfterHeldSendRef.current = false;
+    timeoutSaveInFlightRef.current = false;
     if (event.hideSkipStartOver === true) {
       setView('thank-you');
     } else {
@@ -2085,33 +2303,52 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       return;
     }
 
-    const held = hasHeldQueuedSend({
-      allowGuestRegenerate: event.allowGuestRegenerate,
-      smsQueued: smsQueuedRef.current,
-      emailQueued: emailQueuedRef.current,
-      phone: phoneNumberRef.current,
-      email: emailAddressRef.current,
-    });
-    if (shouldDispatchHeldSendOnTimeout({
-      allowGuestRegenerate: event.allowGuestRegenerate,
-      hasHeldQueuedSend: held,
-      regenerateInFlight: regenerateInFlightRef.current,
-      sendInFlight: smsInFlightRef.current || emailInFlightRef.current,
-      alreadyDispatched: queuedSendReleasedRef.current,
-      timeoutFired: true,
-    })) {
-      pendingResetAfterHeldSendRef.current = true;
-      queuedSendReleasedRef.current = true;
-      setQueuedSendReleased(true);
+    const continueTimeout = () => {
+      const held = hasHeldQueuedSend({
+        allowGuestRegenerate: event.allowGuestRegenerate,
+        smsQueued: smsQueuedRef.current,
+        emailQueued: emailQueuedRef.current,
+        phone: phoneNumberRef.current,
+        email: emailAddressRef.current,
+      });
+      if (shouldDispatchHeldSendOnTimeout({
+        allowGuestRegenerate: event.allowGuestRegenerate,
+        hasHeldQueuedSend: held,
+        regenerateInFlight: regenerateInFlightRef.current,
+        sendInFlight: smsInFlightRef.current || emailInFlightRef.current,
+        alreadyDispatched: queuedSendReleasedRef.current,
+        timeoutFired: true,
+      })) {
+        pendingResetAfterHeldSendRef.current = true;
+        queuedSendReleasedRef.current = true;
+        setQueuedSendReleased(true);
+        return;
+      }
+
+      if (queuedSendReleasedRef.current && (smsInFlightRef.current || emailInFlightRef.current || held)) {
+        pendingResetAfterHeldSendRef.current = true;
+        return;
+      }
+
+      finishSharingScreenTimeout();
+    };
+
+    if (
+      shouldDeferPhotoSave(event.allowGuestRegenerate) &&
+      (deferredSaveStatusRef.current === 'pending' || deferredSaveStatusRef.current === 'committing')
+    ) {
+      if (timeoutSaveInFlightRef.current) return;
+      timeoutSaveInFlightRef.current = true;
+      void commitPendingPhotoIfNeeded().then((saved) => {
+        maybeAutoPrintAfterCommit(saved);
+        continueTimeout();
+      }).catch(() => {
+        continueTimeout();
+      });
       return;
     }
 
-    if (queuedSendReleasedRef.current && (smsInFlightRef.current || emailInFlightRef.current || held)) {
-      pendingResetAfterHeldSendRef.current = true;
-      return;
-    }
-
-    finishSharingScreenTimeout();
+    continueTimeout();
   };
 
   const returnToSharing = () => {
@@ -2166,6 +2403,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setPhotoDownloaded(false);
     setRegenerationsUsed(0);
     setQrOpened(false);
+    setDeferredStatus('committed');
+    setQrSaving(false);
     setDeliveryCountdown(sharingTimeout);
     setView('result');
   };
@@ -2390,6 +2629,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       downloaded: photoDownloaded,
       contactTyped: !heldQueuedSend && !!(phoneNumber.trim() || emailAddress.trim()),
       regenerateInFlight,
+      deferredPending: countdownMayTickWithoutShareUrl({
+        allowGuestRegenerate: event.allowGuestRegenerate,
+        status: deferredSaveStatus,
+      }),
     })) return;
     const interval = setInterval(() => {
       setDeliveryCountdown((prev) => {
@@ -2403,7 +2646,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [view, shareUrl, sharingTimeout, event.sharingScreenTimeout, event.hideSkipStartOver, shareInputFocused, activeSheet, photoDownloaded, phoneNumber, emailAddress, heldQueuedSend, regenerateInFlight]);
+  }, [view, shareUrl, sharingTimeout, event.sharingScreenTimeout, event.hideSkipStartOver, shareInputFocused, activeSheet, photoDownloaded, phoneNumber, emailAddress, heldQueuedSend, regenerateInFlight, deferredSaveStatus, event.allowGuestRegenerate]);
 
   // If the sharing timeout fired during regeneration, finish it once the new photo (or the failure) settles.
   useEffect(() => {
@@ -2690,7 +2933,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const handlePrint = async (copies: number, imageId?: string) => {
     const settings = readEventPrintSettings(event);
     if (!settings.printEnabled) return;
-    const id = imageId || generatedImageId;
+    let id = imageId || generatedImageIdRef.current || generatedImageId;
+    if (!id && shouldDeferPhotoSave(event.allowGuestRegenerate)) {
+      const saved = await commitPendingPhotoIfNeeded();
+      id = saved?.generatedImageId || generatedImageIdRef.current;
+    }
     if (!id) {
       setPrintFeedback('error');
       setPrintFeedbackText(t('kiosk.printNotReady'));
@@ -2791,7 +3038,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             <button
               type="button"
               onClick={() => { void handlePrint(copiesToPrint); }}
-              disabled={printFeedback === 'sending' || !generatedImageId}
+              disabled={printFeedback === 'sending' || (!generatedImageId && deferredSaveStatus !== 'pending' && deferredSaveStatus !== 'committing')}
               style={shareButtonStyle}
               className="w-full font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:brightness-110 active:brightness-90 transition-all flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
             >
@@ -4254,7 +4501,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     } : undefined;
 
     // SMS and email also need the saved photo record, which now lands a moment after the photo shows.
-    const sendLinkReady = !!shareUrl && !!generatedImageId;
+    // Deferred Guest Regenerate photos enable send immediately; the tap commits first.
+    const sendLinkReady = sharingActionsReady({
+      allowGuestRegenerate: event.allowGuestRegenerate,
+      status: deferredSaveStatus,
+      shareUrl,
+      generatedImageId,
+    });
+    const deferredUnsaved = shouldDeferPhotoSave(event.allowGuestRegenerate)
+      && (deferredSaveStatus === 'pending' || deferredSaveStatus === 'committing');
     const renderSmsForm = () => (
       <div className="space-y-1.5 md:space-y-4">
         <label className="text-xs font-bold text-slate-600 uppercase tracking-wider flex items-center gap-2">
@@ -4309,10 +4564,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         <button
             type="button"
             onClick={handleSendWhatsApp}
-            disabled={regenerateInFlight || !shareUrl}
+            disabled={regenerateInFlight || (!shareUrl && !deferredUnsaved)}
             className="w-full bg-green-600 text-white font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:bg-green-700 active:bg-green-700 transition-colors flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
         >
-            {!shareUrl ? t('kiosk.preparingLink') : <><MessageCircle size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendViaWhatsApp')}</>}
+            {!shareUrl && !deferredUnsaved ? t('kiosk.preparingLink') : <><MessageCircle size={18} className="md:w-6 md:h-6" /> {t('kiosk.sendViaWhatsApp')}</>}
         </button>
         <p className="text-xs text-slate-500 text-center px-2">
           {t('kiosk.whatsappConsent')}
@@ -4372,28 +4627,69 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       </div>
     );
 
-    const qrAvailable = !!(shareUrl && shareUrl.length < 500 && event.qrSharingEnabled !== false);
-    const smsAvailable = !!shareUrl && event.smsEnabled !== false;
-    const emailAvailable = !!shareUrl && !!event.emailEnabled;
-    const whatsappAvailable = !!shareUrl && !!event.whatsappEnabled;
+    const qrAvailable = event.qrSharingEnabled !== false && (!!(shareUrl && shareUrl.length < 500) || deferredUnsaved);
+    const smsAvailable = (!!shareUrl || deferredUnsaved) && event.smsEnabled !== false;
+    const emailAvailable = (!!shareUrl || deferredUnsaved) && !!event.emailEnabled;
+    const whatsappAvailable = (!!shareUrl || deferredUnsaved) && !!event.whatsappEnabled;
     const downloadAvailable = event.downloadEnabled !== false;
     const printAvailable = printSettings.printEnabled;
 
-    const renderQrSheet = () => (
-      <div className="flex flex-col items-center text-center gap-3 md:gap-4">
-        <div className="bg-white rounded-2xl border-2 border-slate-300 p-4 md:p-6">
-          <QRCodeSVG
-            value={shareUrl || ''}
-            size={320}
-            level="M"
-            includeMargin={false}
-            className="w-[min(68vw,320px)] h-auto"
-          />
+    const handleShowQrCode = async () => {
+      if (qrSaving) return;
+      setQrSaving(true);
+      try {
+        const saved = await commitPendingPhotoIfNeeded();
+        maybeAutoPrintAfterCommit(saved);
+        if (saved?.shareUrl || shareUrlRef.current) setQrOpened(true);
+      } finally {
+        setQrSaving(false);
+      }
+    };
+
+    const renderQrSheet = () => {
+      const qrReady = !!(shareUrl && shareUrl.length < 500);
+      if (!qrReady) {
+        return (
+          <div className="flex flex-col items-center text-center gap-3 md:gap-4">
+            <button
+              type="button"
+              onClick={() => { void handleShowQrCode(); }}
+              disabled={qrSaving || regenerateInFlight}
+              style={shareButtonStyle}
+              className="w-full max-w-sm font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl hover:brightness-110 active:brightness-90 transition-all flex items-center justify-center gap-2 min-h-[52px] disabled:opacity-50"
+            >
+              {qrSaving ? (
+                <>
+                  <span className="h-5 w-5 rounded-full border-2 border-white/40 border-t-white animate-spin" aria-hidden="true" />
+                  {t('kiosk.savingPhoto') || 'Saving your photo...'}
+                </>
+              ) : (
+                <>
+                  <QrCode size={18} className="md:w-6 md:h-6" />
+                  {t('kiosk.showQrCode') || 'Show QR Code'}
+                </>
+              )}
+            </button>
+            <p className="text-slate-600 text-sm md:text-base">{t('kiosk.noPhoneRequired')}</p>
+          </div>
+        );
+      }
+      return (
+        <div className="flex flex-col items-center text-center gap-3 md:gap-4">
+          <div className="bg-white rounded-2xl border-2 border-slate-300 p-4 md:p-6">
+            <QRCodeSVG
+              value={shareUrl || ''}
+              size={320}
+              level="M"
+              includeMargin={false}
+              className="w-[min(68vw,320px)] h-auto"
+            />
+          </div>
+          <p className="text-slate-900 font-bold text-lg md:text-2xl">{t('kiosk.scanForInstantAccess')}</p>
+          <p className="text-slate-600 text-sm md:text-base">{t('kiosk.noPhoneRequired')}</p>
         </div>
-        <p className="text-slate-900 font-bold text-lg md:text-2xl">{t('kiosk.scanForInstantAccess')}</p>
-        <p className="text-slate-600 text-sm md:text-base">{t('kiosk.noPhoneRequired')}</p>
-      </div>
-    );
+      );
+    };
 
     type ShareIcon = {
       id: string;
@@ -4415,7 +4711,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       error: printFeedback === 'error',
     };
     const downloadIcon: ShareIcon = { id: 'download', label: t('kiosk.shareDownload'), icon: <Download className={iconClass} />, onClick: () => { void handleDownload(); } };
-    const qrIcon: ShareIcon = { id: 'qr', label: t('kiosk.shareQr'), icon: <QrCode className={iconClass} />, onClick: () => { setQrOpened(true); setActiveSheet('qr'); } };
+    const qrIcon: ShareIcon = { id: 'qr', label: t('kiosk.shareQr'), icon: <QrCode className={iconClass} />, onClick: () => { if (!deferredUnsaved) setQrOpened(true); setActiveSheet('qr'); } };
     const galleryIcon: ShareIcon = { id: 'gallery', label: t('kiosk.shareGallery'), icon: <Images className={iconClass} />, onClick: openGallery };
     const whatsappIcon: ShareIcon = { id: 'whatsapp', label: t('kiosk.shareWhatsApp'), icon: <MessageCircle className={iconClass} />, onClick: () => setActiveSheet('whatsapp') };
     const smsIcon: ShareIcon = { id: 'sms', label: t('kiosk.sms'), icon: <Smartphone className={iconClass} />, onClick: () => setActiveSheet('sms'), done: smsSent, busy: smsSending };
@@ -4635,7 +4931,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           <p className="text-xs md:text-sm text-slate-600 text-center">{t('kiosk.reviewThenSend')}</p>
           <button
             type="button"
-            onClick={releaseHeldQueuedSend}
+            onClick={() => { void handleApproveAndSend(); }}
             disabled={regenerateInFlight || smsSending || emailSending || !sendLinkReady}
             style={shareButtonStyle}
             className="w-full font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl hover:brightness-110 active:brightness-90 transition-all flex items-center justify-center gap-2 disabled:opacity-50 min-h-[52px]"
@@ -4650,21 +4946,28 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       if (view !== 'result') return null;
       if (!guestRegenerateVisible && !regenerateInFlight) return null;
       return (
-        <button
-          type="button"
-          onClick={handleGuestRegenerate}
-          disabled={regenerateInFlight || !guestRegenerateVisible}
-          className="w-full max-w-md mx-auto bg-white border-2 border-slate-900 text-slate-900 font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl hover:bg-slate-100 active:bg-slate-100 transition-colors flex items-center justify-center gap-2 min-h-[52px] disabled:opacity-60"
-        >
-          {regenerateInFlight ? (
-            <span className="h-5 w-5 rounded-full border-2 border-slate-400 border-t-slate-900 animate-spin" aria-hidden="true" />
-          ) : (
-            <Sparkles size={18} className="md:w-6 md:h-6" />
+        <div className="w-full max-w-md mx-auto space-y-1">
+          <button
+            type="button"
+            onClick={handleGuestRegenerate}
+            disabled={regenerateInFlight || !guestRegenerateVisible}
+            className="w-full bg-white border-2 border-slate-900 text-slate-900 font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl hover:bg-slate-100 active:bg-slate-100 transition-colors flex items-center justify-center gap-2 min-h-[52px] disabled:opacity-60"
+          >
+            {regenerateInFlight ? (
+              <span className="h-5 w-5 rounded-full border-2 border-slate-400 border-t-slate-900 animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles size={18} className="md:w-6 md:h-6" />
+            )}
+            {regenerateInFlight
+              ? (t('kiosk.regeneratingPhoto') || 'Regenerating your photo...')
+              : (t('kiosk.regenerate') || 'Not happy with this image? Tap to regenerate!')}
+          </button>
+          {!regenerateInFlight && (
+            <p className="text-center text-xs md:text-sm text-slate-500">
+              {t('kiosk.regenerationsLeft', { count: guestRegenerationsLeft })}
+            </p>
           )}
-          {regenerateInFlight
-            ? (t('kiosk.regeneratingPhoto') || 'Regenerating your photo...')
-            : <>{t('kiosk.regenerate')} ({t('kiosk.regenerationsLeft', { count: guestRegenerationsLeft })})</>}
-        </button>
+        </div>
       );
     };
 
@@ -4781,7 +5084,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
                 {renderCountdown('text-xs md:text-sm text-slate-500')}
                 {startOverVisible && (
-                  <button onClick={resetKiosk} className="text-xs md:text-base text-slate-600 hover:text-slate-900 active:text-slate-900 py-2 underline underline-offset-2">
+                  <button onClick={handleSkipOrStartOver} className="text-xs md:text-base text-slate-600 hover:text-slate-900 active:text-slate-900 py-2 underline underline-offset-2">
                     {view === 'delivery' ? t('kiosk.startOverNow') : t('kiosk.skipStartOver')}
                   </button>
                 )}
@@ -4859,7 +5162,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
                 {renderCountdown('text-xs md:text-sm text-slate-500 mt-2 md:mt-4')}
                 {startOverVisible && (
-                  <button onClick={resetKiosk} className="text-xs md:text-sm text-slate-600 hover:text-slate-900 py-2">
+                  <button onClick={handleSkipOrStartOver} className="text-xs md:text-sm text-slate-600 hover:text-slate-900 py-2">
                     {t('kiosk.startOverNow')}
                   </button>
                 )}
@@ -4912,7 +5215,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
                 {renderCountdown('text-xs md:text-sm text-slate-500')}
                 {startOverVisible && (
-                  <button onClick={resetKiosk} className="text-center text-xs md:text-base text-slate-600 hover:text-slate-900 active:text-slate-900 py-2">
+                  <button onClick={handleSkipOrStartOver} className="text-center text-xs md:text-base text-slate-600 hover:text-slate-900 active:text-slate-900 py-2">
                       {t('kiosk.skipStartOver')}
                   </button>
                 )}
