@@ -12,6 +12,7 @@ import { DEFAULT_MAX_GUEST_REGENERATIONS, MAX_GUEST_REGENERATIONS, MIN_GUEST_REG
 import { uploadEventImageFile } from '../services/eventAssets';
 import { preserveHideFullscreenButton, readHideFullscreenButton, setHideFullscreenButton } from '../lib/guestTheme';
 import { DEFAULT_SMS_MESSAGE } from '../lib/smsMessage';
+import { buildQrSignPrintHtml } from '../lib/qrSign';
 import { UserProfile, UserSettings, GlobalSettings, UserCredits, Event, Prompt, ConcurrentEventLimit, EventAccessCode } from '../types';
 import { Loader2, LayoutDashboard, Calendar, Settings as SettingsIcon, LogOut, Zap, Camera, MessageSquare, Plus, Save, Send, X, Image as ImageIcon, Upload, Check, Link2, ExternalLink, ChartBar as BarChart3, Trash2, Pencil, CreditCard, Menu, ChevronLeft, ChevronRight, BookImage, GripVertical, RefreshCw, Images, Users, DollarSign, Search, User as UserIcon, Package, Printer, CircleUser as UserCircle, Copy, Crown, Ticket, Circle as HelpCircle, Smartphone, RotateCcw, QrCode, Download, Clock, MonitorPlay, AlertCircle, FileText, ShieldAlert } from 'lucide-react';
 import Settings from './Settings';
@@ -385,102 +386,17 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
     const qrSize = 280;
 
     if (printWindow) {
-      printWindow.document.write(`
-        <!DOCTYPE html>
-        <html>
-          <head>
-            <title>Print QR Code - ${event.name}</title>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <style>
-              * { margin: 0; padding: 0; box-sizing: border-box; }
-              body {
-                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                justify-content: center;
-                min-height: 100vh;
-                padding: 40px;
-                background: white;
-              }
-              .container {
-                text-align: center;
-                max-width: 700px;
-              }
-              .logo {
-                max-width: ${logoStyles.maxWidth};
-                max-height: ${logoStyles.maxHeight};
-                margin-bottom: 32px;
-                object-fit: contain;
-              }
-              h2 {
-                font-size: 36px;
-                font-weight: 700;
-                color: #059669;
-                margin-bottom: 24px;
-              }
-              h1 {
-                font-size: 48px;
-                font-weight: 900;
-                color: #1f2937;
-                margin-bottom: 48px;
-                letter-spacing: -0.5px;
-              }
-              .qr-container {
-                display: inline-block;
-                padding: 24px;
-                background: white;
-                border: 4px solid #1f2937;
-                border-radius: 16px;
-                box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
-              }
-              #qr-code canvas {
-                display: block;
-              }
-              @media print {
-                body {
-                  padding: 0;
-                }
-                .no-print {
-                  display: none;
-                }
-              }
-            </style>
-          </head>
-          <body>
-            <div class="container">
-              ${(logoUrl && !event.hideLogo) ? `<img src="${logoUrl}" alt="Event Logo" class="logo" onerror="this.style.display='none'" />` : ''}
-              ${!event.hideEventName ? `<h2>${event.name}</h2>` : ''}
-              <h1>SCAN HERE TO USE OUR<br>AI PHOTO BOOTH!</h1>
-              <div class="qr-container">
-                <div id="qr-code"></div>
-              </div>
-            </div>
-            <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-            <script>
-              window.addEventListener('load', function() {
-                try {
-                  new QRCode(document.getElementById('qr-code'), {
-                    text: '${url}',
-                    width: ${qrSize},
-                    height: ${qrSize},
-                    colorDark: '#000000',
-                    colorLight: '#ffffff',
-                    correctLevel: QRCode.CorrectLevel.H
-                  });
-                  setTimeout(function() {
-                    window.print();
-                  }, 1000);
-                } catch (error) {
-                  console.error('QR Code generation error:', error);
-                  document.getElementById('qr-code').innerHTML = '<p>Error generating QR code</p>';
-                }
-              });
-            </script>
-          </body>
-        </html>
-      `);
+      printWindow.document.write(buildQrSignPrintHtml({
+        eventName: event.name,
+        hideEventName: event.hideEventName,
+        hideLogo: event.hideLogo,
+        logoUrl,
+        logoMaxWidth: logoStyles.maxWidth,
+        logoMaxHeight: logoStyles.maxHeight,
+        kioskUrl: url,
+        qrSize,
+        enabledModes: event.enabledModes,
+      }));
       printWindow.document.close();
     }
   };
