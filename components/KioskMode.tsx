@@ -13,7 +13,7 @@ import { applyOverlayToImage, convertImageUrlToBase64, keyOutStickerBackground, 
 import { checkCreditAvailability, consumeCredit, maybeSendLowCreditWarning, getEventCreditStatus, reserveEventCredits, finishEventCreditReservation, logBypassedEventCreditUsage } from '../services/creditService';
 import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution, eventHasUnlimitedCredits } from '../lib/eventCredits';
 import { connectionRetryDelayMs, NO_CREDITS_RECHECK_MS } from '../lib/creditCheck';
-import { uploadImageWithRetry, uploadGeneratedPhoto, type UploadImageResult } from '../services/storageService';
+import { uploadImageWithRetry, uploadGeneratedPhoto, uploadOriginalPhoto, type UploadImageResult } from '../services/storageService';
 import { retryAsync } from '../lib/retry';
 import { buildBrandedShareUrl, shouldUseBrandedShareLink } from '../lib/shareLinks';
 import { compressForUpload } from '../services/imageCompression';
@@ -52,6 +52,7 @@ import {
   regularPhotoOverlayUrl,
   regularPhotoRoute,
 } from '../lib/regularPhoto';
+import { regularPhotoOriginalArchive } from '../lib/originalPhotoArchive';
 
 /** Turn the captured camera blob into a data URL so it can be composited and uploaded like an AI photo. */
 const blobToDataUrl = (blob: Blob): Promise<string> => new Promise((resolve, reject) => {
@@ -1002,6 +1003,28 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         let originalPath = '';
         let originalUrl = '';
 
+        // Original camera photo: start immediately so it overlaps the gallery uploads.
+        // Failures stay warnings — the AI photo record still saves.
+        const originalArchivePromise = (async (): Promise<{ path: string; url: string }> => {
+          try {
+            const originalSource = capturedImageBlob || capturedImage;
+            if (!originalSource) {
+              console.warn('Original photo archive skipped: no captured photo');
+              return { path: '', url: '' };
+            }
+            const originalResult = await uploadOriginalPhoto(originalSource, event.id);
+            if (originalResult.error) {
+              console.warn('Original photo archive upload failed:', originalResult.error);
+              return { path: '', url: '' };
+            }
+            console.log('✅ Uploaded original camera photo to event-photos bucket:', originalResult.url);
+            return { path: originalResult.path, url: originalResult.url };
+          } catch (originalErr) {
+            console.warn('Original photo could not be archived:', originalErr);
+            return { path: '', url: '' };
+          }
+        })();
+
         // 1. Archive the bare AI generation (no overlay).
         if (!shouldSkipClean) {
           const bucketResult = await retryAsync(() => uploadGeneratedPhoto(cleanImage, event.id), {
@@ -1037,20 +1060,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           }
         }
 
-        // 3. Archive the guest's original camera photo (best effort; sharing never waits on it).
-        try {
-          const compressedOriginal = await compressForUpload(capturedImage);
-          const originalResult = await uploadGeneratedPhoto(compressedOriginal, event.id);
-          if (originalResult.error) {
-            console.warn('Original photo archive upload failed:', originalResult.error);
-          } else {
-            originalUrl = originalResult.url;
-            originalPath = originalResult.path;
-            console.log('✅ Uploaded original camera photo to event-photos bucket:', originalUrl);
-          }
-        } catch (originalErr) {
-          console.warn('Original photo could not be archived:', originalErr);
-        }
+        // 3. Link the guest's original camera photo (best effort; a failed original never blocks the AI save).
+        const archivedOriginal = await originalArchivePromise;
+        originalPath = archivedOriginal.path;
+        originalUrl = archivedOriginal.url;
 
         // 4. One record holds all three versions for the future gallery app.
         photoRecordId = await retryAsync(() => saveEventPhotoRecord(
@@ -1432,17 +1445,32 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
       }
 
-      try {
-        const compressedOriginal = await compressForUpload(capturedImage);
-        const originalResult = await uploadGeneratedPhoto(compressedOriginal, event.id);
-        if (originalResult.error) {
-          console.warn('Regular Photo original archive upload failed:', originalResult.error);
-        } else {
-          originalUrl = originalResult.url;
-          originalPath = originalResult.path;
+      const originalPlan = regularPhotoOriginalArchive({
+        shouldSkipClean,
+        cleanPath: bucketPath,
+        cleanUrl: bucketUrl,
+      });
+      if (originalPlan.reuse) {
+        // The clean Regular Photo file is already the camera original — do not upload it twice.
+        originalPath = originalPlan.path;
+        originalUrl = originalPlan.url;
+      } else {
+        try {
+          const originalSource = capturedImageBlob || capturedImage;
+          if (!originalSource) {
+            console.warn('Regular Photo original archive skipped: no captured photo');
+          } else {
+            const originalResult = await uploadOriginalPhoto(originalSource, event.id);
+            if (originalResult.error) {
+              console.warn('Regular Photo original archive upload failed:', originalResult.error);
+            } else {
+              originalUrl = originalResult.url;
+              originalPath = originalResult.path;
+            }
+          }
+        } catch (originalErr) {
+          console.warn('Regular Photo original could not be archived:', originalErr);
         }
-      } catch (originalErr) {
-        console.warn('Regular Photo original could not be archived:', originalErr);
       }
 
       photoRecordId = await retryAsync(() => saveEventPhotoRecord(
