@@ -1785,27 +1785,66 @@ export const saveEventPhotoRecord = async (
   return data?.id || null;
 };
 
+export type EventPhotoShareMeta = {
+  shareCode: string | null;
+  photoSeq: number | null;
+};
+
+const readPhotoSeq = (value: unknown): number | null => {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.floor(value);
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const n = parseInt(value, 10);
+    return n > 0 ? n : null;
+  }
+  return null;
+};
+
 /**
- * The short branded-link code for a saved photo (private sharing mode). Returns null on any problem
+ * Share code + optional per-event sequence for a saved photo. photo_seq is omitted
+ * when that column has not been added yet, so branded links still work.
+ */
+export const fetchEventPhotoShareMeta = async (photoId: string): Promise<EventPhotoShareMeta> => {
+  const empty: EventPhotoShareMeta = { shareCode: null, photoSeq: null };
+  try {
+    const first = await supabase
+      .from('event_photos')
+      .select('share_code, photo_seq')
+      .eq('id', photoId)
+      .maybeSingle();
+
+    let data = first.data as { share_code?: string | null; photo_seq?: number | string | null } | null;
+    let error = first.error;
+    if (error && /photo_seq/i.test(error.message || '')) {
+      const fallback = await supabase
+        .from('event_photos')
+        .select('share_code')
+        .eq('id', photoId)
+        .maybeSingle();
+      data = fallback.data as { share_code?: string | null; photo_seq?: number | string | null } | null;
+      error = fallback.error;
+    }
+    if (error) {
+      console.warn('Could not read the photo share code:', error.message);
+      return empty;
+    }
+    const code = data?.share_code;
+    return {
+      shareCode: typeof code === 'string' && code ? code : null,
+      photoSeq: readPhotoSeq(data?.photo_seq),
+    };
+  } catch (err) {
+    console.warn('Could not read the photo share code:', err);
+    return empty;
+  }
+};
+
+/**
+ * The short branded-link code for a saved photo. Returns null on any problem
  * (column not created yet, network, no row) so callers simply keep the normal link.
  */
 export const fetchEventPhotoShareCode = async (photoId: string): Promise<string | null> => {
-  try {
-    const { data, error } = await supabase
-      .from('event_photos')
-      .select('share_code')
-      .eq('id', photoId)
-      .maybeSingle();
-    if (error) {
-      console.warn('Could not read the photo share code:', error.message);
-      return null;
-    }
-    const code = (data as { share_code?: string | null } | null)?.share_code;
-    return typeof code === 'string' && code ? code : null;
-  } catch (err) {
-    console.warn('Could not read the photo share code:', err);
-    return null;
-  }
+  const meta = await fetchEventPhotoShareMeta(photoId);
+  return meta.shareCode;
 };
 
 export const updateEventPhotoSmugmugUrl = async (

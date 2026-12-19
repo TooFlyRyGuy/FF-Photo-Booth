@@ -4,7 +4,7 @@ import { RefreshCw, WifiOff, Smartphone, Send, Download, Check, ArrowRight, Swit
 import { QRCodeSVG } from 'qrcode.react';
 import { Event, Prompt, GeneratedImage, UserSettings, GlobalSettings, PromptCustomField } from '../types';
 import { generateBoothImage, substitutePromptVariables, resolveCustomFields, expandCustomFieldWithAi } from '../services/geminiService';
-import { sendSms, sendEmail, saveGeneratedImage, saveEventPhotoRecord, fetchEventPhotoShareCode, getUserSettingsByUserId, getGlobalSettings, checkDeviceLimit, incrementDeviceUsage, getPromptTranslationsBatch, getKioskTextOverrides, saveDisclaimerAcknowledgment } from '../services/backendService';
+import { sendSms, sendEmail, saveGeneratedImage, saveEventPhotoRecord, fetchEventPhotoShareCode, fetchEventPhotoShareMeta, getUserSettingsByUserId, getGlobalSettings, checkDeviceLimit, incrementDeviceUsage, getPromptTranslationsBatch, getKioskTextOverrides, saveDisclaimerAcknowledgment } from '../services/backendService';
 import { uploadImageToDropbox } from '../services/dropboxService';
 import { uploadToSmugMug } from '../services/smugmugService';
 import { resolveOverlayForPrompt } from '../lib/overlayResolve';
@@ -15,7 +15,8 @@ import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution, eventHa
 import { connectionRetryDelayMs, NO_CREDITS_RECHECK_MS } from '../lib/creditCheck';
 import { uploadImageWithRetry, uploadGeneratedPhoto, uploadOriginalPhoto, type UploadImageResult } from '../services/storageService';
 import { retryAsync } from '../lib/retry';
-import { buildBrandedShareUrl, shouldUseBrandedShareLink } from '../lib/shareLinks';
+import { buildBrandedShareUrl, shouldReplaceShareUrlWithSmugmug, shouldUseBrandedShareLink } from '../lib/shareLinks';
+import { buildPrettyPhotoFilename } from '../lib/prettyPhotoFilename';
 import { compressForUpload } from '../services/imageCompression';
 import { LanguageCode, SUPPORTED_LANGUAGES, translateText } from '../lib/i18n';
 import { promptNeedsGuestInput, routeAfterGuestContinues, routeAfterModeSelected, routeBackFromPromptStep } from '../lib/kioskPromptFlow';
@@ -1092,14 +1093,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         if (isCurrentPhoto()) setBucketPhotoId(photoRecordId);
 
         // Sharing: guests always get the overlaid version. Set the locally archived overlaid
-        // copy right away so sharing is instant; when the event has a SmugMug gallery and
-        // private mode is off, its background upload upgrades the link once it lands.
+        // copy right away so sharing is instant, then swap in the branded link when the
+        // share_code is available. SmugMug still uploads in the background for the gallery,
+        // but it does not replace a branded guest link.
         // A base64 fallback (bucket upload failed) is never shared — guests wait for a real
-        // https link (theirs or SmugMug's) instead of a photo packed into the link itself.
+        // https link instead of a photo packed into the link itself.
         const localShareUrl = overlayUrl || bucketUrl;
         const shareableLocalUrl = localShareUrl.startsWith('https') ? localShareUrl : null;
-        // Private sharing: guests get the short branded link (photo.funframephoto.com/<code>) instead of the
-        // raw storage address. Any problem (no code yet, lookup failed) keeps the normal link.
+        // Every event (public and private sharing): guests get photo.funframephoto.com/<code>
+        // instead of the raw storage address. Any problem (no code yet, lookup failed) keeps the normal link.
         let guestShareUrl = shareableLocalUrl;
         if (shareableLocalUrl && photoRecordId && shouldUseBrandedShareLink(event)) {
           const brandedUrl = buildBrandedShareUrl(await fetchEventPhotoShareCode(photoRecordId));
@@ -1237,10 +1239,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             })()
               .then((result) => {
                 console.log('✅ Uploaded generated to SmugMug:', result.imageUrl);
-                // Upgrade sharing to the SmugMug direct URL when private mode is off, so
-                // text/email/WhatsApp/QR deliver the SmugMug link (private mode keeps
-                // guests on the event-storage copy). Never share a non-https URL.
-                if (!isPrivateMode && isCurrentPhoto() && result.imageUrl.startsWith('https')) {
+                // Keep branded guest links (and private-sharing storage copies). Only a
+                // public event whose branded code could not be read may still upgrade a
+                // raw storage URL to SmugMug. Never share a non-https URL.
+                if (
+                  isCurrentPhoto() &&
+                  shouldReplaceShareUrlWithSmugmug(localShareUrlRef.current, result.imageUrl, event)
+                ) {
                   setShareUrl(result.imageUrl);
                   localShareUrlRef.current = result.imageUrl;
                 }
@@ -1500,6 +1505,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
       const localShareUrl = overlayStoredUrl || bucketUrl;
       const shareableLocalUrl = localShareUrl.startsWith('https') ? localShareUrl : null;
+      // Every event (public and private sharing): guests get photo.funframephoto.com/<code>.
       let guestShareUrl = shareableLocalUrl;
       if (shareableLocalUrl && photoRecordId && shouldUseBrandedShareLink(event)) {
         const brandedUrl = buildBrandedShareUrl(await fetchEventPhotoShareCode(photoRecordId));
@@ -1585,7 +1591,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             );
           })()
             .then((result) => {
-              if (!isPrivateMode && isCurrentPhoto() && result.imageUrl.startsWith('https')) {
+              if (
+                isCurrentPhoto() &&
+                shouldReplaceShareUrlWithSmugmug(localShareUrlRef.current, result.imageUrl, event)
+              ) {
                 setShareUrl(result.imageUrl);
                 localShareUrlRef.current = result.imageUrl;
               }
@@ -1894,7 +1903,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     };
 
     const ext = isStickerMode ? 'png' : 'jpg';
-    const filename = `${event.name.replace(/\s+/g, '_')}_${selectedPrompt?.name.replace(/\s+/g, '_')}_${Date.now()}.${ext}`;
+    let seqOrCode: number | string | null = null;
+    if (bucketPhotoId) {
+      const meta = await fetchEventPhotoShareMeta(bucketPhotoId);
+      seqOrCode = meta.photoSeq ?? meta.shareCode;
+    }
+    const filename = buildPrettyPhotoFilename(event.name, seqOrCode, ext);
 
     const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 
