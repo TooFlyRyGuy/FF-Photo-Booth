@@ -277,6 +277,11 @@ export interface Event {
   galleryEnabled?: boolean;
   showAccountPromo?: boolean;
   hideSkipStartOver?: boolean;
+  /**
+   * Kiosk capture: guests may upload or drop a pre-taken photo.
+   * Missing/undefined is treated as true (including before the DB column exists).
+   */
+  allowPhotoUpload?: boolean;
   /** Guest Regenerate: show a Regenerate button on the sharing screen (default false). */
   allowGuestRegenerate?: boolean;
   /** Guest Regenerate: max regenerations per guest photo, 1-10 (default 2). */

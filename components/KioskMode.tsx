@@ -80,6 +80,7 @@ import {
   normalizeUploadedPhoto,
   validateUploadedPhotoFile,
 } from '../lib/kioskPhotoUpload';
+import { isPhotoUploadAllowed } from '../lib/allowPhotoUpload';
 import {
   DEFAULT_FLASH_MODE,
   HARDWARE_FLASH_SETTLE_MS,
@@ -274,6 +275,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
   const hasPasscode = !!(event.kioskPasscode && event.kioskPasscode.trim().length > 0);
   const fullscreenEnabled = event.fullscreenEnabled === true;
+  const photoUploadAllowed = isPhotoUploadAllowed(event);
   const intentionalExitRef = useRef(false);
   // Staff tapped Exit Full Screen: don't auto re-enter fullscreen until they tap Full Screen again.
   const manualFullscreenExitRef = useRef(false);
@@ -813,6 +815,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   };
 
   const ingestUploadedPhoto = async (file: Blob | null | undefined) => {
+    if (!photoUploadAllowed) return;
     if (!file || uploadBusy || countdown !== null || takePhotoInFlightRef.current) return;
     const validation = validateUploadedPhotoFile(file);
     if (validation.ok !== true) {
@@ -841,6 +844,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const handleCameraDragEnter = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (!photoUploadAllowed) return;
     dragDepthRef.current += 1;
     if (dataTransferHasFiles(e.dataTransfer.types)) setDropActive(true);
   };
@@ -848,12 +852,14 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const handleCameraDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (!photoUploadAllowed) return;
     e.dataTransfer.dropEffect = 'copy';
   };
 
   const handleCameraDragLeave = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (!photoUploadAllowed) return;
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
     if (dragDepthRef.current === 0) setDropActive(false);
   };
@@ -863,6 +869,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     e.stopPropagation();
     dragDepthRef.current = 0;
     setDropActive(false);
+    if (!photoUploadAllowed) return;
     let file: File | null = null;
     const dropped = e.dataTransfer.files;
     for (let i = 0; i < dropped.length; i++) {
@@ -3735,6 +3742,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           className={`absolute inset-0 h-full w-full object-cover ${facingMode === 'user' ? 'transform -scale-x-100' : ''}`}
         />
         <canvas ref={canvasRef} className="hidden" />
+        {photoUploadAllowed && (
         <input
           ref={fileInputRef}
           type="file"
@@ -3742,6 +3750,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           className="hidden"
           onChange={handleUploadPhotoInput}
         />
+        )}
 
         {screenFlashVisible && (
           <div
@@ -3755,7 +3764,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           />
         )}
 
-        {dropActive && (
+        {dropActive && photoUploadAllowed && (
           <div
             data-no-capture
             className="absolute inset-0 z-[60] flex items-center justify-center bg-black/55 border-4 border-dashed border-white"
@@ -3794,7 +3803,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         {cameraError && !countdown && (
           <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/60 p-6 pointer-events-none gap-3">
             <p className="text-white text-center text-lg md:text-2xl font-semibold">{t('kiosk.cameraAccessDenied')}</p>
-            <p className="text-white/90 text-center text-sm md:text-lg font-medium">{t('kiosk.uploadPhotoInstead')}</p>
+            {photoUploadAllowed && (
+              <p className="text-white/90 text-center text-sm md:text-lg font-medium">{t('kiosk.uploadPhotoInstead')}</p>
+            )}
           </div>
         )}
 
@@ -3877,6 +3888,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                boxShadow: `0 0 30px ${colors.primary}80`,
              }}
            />
+           {photoUploadAllowed && (
            <button
              type="button"
              onClick={() => fileInputRef.current?.click()}
@@ -3887,6 +3899,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
              <Upload className="w-4 h-4 md:w-5 md:h-5" />
              <span>{t('kiosk.uploadPhoto')}</span>
            </button>
+           )}
           </div>
         </div>
       </div>
