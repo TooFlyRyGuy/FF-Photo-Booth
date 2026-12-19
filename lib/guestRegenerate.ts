@@ -67,15 +67,104 @@ export interface GuestShareState {
   downloaded?: boolean;
   printStarted?: boolean;
   qrOpened?: boolean;
+  /**
+   * When Guest Regenerate is on, a queued SMS/email waits for Approve & Send.
+   * That held queue is not a share yet, so Regenerate stays available.
+   */
+  queuedHeldForApproval?: boolean;
 }
 
 /** True once the guest has shared, downloaded, printed, or opened the QR code for this photo. */
 export function guestHasSharedPhoto(state: GuestShareState): boolean {
+  const queuedCountsAsShared = state.queuedHeldForApproval !== true;
   return Boolean(
     state.smsSent || state.emailSent || state.whatsappSent ||
-    state.smsQueued || state.emailQueued ||
+    (queuedCountsAsShared && (state.smsQueued || state.emailQueued)) ||
     state.downloaded || state.printStarted || state.qrOpened
   );
+}
+
+/** Hold a processing-screen queue for Approve & Send only when Guest Regenerate is enabled. */
+export function shouldHoldQueuedSendForApproval(allowGuestRegenerate: boolean | null | undefined): boolean {
+  return allowGuestRegenerate === true;
+}
+
+/** Non-regenerate events keep the existing instant auto-send as soon as the photo is ready. */
+export function shouldAutoSendQueuedWhenPhotoReady(allowGuestRegenerate: boolean | null | undefined): boolean {
+  return !shouldHoldQueuedSendForApproval(allowGuestRegenerate);
+}
+
+export interface HeldQueuedSendInput {
+  allowGuestRegenerate?: boolean | null;
+  smsQueued?: boolean;
+  emailQueued?: boolean;
+  smsSent?: boolean;
+  emailSent?: boolean;
+  phone?: string;
+  email?: string;
+}
+
+/** True when a queued phone and/or email is waiting for the guest to approve the send. */
+export function hasHeldQueuedSend(input: HeldQueuedSendInput): boolean {
+  if (!shouldHoldQueuedSendForApproval(input.allowGuestRegenerate)) return false;
+  const smsHeld = !!input.smsQueued && !input.smsSent && (input.phone === undefined || input.phone.length >= 10);
+  const emailHeld = !!input.emailQueued && !input.emailSent && (input.email === undefined || input.email.trim().length > 0);
+  return smsHeld || emailHeld;
+}
+
+/** Approve & Send stays available after the last regeneration, until the held send actually goes out. */
+export function canShowApproveAndSend(input: HeldQueuedSendInput & {
+  view: string;
+  regenerateInFlight?: boolean;
+}): boolean {
+  if (input.view !== 'result') return false;
+  if (input.regenerateInFlight) return false;
+  return hasHeldQueuedSend(input);
+}
+
+/** Keep the guest's queued phone/email across a regeneration so they do not have to re-type it. */
+export function heldQueuedContactsAfterRegenerate(input: {
+  smsQueued: boolean;
+  emailQueued: boolean;
+  phone: string;
+  email: string;
+}): { smsQueued: boolean; emailQueued: boolean; phone: string; email: string } {
+  return {
+    smsQueued: input.smsQueued,
+    emailQueued: input.emailQueued,
+    phone: input.phone,
+    email: input.email,
+  };
+}
+
+export interface HeldSendTimeoutInput {
+  allowGuestRegenerate?: boolean | null;
+  hasHeldQueuedSend: boolean;
+  regenerateInFlight: boolean;
+  sendInFlight?: boolean;
+  alreadyDispatched?: boolean;
+  timeoutFired: boolean;
+}
+
+/**
+ * Sharing-screen timeout should dispatch a held SMS/email once, after any in-flight
+ * regeneration settles, and never again after Approve & Send already started the send.
+ */
+export function shouldDispatchHeldSendOnTimeout(input: HeldSendTimeoutInput): boolean {
+  if (!input.timeoutFired) return false;
+  if (!shouldHoldQueuedSendForApproval(input.allowGuestRegenerate)) return false;
+  if (!input.hasHeldQueuedSend) return false;
+  if (input.regenerateInFlight) return false;
+  if (input.sendInFlight || input.alreadyDispatched) return false;
+  return true;
+}
+
+/** If timeout fired during regeneration, wait until it settles before sending or resetting. */
+export function shouldDeferTimeoutUntilRegenerateSettles(input: {
+  timeoutFired: boolean;
+  regenerateInFlight: boolean;
+}): boolean {
+  return input.timeoutFired && input.regenerateInFlight;
 }
 
 export function regenerationsLeft(settings: Partial<GuestRegenerateSettings>, regenerationsUsed: number): number {

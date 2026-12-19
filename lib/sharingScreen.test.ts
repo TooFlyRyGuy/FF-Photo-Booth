@@ -181,6 +181,12 @@ test('countdown pauses on the sharing screen while a phone or email is typed but
   assert.equal(sharingCountdownShouldTick({ ...ready, view: 'delivery', contactTyped: true }), true);
 });
 
+test('countdown pauses while a guest photo is regenerating', () => {
+  const ready = { view: 'result', sharingScreenTimeout: 30, shareUrl: 'https://example.com/p' };
+  assert.equal(sharingCountdownShouldTick({ ...ready, regenerateInFlight: true }), false);
+  assert.equal(sharingCountdownShouldTick({ ...ready, regenerateInFlight: false }), true);
+});
+
 test('kiosk restarts the countdown after a download and offers Full Screen next to Exit Kiosk', () => {
   const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
   const dl = kiosk.indexOf('const handleDownload = async () => {');
@@ -188,7 +194,7 @@ test('kiosk restarts the countdown after a download and offers Full Screen next 
   const body = kiosk.slice(dl, kiosk.indexOf('\n  };', dl));
   assert.equal((body.match(/markDownloaded\(\);/g) || []).length, 4);
   assert.match(body, /setPhotoDownloaded\(true\);\s*bumpShareActivity\(\);/);
-  assert.match(kiosk, /contactTyped: !!\(phoneNumber\.trim\(\) \|\| emailAddress\.trim\(\)\)/);
+  assert.match(kiosk, /contactTyped: !heldQueuedSend && !!\(phoneNumber\.trim\(\) \|\| emailAddress\.trim\(\)\)/);
   assert.equal((kiosk.match(/\{renderKioskCornerControls\(/g) || []).length, 7);
   assert.match(kiosk, /manualFullscreenExitRef\.current\) \{/);
 });
