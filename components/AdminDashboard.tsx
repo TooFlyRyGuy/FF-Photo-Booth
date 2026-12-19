@@ -7,10 +7,13 @@ import { getUserProfile, getUserSettings, getUserCredits, updateUserSettings, up
 import { DEFAULT_SHARING_TIMEOUT_SECONDS, MAX_SHARING_TIMEOUT_SECONDS, MIN_SHARING_TIMEOUT_SECONDS, hasSharingTimeout, normalizeSharingTimeoutInput, sharingTimeoutSeconds } from '../lib/sharingScreen';
 import { normalizeOverlayMode, PromptOverlayMode } from '../lib/overlayResolve';
 import { EVENT_IMAGE_FIELDS, EventImageKey, generateEventId } from '../lib/eventAssets';
-import { mergeSavedEventIntoList } from '../lib/eventList';
+import { mergeSavedEventIntoList, sortEventsByDate, EventDateSort } from '../lib/eventList';
+import { DEFAULT_MAX_GUEST_REGENERATIONS, MAX_GUEST_REGENERATIONS, MIN_GUEST_REGENERATIONS, clampMaxGuestRegenerations } from '../lib/guestRegenerate';
 import { uploadEventImageFile } from '../services/eventAssets';
+import { preserveHideFullscreenButton, readHideFullscreenButton, setHideFullscreenButton } from '../lib/guestTheme';
+import { DEFAULT_SMS_MESSAGE } from '../lib/smsMessage';
 import { UserProfile, UserSettings, GlobalSettings, UserCredits, Event, Prompt, ConcurrentEventLimit, EventAccessCode } from '../types';
-import { Loader2, LayoutDashboard, Calendar, Settings as SettingsIcon, LogOut, Zap, Camera, MessageSquare, Plus, Save, Send, X, Image as ImageIcon, Upload, Check, Link2, ExternalLink, ChartBar as BarChart3, Trash2, Pencil, CreditCard, Menu, ChevronLeft, ChevronRight, BookImage, GripVertical, RefreshCw, Images, Users, DollarSign, Search, User as UserIcon, Package, Printer, CircleUser as UserCircle, Copy, Crown, Ticket, Circle as HelpCircle, Smartphone, RotateCcw, QrCode, Download, Clock, MonitorPlay, AlertCircle, FileText } from 'lucide-react';
+import { Loader2, LayoutDashboard, Calendar, Settings as SettingsIcon, LogOut, Zap, Camera, MessageSquare, Plus, Save, Send, X, Image as ImageIcon, Upload, Check, Link2, ExternalLink, ChartBar as BarChart3, Trash2, Pencil, CreditCard, Menu, ChevronLeft, ChevronRight, BookImage, GripVertical, RefreshCw, Images, Users, DollarSign, Search, User as UserIcon, Package, Printer, CircleUser as UserCircle, Copy, Crown, Ticket, Circle as HelpCircle, Smartphone, RotateCcw, QrCode, Download, Clock, MonitorPlay, AlertCircle, FileText, ShieldAlert } from 'lucide-react';
 import Settings from './Settings';
 import EventAnalytics from './EventAnalytics';
 import SubscriptionManager from './SubscriptionManager';
@@ -37,6 +40,7 @@ import JSZip from 'jszip';
 import { jsPDF } from 'jspdf';
 import { COMMON_TIMEZONES, detectUserTimezone, getTimezoneAbbreviation, formatTimeInTimezone } from '../services/timezoneService';
 import LanguageModal from './LanguageModal';
+import { GuestThemeEditor } from './GuestThemeEditor';
 import { Globe } from 'lucide-react';
 
 interface AdminProps {
@@ -99,6 +103,8 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
   const [userCredits, setUserCredits] = useState<UserCredits | null>(null);
   const [events, setEvents] = useState<Event[]>([]);
   const [activeTab, setActiveTab] = useState<Tab>('dashboard');
+  // Set when an event saved but its SmugMug gallery could not be created (shown in the editor and events list).
+  const [smugmugGalleryWarning, setSmugmugGalleryWarning] = useState<{ eventId: string; eventName: string; message: string } | null>(null);
   const [showSubscriptionModal, setShowSubscriptionModal] = useState(false);
   const [dashboardStats, setDashboardStats] = useState<DashboardStats>({ totalImages: 0, totalSms: 0, totalEvents: 0, activeEvents: 0 });
   const [chartData, setChartData] = useState<ChartDataPoint[]>([]);
@@ -148,6 +154,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [showGenerationModal, setShowGenerationModal] = useState(false);
   const [showInactiveEvents, setShowInactiveEvents] = useState(false);
+  const [eventDateSort, setEventDateSort] = useState<EventDateSort>('newest');
   const [concurrentEventLimit, setConcurrentEventLimit] = useState<ConcurrentEventLimit | null>(null);
   const [eventTimezone, setEventTimezone] = useState<string>('');
   const [isStartTimeLocked, setIsStartTimeLocked] = useState(false);
@@ -715,6 +722,8 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       galleryEnabled: false,
       showAccountPromo: true,
       smsEnabled: true,
+      // Save the new default explicitly so the old Postgres column default is never used.
+      smsMessage: DEFAULT_SMS_MESSAGE,
       whatsappEnabled: false,
       emailEnabled: false,
       emailSubject: '',
@@ -731,6 +740,9 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       timezone: defaultTz,
       sharingScreenTimeout: 30,
       hideSkipStartOver: false,
+      allowGuestRegenerate: false,
+      maxGuestRegenerations: DEFAULT_MAX_GUEST_REGENERATIONS,
+      hideRegenerateAfterShare: true,
       // New events default to Latest (Nano Banana 3).
       geminiModel: 'latest',
     });
@@ -848,7 +860,21 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
         getUserCredits().then(setUserCredits).catch((err) => console.error('Failed to refresh credits:', err));
       }
       await loadConcurrentEventLimit();
-      setActiveTab('events');
+      if (saved.smugmugGalleryWarning) {
+        // The event itself is saved. Stay in the editor and show why the SmugMug gallery is missing.
+        setSmugmugGalleryWarning({ eventId: saved.id, eventName: saved.name, message: saved.smugmugGalleryWarning });
+        setEditingEvent((prev) => ({
+          ...prev,
+          id: saved.id,
+          smugmugGalleryKey: saved.smugmugGalleryKey || prev.smugmugGalleryKey,
+          smugmugGalleryUrl: saved.smugmugGalleryUrl || prev.smugmugGalleryUrl,
+        }));
+        if (isNewEvent) setActiveTab('edit_event');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        setSmugmugGalleryWarning(null);
+        setActiveTab('events');
+      }
     } catch (error: any) {
       alert(`Failed to save event: ${error.message}`);
       console.error('Save event error:', error);
@@ -898,6 +924,8 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
     try {
       const newEvent = await duplicateEvent(event.id);
       await loadData();
+      const galleryWarning = (newEvent as Event & { smugmugGalleryWarning?: string | null }).smugmugGalleryWarning;
+      setSmugmugGalleryWarning(galleryWarning ? { eventId: newEvent.id, eventName: newEvent.name, message: galleryWarning } : null);
       alert(`Event duplicated successfully! New kiosk code: ${newEvent.passcode}`);
     } catch (error: any) {
       alert(`Failed to duplicate event: ${error.message}`);
@@ -1495,6 +1523,24 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
               </LoadingButton>
             </header>
 
+            {smugmugGalleryWarning && (
+              <div role="alert" className="bg-amber-50 border-2 border-amber-400 rounded-xl p-4 flex items-start gap-3">
+                <ShieldAlert className="text-amber-600 flex-shrink-0 mt-0.5" size={22} />
+                <div className="flex-1">
+                  <p className="text-sm font-bold text-amber-900">SmugMug gallery not created for "{smugmugGalleryWarning.eventName}"</p>
+                  <p className="text-sm text-amber-800 mt-1">{smugmugGalleryWarning.message}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSmugmugGalleryWarning(null)}
+                  className="text-amber-700 hover:text-amber-900 text-sm font-medium"
+                  aria-label="Dismiss SmugMug warning"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
             <div className="relative mb-6">
               <Search className="absolute left-4 top-1/2 transform -translate-y-1/2 text-slate-400" size={20} />
               <input
@@ -1507,10 +1553,10 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
             </div>
 
             {(() => {
-              const activeEvents = filteredEvents.filter(event => {
+              const activeEvents = sortEventsByDate<Event>(filteredEvents.filter(event => {
                 const status = getEventStatus(event);
                 return status.status === 'active' || status.status === 'upcoming';
-              });
+              }), eventDateSort);
               const inactiveEvents = filteredEvents.filter(event => {
                 const status = getEventStatus(event);
                 return status.status === 'ended';
@@ -1518,15 +1564,36 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
 
               return (
                 <>
-                  <div className="grid gap-4 md:gap-6">
-                    {activeEvents.map(event => (
+                  {activeEvents.length > 1 && (
+                    <div className="flex justify-end items-center gap-2 mb-2 text-sm text-slate-600">
+                      <label htmlFor="event-date-sort">Sort by date</label>
+                      <select
+                        id="event-date-sort"
+                        value={eventDateSort}
+                        onChange={(e) => setEventDateSort(e.target.value as EventDateSort)}
+                        className="border-2 border-slate-300 rounded-lg px-2 py-1 bg-white focus:outline-none focus:border-green-700"
+                      >
+                        <option value="newest">Newest first</option>
+                        <option value="oldest">Oldest first</option>
+                      </select>
+                    </div>
+                  )}
+                  <div className="grid gap-2 md:gap-3">
+                    {activeEvents.map((event, index) => (
+                <React.Fragment key={event.id}>
+                {event.date !== activeEvents[index - 1]?.date && (
+                  <div className={`flex items-center gap-2 px-1 text-xs font-semibold uppercase tracking-wide text-slate-500 ${index > 0 ? 'mt-2' : ''}`}>
+                    <Calendar size={12} />
+                    <span>{event.date ? new Date(event.date + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) : 'No date'}</span>
+                  </div>
+                )}
                 <div key={event.id} className="bg-white rounded-xl border-2 border-slate-300 overflow-hidden group hover:border-green-700/50 hover:shadow-lg transition-all">
-                  <div className="p-4 sm:p-6">
+                  <div className="px-3 py-2.5 sm:px-4 sm:py-3">
                     <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-start gap-3 mb-2">
+                        <div className="flex items-start gap-3">
                           <div className="flex-1 min-w-0">
-                            <h3 className="text-lg sm:text-xl font-bold text-black truncate">
+                            <h3 className="text-base sm:text-lg font-bold text-black truncate">
                               {event.name}
                             </h3>
                             <div className="flex flex-wrap items-center gap-2 mt-1">
@@ -1541,12 +1608,13 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                               <span className="text-slate-600 text-sm">{event.city}</span>
                               <span className="text-slate-400">•</span>
                               <span className="text-slate-600 text-sm">{event.date}</span>
-                            </div>
-                            <div className="mt-2">
+                              <span className="text-slate-400">•</span>
                               <EventTimeClock timezone={event.timezone || 'UTC'} />
+                              <span className="text-slate-400">•</span>
+                              <span className="text-slate-500 text-xs font-mono truncate">/?kiosk={event.passcode}</span>
                             </div>
                             {isAdmin && event.userEmail && (
-                              <div className="flex items-center gap-2 mt-2 text-xs text-slate-600 bg-slate-50 px-2 py-1 rounded">
+                              <div className="flex items-center gap-2 mt-1 text-xs text-slate-600">
                                 <UserIcon size={12} />
                                 <span className="font-medium">{event.userName}</span>
                                 <span className="text-slate-400">({event.userEmail})</span>
@@ -1554,26 +1622,22 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                             )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 text-slate-500 text-xs mt-3 bg-slate-50 px-3 py-2 rounded-lg">
-                          <ExternalLink size={14} className="flex-shrink-0" />
-                          <span className="font-mono truncate">/?kiosk={event.passcode}</span>
-                        </div>
                       </div>
                     </div>
                   </div>
 
-                  <div className="border-t-2 border-slate-200 bg-slate-50 p-3 sm:p-4">
+                  <div className="border-t border-slate-200 bg-slate-50 px-3 py-2">
                     <div className="flex flex-wrap gap-2">
                       <LoadingButton
                         onClick={() => handleLaunchKiosk(event)} loadingText="Launching…"
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg bg-green-700 hover:bg-green-800 text-white text-sm font-semibold shadow-md shadow-green-900/20 transition-all flex items-center justify-center gap-2"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg bg-green-700 hover:bg-green-800 text-white text-sm font-semibold shadow-md shadow-green-900/20 transition-all flex items-center justify-center gap-2"
                       >
                         <Camera size={16} /> Launch Kiosk
                       </LoadingButton>
 
                       <button
                         onClick={() => launchSlideshow(event)}
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-semibold shadow-md shadow-slate-900/20 transition-all flex items-center justify-center gap-2"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-semibold shadow-md shadow-slate-900/20 transition-all flex items-center justify-center gap-2"
                         title="Launch slideshow in autoplay mode"
                       >
                         <MonitorPlay size={16} /> <span className="hidden sm:inline">Slideshow</span>
@@ -1584,7 +1648,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                           href={event.smugmugGalleryUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-blue-600 bg-blue-50 text-blue-700 hover:bg-blue-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                          className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border-2 border-blue-600 bg-blue-50 text-blue-700 hover:bg-blue-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
                         >
                           <Images size={16} /> View Gallery
                         </a>
@@ -1592,21 +1656,21 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
 
                       <button
                         onClick={() => handleViewAnalytics(event)}
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-green-700 text-green-800 hover:bg-green-700/10 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border-2 border-green-700 text-green-800 hover:bg-green-700/10 text-sm font-medium transition-all flex items-center justify-center gap-2"
                       >
                         <BarChart3 size={16} /> Analytics
                       </button>
 
                       <button
                         onClick={() => copyKioskLink(event)}
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border-2 border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
                       >
                         <Link2 size={16} /> <span className="hidden sm:inline">Copy Link</span>
                       </button>
 
                       <button
                         onClick={() => event.qrAccessEnabled ? openQrAccessModal(event) : printQRCode(event)}
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border-2 border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
                         title="Print QR Code"
                       >
                         <Printer size={16} /> <span className="hidden sm:inline">Print QR</span>
@@ -1614,14 +1678,14 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
 
                       <LoadingButton
                         onClick={() => handleEditEvent(event)} loadingText={<span className="hidden sm:inline">Loading…</span>}
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border-2 border-slate-300 text-slate-700 hover:bg-slate-100 text-sm font-medium transition-all flex items-center justify-center gap-2"
                       >
                         <Pencil size={16} /> <span className="hidden sm:inline">Edit</span>
                       </LoadingButton>
 
                       <LoadingButton
                         onClick={() => handleDuplicateEvent(event)} loadingText={<span className="hidden sm:inline">Duplicating…</span>}
-                        className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-blue-600 text-blue-600 hover:bg-blue-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                        className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border-2 border-blue-600 text-blue-600 hover:bg-blue-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
                         title="Duplicate event"
                       >
                         <Copy size={16} /> <span className="hidden sm:inline">Duplicate</span>
@@ -1630,7 +1694,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                       {userProfile?.role === 'admin' && (
                         <LoadingButton
                           onClick={() => openAccessModal(event)} loadingText={<span className="hidden sm:inline">Loading…</span>}
-                          className="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg border-2 border-green-700 text-green-700 hover:bg-green-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                          className="flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border-2 border-green-700 text-green-700 hover:bg-green-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
                           title="Manage access"
                         >
                           <UserIcon size={16} /> <span className="hidden sm:inline">Access</span>
@@ -1639,7 +1703,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
 
                       <LoadingButton
                         onClick={() => handleDeleteEvent(event)} loadingText={<span className="sr-only">Deleting…</span>}
-                        className="px-4 py-2.5 rounded-lg border-2 border-red-600 text-red-600 hover:bg-red-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
+                        className="px-3 py-1.5 rounded-lg border-2 border-red-600 text-red-600 hover:bg-red-50 text-sm font-medium transition-all flex items-center justify-center gap-2"
                         title="Delete event"
                       >
                         <Trash2 size={16} />
@@ -1647,6 +1711,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                     </div>
                   </div>
                 </div>
+                </React.Fragment>
                     ))}
                   </div>
 
@@ -1812,8 +1877,26 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
               <button onClick={() => setActiveTab('events')} className="text-slate-600 hover:text-black flex items-center gap-2 text-sm whitespace-nowrap">
                 &larr; Back to Events
               </button>
-              <h2 className="text-2xl font-bold text-black">{activeTab === 'create_event' ? 'Create New Event' : 'Edit Event'}</h2>
+              <h2 className="text-2xl font-bold text-black min-w-0 break-words">{activeTab === 'create_event' ? 'Create New Event' : (editingEvent.name?.trim() || 'Edit Event')}</h2>
             </header>
+
+            {smugmugGalleryWarning && smugmugGalleryWarning.eventId === editingEvent.id && (
+              <div role="alert" className="bg-amber-50 border-2 border-amber-400 rounded-xl p-4 mb-4 flex items-start gap-3">
+                <ShieldAlert className="text-amber-600 flex-shrink-0 mt-0.5" size={22} />
+                <div className="flex-1">
+                  <p className="text-sm font-bold text-amber-900">SmugMug gallery not created</p>
+                  <p className="text-sm text-amber-800 mt-1">{smugmugGalleryWarning.message}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSmugmugGalleryWarning(null)}
+                  className="text-amber-700 hover:text-amber-900 text-sm font-medium"
+                  aria-label="Dismiss SmugMug warning"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
 
             {/* Event Creation Date Display */}
             {activeTab === 'create_event' && (
@@ -2268,11 +2351,12 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                   <div className="pt-4 border-t border-slate-200">
                     <label className="block text-sm font-medium text-slate-700 mb-1">Enabled modes</label>
                     <p className="text-xs text-slate-500 mb-2">
-                      Choose which capture modes guests can select at the kiosk. If only one mode is enabled, the mode selection screen is skipped. Sticker mode produces transparent PNG files with no background. Video mode is coming soon.
+                      Choose which capture modes guests can select at the kiosk. If only one mode is enabled, the mode selection screen is skipped. AI Photo is the AI-styled photo mode (previously called Photo). Regular Photo saves the guest's camera photo with the event overlay, with no AI and no credits. Sticker mode produces transparent PNG files with no background. Video mode is coming soon.
                     </p>
                     <div className="flex flex-wrap gap-4">
                       {[
-                        { key: 'photo', label: 'Photo' },
+                        { key: 'photo', label: 'AI Photo' },
+                        { key: 'regular_photo', label: 'Regular Photo (no AI)' },
                         { key: 'sticker', label: 'Sticker' },
                         { key: 'card', label: 'Trading card' },
                         { key: 'video', label: 'Video (coming soon)' },
@@ -2574,6 +2658,16 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                   </div>
                 </div>
 
+                {/* Brandable Guest Experience (GuestThemeEditor) */}
+                <GuestThemeEditor
+                  eventId={editingEvent.id || ''}
+                  eventName={editingEvent.name || ''}
+                  value={editingEvent.guestTheme}
+                  otherEvents={events}
+                  enabledModes={editingEvent.enabledModes}
+                  onChange={(next) => setEditingEvent({ ...editingEvent, guestTheme: preserveHideFullscreenButton(next, editingEvent.guestTheme) })}
+                />
+
                 {/* Language Settings */}
                 <div className="pt-6 border-t-2 border-slate-200">
                   <div className="flex items-center justify-between gap-3">
@@ -2643,6 +2737,26 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                         <span className="text-black font-medium">Enable automatic fullscreen</span>
                         <p className="text-xs text-slate-500 mt-0.5">
                           When enabled, the kiosk enters fullscreen automatically when launched and re-enters if a guest exits. The fullscreen toggle is hidden from guests — this is an admin-only setting.
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div className="pt-2">
+                    <label className="flex items-center gap-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={readHideFullscreenButton(editingEvent.guestTheme)}
+                        onChange={(e) => setEditingEvent({
+                          ...editingEvent,
+                          guestTheme: setHideFullscreenButton(editingEvent.guestTheme, e.target.checked),
+                        })}
+                        className="w-5 h-5 rounded border-slate-300 bg-slate-50 text-green-700 focus:ring-2 focus:ring-green-700"
+                      />
+                      <div>
+                        <span className="text-black font-medium">Hide fullscreen button on kiosk</span>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Hide the fullscreen button from guests on the kiosk screen. The button also hides automatically whenever automatic fullscreen is enabled or the kiosk is already in fullscreen.
                         </p>
                       </div>
                     </label>
@@ -2931,6 +3045,61 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                   </div>
 
                   <div className="pt-4 border-t border-slate-200">
+                    <label className="flex items-center gap-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editingEvent.allowGuestRegenerate === true}
+                        onChange={(e) => setEditingEvent({...editingEvent, allowGuestRegenerate: e.target.checked})}
+                        className="w-5 h-5 rounded border-slate-300 bg-slate-50 text-green-700 focus:ring-2 focus:ring-green-700"
+                      />
+                      <span className="text-black">Allow guest photo regeneration</span>
+                    </label>
+                    <p className="text-xs text-slate-500 ml-8">
+                      When enabled, guests see a "Regenerate" button on the sharing screen. It re-runs the AI on the same photo and style, and each regeneration uses credits like a normal generation.
+                    </p>
+                    {editingEvent.allowGuestRegenerate === true && (
+                      <div className="ml-8 mt-3 space-y-3">
+                        <div>
+                          <label className="block text-sm font-medium text-slate-700 mb-1">Max regenerations per guest</label>
+                          <input
+                            type="number"
+                            min={MIN_GUEST_REGENERATIONS}
+                            max={MAX_GUEST_REGENERATIONS}
+                            value={editingEvent.maxGuestRegenerations ?? DEFAULT_MAX_GUEST_REGENERATIONS}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setEditingEvent({
+                                ...editingEvent,
+                                maxGuestRegenerations: raw === '' ? undefined : clampMaxGuestRegenerations(raw),
+                              });
+                            }}
+                            onBlur={() => setEditingEvent({
+                              ...editingEvent,
+                              maxGuestRegenerations: clampMaxGuestRegenerations(editingEvent.maxGuestRegenerations),
+                            })}
+                            className="w-24 bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-black focus:ring-2 focus:ring-green-700 focus:border-transparent"
+                          />
+                          <p className="text-xs text-slate-500 mt-1">Between 1 and 10. Default 2.</p>
+                        </div>
+                        <div>
+                          <label className="flex items-center gap-3 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editingEvent.hideRegenerateAfterShare !== false}
+                              onChange={(e) => setEditingEvent({...editingEvent, hideRegenerateAfterShare: e.target.checked})}
+                              className="w-5 h-5 rounded border-slate-300 bg-slate-50 text-green-700 focus:ring-2 focus:ring-green-700"
+                            />
+                            <span className="text-black">Hide Regenerate after guest shares</span>
+                          </label>
+                          <p className="text-xs text-slate-500 ml-8">
+                            When enabled, the Regenerate button disappears once the guest texts, emails, downloads, prints, or opens the QR code for their photo.
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pt-4 border-t border-slate-200">
                     <label className="block text-sm font-medium text-slate-700 mb-1">Sharing screen timeout</label>
                     <p className="text-xs text-slate-500 mb-2">
                       How long the sharing/delivery screen stays visible before the kiosk automatically returns to the start screen. Set between 5 and 120 seconds, or choose No timeout.
@@ -3079,10 +3248,10 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                       <div className="ml-8 pt-2 border-l-2 border-slate-200 pl-4 space-y-2">
                         <label className="text-sm font-medium text-slate-700">SMS Message Template</label>
                         <textarea
-                          value={editingEvent.smsMessage || "Here's your AI-generated photo from {event_name}! {image_url}"}
+                          value={editingEvent.smsMessage ?? DEFAULT_SMS_MESSAGE}
                           onChange={(e) => setEditingEvent({...editingEvent, smsMessage: e.target.value})}
                           rows={3}
-                          placeholder="Here's your AI-generated photo from {event_name}! {image_url}"
+                          placeholder={DEFAULT_SMS_MESSAGE}
                           className="w-full bg-slate-50 border-2 border-slate-300 rounded-lg px-4 py-2 text-black focus:ring-2 focus:ring-green-700 focus:outline-none resize-none"
                         />
                         <p className="text-xs text-slate-500">

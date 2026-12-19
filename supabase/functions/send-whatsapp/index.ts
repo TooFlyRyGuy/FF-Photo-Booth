@@ -50,7 +50,7 @@ Deno.serve(async (req: Request) => {
       throw new Error('Twilio is not configured for WhatsApp');
     }
 
-    let messageTemplate = "Here's your AI-generated photo from {event_name}! {image_url}";
+    let messageTemplate = "Thanks for having fun with Fun Frame Photo at {event_name}! Here's your photo: {image_url}";
     let eventName = 'your event';
 
     if (eventId) {

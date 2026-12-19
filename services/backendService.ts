@@ -4,8 +4,12 @@ import { eventPhotoEmailImageUrl } from '../lib/smugmugImage';
 import { addHours } from './timezoneService';
 import { buildEventPromptRows, promptOverlayFieldsFromRow } from '../lib/overlayResolve';
 import { eventPrintColumns, isMissingPrintSchema, readEventPrintSettings } from '../lib/printStation';
+import { GUEST_REGENERATE_COLUMNS, guestRegenerateColumns, readGuestRegenerateSettings } from '../lib/guestRegenerate';
+import { GUEST_THEME_COLUMN, guestThemeColumnPayload, readGuestThemeFromRow } from '../lib/guestTheme';
 import { EVENT_IMAGE_COLUMNS, EVENT_IMAGE_FIELDS, EVENT_IMAGE_KEYS, EventImageValues, changedEventImageKeys, generateEventId, isInlineImage, pickEventImages } from '../lib/eventAssets';
 import { hostInlineEventImage } from './eventAssets';
+import { ensureSmugMugGalleryForEvent } from '../lib/smugmugAutoGallery';
+import { smsMessageOrDefault } from '../lib/smsMessage';
 import {
   aggregateDocumentedChartData,
   aggregateDocumentedEventAnalytics,
@@ -88,6 +92,8 @@ const EVENT_SETTINGS_COLUMNS = [
   'credit_limit', 'credits_used', 'unlimited_credits',
   'print_enabled', 'print_paper_size', 'print_cut', 'print_delivery', 'print_max_copies', 'print_event_limit',
   'card_sheet_media',
+  ...GUEST_REGENERATE_COLUMNS,
+  GUEST_THEME_COLUMN,
 ];
 const EVENT_IMAGE_COLUMN_LIST = Object.values(EVENT_IMAGE_COLUMNS);
 const EVENT_FULL_COLUMNS = [...EVENT_SETTINGS_COLUMNS, ...EVENT_IMAGE_COLUMN_LIST].join(', ');
@@ -658,10 +664,17 @@ export const getEvents = async (skipCache: boolean = false, includePrompts: bool
     accessibleEventIds = new Set((accessData || []).map(a => a.event_id));
   }
 
-  const { data: eventsData, error } = await supabase
+  let { data: eventsData, error }: { data: any[] | null; error: any } = await supabase
     .from('events')
-    .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, hide_skip_start_over, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, enabled_modes, credit_limit, credits_used')
+    .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, hide_skip_start_over, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, enabled_modes, credit_limit, credits_used, guest_theme')
     .order('event_date', { ascending: false });
+  if (error && isMissingColumnError(error) && /guest_theme/i.test(error.message || '')) {
+    // Older database without the guest_theme column: load the list without it.
+    ({ data: eventsData, error } = await supabase
+      .from('events')
+      .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, hide_skip_start_over, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, enabled_modes, credit_limit, credits_used')
+      .order('event_date', { ascending: false }));
+  }
 
   if (error) {
     console.error('Failed to fetch events:', error);
@@ -790,6 +803,7 @@ export const getEvents = async (skipCache: boolean = false, includePrompts: bool
       creditLimit: (event as any).credit_limit ?? null,
       creditsUsed: (event as any).credits_used ?? 0,
       unlimitedCredits: (event as any).unlimited_credits === true,
+      guestTheme: readGuestThemeFromRow(event as any),
     });
   }
 
@@ -882,6 +896,8 @@ const mapEventDataToEvent = (eventData: any, prompts: Prompt[] = []): Event => {
     creditsUsed: eventData.credits_used ?? 0,
     unlimitedCredits: eventData.unlimited_credits === true,
     ...readEventPrintSettings(eventData),
+    ...readGuestRegenerateSettings(eventData),
+    guestTheme: readGuestThemeFromRow(eventData),
   };
 };
 
@@ -1062,7 +1078,33 @@ export const getPromptById = async (promptId: string): Promise<Prompt> => {
  * - Nothing is re-read afterwards. The returned event is the one passed in (plus the new id / hosted URLs).
  * `options.newEventId` lets the editor upload images under the id a new event will get.
  */
-export const saveEvent = async (event: Event, options: { newEventId?: string; writeUnlimitedCredits?: boolean } = {}): Promise<Event> => {
+/** Remove the Guest Regenerate columns from a save payload. Returns true if any were present. */
+/** Remove the guest_theme column from a save payload if not yet in the database. */
+const dropGuestThemeColumn = (eventData: Record<string, any>): boolean => {
+  if (GUEST_THEME_COLUMN in eventData) {
+    delete eventData[GUEST_THEME_COLUMN];
+    console.warn('guest_theme column is not in the database yet; saving the event without it.');
+    return true;
+  }
+  return false;
+};
+
+const dropGuestRegenerateColumns = (eventData: Record<string, any>): boolean => {
+  let dropped = false;
+  for (const column of GUEST_REGENERATE_COLUMNS) {
+    if (column in eventData) {
+      delete eventData[column];
+      dropped = true;
+    }
+  }
+  if (dropped) console.warn('Guest Regenerate columns are not in the database yet; saving the event without them.');
+  return dropped;
+};
+
+export const saveEvent = async (
+  event: Event,
+  options: { newEventId?: string; writeUnlimitedCredits?: boolean } = {}
+): Promise<Event & { smugmugGalleryWarning?: string | null }> => {
   const userId = await getUserId();
 
   if (!userId) {
@@ -1098,8 +1140,10 @@ export const saveEvent = async (event: Event, options: { newEventId?: string; wr
     start_datetime: event.startDatetime,
     end_datetime: event.endDatetime,
     sms_message: event.smsMessage,
-    smugmug_gallery_key: event.smugmugGalleryKey,
-    smugmug_gallery_url: event.smugmugGalleryUrl,
+    // Gallery links are only written when the editor has them. An empty value (e.g. a stale editor,
+    // or an event duplicated with blank gallery fields) must not wipe a gallery already on the row.
+    ...(event.smugmugGalleryKey ? { smugmug_gallery_key: event.smugmugGalleryKey } : {}),
+    ...(event.smugmugGalleryUrl ? { smugmug_gallery_url: event.smugmugGalleryUrl } : {}),
     upload_originals_to_gallery: event.uploadOriginalsToGallery || false,
     limit_photos_per_device: event.limitPhotosPerDevice || false,
     max_photos_per_device: event.maxPhotosPerDevice || 0,
@@ -1132,6 +1176,10 @@ export const saveEvent = async (event: Event, options: { newEventId?: string; wr
     enabled_modes: event.enabledModes || ['photo'],
     event_source: isUpdate ? undefined : eventSource,
     credit_limit: event.creditLimit ?? null,
+    // Guest Regenerate settings (skipped automatically if the columns are not in the database yet).
+    ...guestRegenerateColumns(event),
+    // Brandable guest experience theme (skipped automatically if guest_theme column is not in the DB yet).
+    ...guestThemeColumnPayload(event),
   };
 
   // Only platform admins may write this flag. Omit it otherwise so a non-admin
@@ -1166,9 +1214,21 @@ export const saveEvent = async (event: Event, options: { newEventId?: string; wr
       .update(eventData)
       .eq('id', event.id);
 
-    if (error && isMissingColumnError(error) && 'unlimited_credits' in eventData) {
+    if (error && isMissingColumnError(error) && 'unlimited_credits' in eventData && /unlimited_credits/i.test(error.message || '')) {
       console.warn('unlimited_credits column is not in the database yet; saving without it:', error.message);
       delete eventData.unlimited_credits;
+      ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
+    }
+
+    if (error && isMissingColumnError(error) && GUEST_THEME_COLUMN in eventData && /guest_theme/i.test(error.message || '') && dropGuestThemeColumn(eventData)) {
+      ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
+    }
+
+    if (error && isMissingColumnError(error) && dropGuestRegenerateColumns(eventData)) {
+      ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
+    }
+
+    if (error && isMissingColumnError(error) && dropGuestThemeColumn(eventData)) {
       ({ error } = await supabase.from('events').update(eventData).eq('id', event.id));
     }
 
@@ -1176,6 +1236,9 @@ export const saveEvent = async (event: Event, options: { newEventId?: string; wr
       throw new Error(`Failed to update event: ${error.message}`);
     }
   } else {
+    // New events always store a template explicitly, so the old Postgres column default
+    // is never applied.
+    eventData.sms_message = smsMessageOrDefault(event.smsMessage);
     eventData.id = newEventId;
     eventData.user_id = userId;
     eventData.created_by = userId;
@@ -1186,9 +1249,33 @@ export const saveEvent = async (event: Event, options: { newEventId?: string; wr
       .select('id')
       .single();
 
-    if (error && isMissingColumnError(error) && 'unlimited_credits' in eventData) {
+    if (error && isMissingColumnError(error) && 'unlimited_credits' in eventData && /unlimited_credits/i.test(error.message || '')) {
       console.warn('unlimited_credits column is not in the database yet; saving without it:', error.message);
       delete eventData.unlimited_credits;
+      ({ data: newEvent, error } = await supabase
+        .from('events')
+        .insert([eventData])
+        .select('id')
+        .single());
+    }
+
+    if (error && isMissingColumnError(error) && GUEST_THEME_COLUMN in eventData && /guest_theme/i.test(error.message || '') && dropGuestThemeColumn(eventData)) {
+      ({ data: newEvent, error } = await supabase
+        .from('events')
+        .insert([eventData])
+        .select('id')
+        .single());
+    }
+
+    if (error && isMissingColumnError(error) && dropGuestRegenerateColumns(eventData)) {
+      ({ data: newEvent, error } = await supabase
+        .from('events')
+        .insert([eventData])
+        .select('id')
+        .single());
+    }
+
+    if (error && isMissingColumnError(error) && dropGuestThemeColumn(eventData)) {
       ({ data: newEvent, error } = await supabase
         .from('events')
         .insert([eventData])
@@ -1202,36 +1289,7 @@ export const saveEvent = async (event: Event, options: { newEventId?: string; wr
 
     eventId = newEvent.id;
 
-    if (!event.smugmugGalleryKey) {
-      try {
-        const globalSettings = await getGlobalSettings();
-        if (globalSettings.smugmugConnectionStatus === 'connected') {
-          const { createSmugMugGallery } = await import('./smugmugService');
-          const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
-          const galleryName = event.city ? `${event.name} - ${event.city}` : event.name;
-
-          const { galleryId, galleryUrl } = await createSmugMugGallery(
-            galleryName,
-            'public',
-            anonKey
-          );
-
-          const { error: updateError } = await supabase
-            .from('events')
-            .update({
-              smugmug_gallery_key: galleryId,
-              smugmug_gallery_url: galleryUrl,
-            })
-            .eq('id', eventId);
-
-          if (updateError) {
-            console.error('Failed to update event with SmugMug gallery info:', updateError);
-          }
-        }
-      } catch (smugmugError) {
-        console.error('Failed to create SmugMug gallery:', smugmugError);
-      }
-    }
+    // SmugMug gallery is created/linked after the prompts are saved (see ensureSmugMugGalleryForEvent below).
 
     try {
       const userSettings = await getUserSettingsByUserId(userId);
@@ -1290,12 +1348,64 @@ export const saveEvent = async (event: Event, options: { newEventId?: string; wr
     ...Object.fromEntries(imageKeysToWrite.map((key) => [key, hostedImages[key] ?? null])),
   });
 
+  // Make sure the event has a SmugMug gallery (new events, and existing events that never got one,
+  // e.g. rows added outside the editor). Never blocks the save; failures come back as a warning.
+  const gallery = await ensureSmugMugGalleryForEvent(
+    {
+      eventId,
+      eventName: event.name,
+      city: event.city,
+      formGalleryKey: event.smugmugGalleryKey,
+      formGalleryUrl: event.smugmugGalleryUrl,
+    },
+    {
+      readStoredGallery: async (id) => {
+        const { data, error } = await supabase
+          .from('events')
+          .select('smugmug_gallery_key, smugmug_gallery_url')
+          .eq('id', id)
+          .maybeSingle();
+        if (error || !data) return null;
+        return { key: data.smugmug_gallery_key ?? null, url: data.smugmug_gallery_url ?? null };
+      },
+      isSmugMugConnected: async () => {
+        const globalSettings = await getGlobalSettings(true);
+        return globalSettings.smugmugConnectionStatus === 'connected';
+      },
+      createGallery: async (galleryName) => {
+        const { createSmugMugGallery } = await import('./smugmugService');
+        const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+        return createSmugMugGallery(galleryName, 'public', anonKey);
+      },
+      linkGallery: async (id, galleryKey, galleryUrl) => {
+        // Only fill an empty key, so a gallery linked meanwhile is never overwritten.
+        const { data, error } = await supabase
+          .from('events')
+          .update({ smugmug_gallery_key: galleryKey, smugmug_gallery_url: galleryUrl })
+          .eq('id', id)
+          .or('smugmug_gallery_key.is.null,smugmug_gallery_key.eq.')
+          .select('id');
+        if (error) {
+          console.error('Failed to update event with SmugMug gallery info:', error);
+          throw new Error('the new gallery could not be linked to the event: ' + error.message);
+        }
+        return Array.isArray(data) && data.length > 0;
+      },
+    }
+  );
+  if (gallery.warning) {
+    console.error('SmugMug gallery not created for event:', eventId, gallery.warning);
+  }
+
   clearEventsCache();
   return {
     ...event,
     ...(hostedImages as Partial<Event>),
     id: eventId,
     userId: isUpdate ? event.userId : userId,
+    smugmugGalleryKey: gallery.galleryKey ?? event.smugmugGalleryKey,
+    smugmugGalleryUrl: gallery.galleryUrl ?? event.smugmugGalleryUrl,
+    smugmugGalleryWarning: gallery.warning,
   };
 };
 
@@ -1596,7 +1706,8 @@ export const getEventByPasscode = async (passcode: string): Promise<Event | null
 
 export const saveGeneratedImage = async (
   eventId: string,
-  promptId: string,
+  // Null only for Regular Photos on events with no prompts (needs the staged SQL that allows it).
+  promptId: string | null,
   originalImageUrl: string | null = null,
   generatedImageUrl: string | null = null,
   phoneNumber: string | null = null,
@@ -2520,7 +2631,7 @@ export const getAllUsers = async (): Promise<any[]> => {
 export const getAllEvents = async (): Promise<Event[]> => {
   const { data: eventsData, error: eventsError } = await supabase
     .from('events')
-    .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, hide_skip_start_over, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, credit_limit, credits_used')
+    .select('id, name, event_date, city, is_active, passcode, user_id, aspect_ratio, primary_color, secondary_color, accent_color, hide_logo, hide_event_name, logo_position, logo_size, start_datetime, end_datetime, sms_message, smugmug_gallery_key, smugmug_gallery_url, upload_originals_to_gallery, limit_photos_per_device, max_photos_per_device, qr_access_enabled, gallery_enabled, show_account_promo, hide_skip_start_over, sms_enabled, whatsapp_enabled, email_enabled, email_subject, email_body, download_enabled, qr_sharing_enabled, kiosk_language, kiosk_languages, hide_language_selector, default_kiosk_language, fullscreen_enabled, kiosk_passcode, timezone, disclaimer_enabled, disclaimer_text, private_sharing_mode, skip_clean_version, photo_retention_days, gemini_model, sharing_screen_timeout, credit_limit, credits_used, guest_theme')
     .order('created_at', { ascending: false });
 
   if (eventsError) {
@@ -2621,6 +2732,7 @@ export const getAllEvents = async (): Promise<Event[]> => {
       creditLimit: e.credit_limit ?? null,
       creditsUsed: e.credits_used ?? 0,
       unlimitedCredits: e.unlimited_credits === true,
+      guestTheme: readGuestThemeFromRow(e),
     };
   });
 };

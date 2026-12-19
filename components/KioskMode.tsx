@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { smsMessageOrDefault } from '../lib/smsMessage';
 import { RefreshCw, WifiOff, Smartphone, Send, Download, Check, ArrowRight, SwitchCamera, Maximize, Minimize, Images, MessageCircle, Mail, Lock, X, Printer, QrCode, Sparkles } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Event, Prompt, GeneratedImage, UserSettings, GlobalSettings, PromptCustomField } from '../types';
@@ -27,6 +28,38 @@ import { CARD_AI_ASPECT, buildCardPrompt, cardCreditCost, cardValuesFromAnswers,
 import { renderTradingCard } from '../services/cardComposer';
 import { getTimezoneAbbreviation } from '../services/timezoneService';
 import { canGuestPrintMore, pickSharingLayout, pickShareButtonColors, sharingCountdownShouldTick, sharingTimeoutSeconds, showSharingCountdown, showStartOverControls, THANK_YOU_HOLD_SECONDS, type SharingLayout } from '../lib/sharingScreen';
+import { canShowGuestRegenerate, guestHasSharedPhoto, regenerationsLeft } from '../lib/guestRegenerate';
+import {
+  getFontCssFamily,
+  getGuestButtonStyle,
+  getGuestLogoHeightClass,
+  getGuestScreenBackgroundStyle,
+  getGuestThemeGoogleFontsUrl,
+  guestThemeToCssVars,
+  isCustomThemeActive,
+  normalizeGuestTheme,
+  shouldShowKioskFullscreenButton,
+} from '../lib/guestTheme';
+import {
+  REGULAR_PHOTO_FILE_LABEL,
+  deferStartCreditCheck,
+  eventIsRegularPhotoOnly,
+  isRegularPhotoMode,
+  isRegularPhotoSession,
+  recordPromptIdForRegularPhoto,
+  REGULAR_PHOTO_MODE,
+  regularPhotoBackTarget,
+  regularPhotoOverlayUrl,
+  regularPhotoRoute,
+} from '../lib/regularPhoto';
+
+/** Turn the captured camera blob into a data URL so it can be composited and uploaded like an AI photo. */
+const blobToDataUrl = (blob: Blob): Promise<string> => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result));
+  reader.onerror = () => reject(reader.error || new Error('Could not read the photo'));
+  reader.readAsDataURL(blob);
+});
 import { canRestoreRecentPhoto, recentPhotoRemainingMs, snapshotRecentKioskPhoto, type RecentKioskPhoto } from '../lib/recentKioskPhotos';
 import { CAMERA_TAP_GUARD_MS, shouldStartCaptureFromCameraTap } from '../lib/kioskCameraCapture';
 import { QUEUE_HOLD_IDLE_MS, shouldHoldProcessingForQueueInput } from '../lib/kioskQueueHold';
@@ -187,6 +220,20 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [passcodeError, setPasscodeError] = useState(false);
   const [passcodeAction, setPasscodeAction] = useState<'exit' | 'fullscreen'>('exit');
   const [shareInputFocused, setShareInputFocused] = useState(false);
+  // Set once the guest downloads the photo on the sharing screen; cleared for each new photo and on reset.
+  const [photoDownloaded, setPhotoDownloaded] = useState(false);
+  // Guest Regenerate: how many times this guest photo has been regenerated (reset for each new capture).
+  const [regenerationsUsed, setRegenerationsUsed] = useState(0);
+  const [qrOpened, setQrOpened] = useState(false);
+  const regenerateRunRef = useRef(false);
+  const regenerateInFlightRef = useRef(false);
+  const previousResultRef = useRef<{
+    finalImage: string | null;
+    generatedImageUrl: string | null;
+    generatedImageId: string | null;
+    shareUrl: string | null;
+    bucketPhotoId: string | null;
+  } | null>(null);
   const [recentPhoto, setRecentPhoto] = useState<RecentKioskPhoto | null>(null);
   const recentPhotoRef = useRef<RecentKioskPhoto | null>(null);
   recentPhotoRef.current = recentPhoto;
@@ -195,6 +242,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const hasPasscode = !!(event.kioskPasscode && event.kioskPasscode.trim().length > 0);
   const fullscreenEnabled = event.fullscreenEnabled === true;
   const intentionalExitRef = useRef(false);
+  // Staff tapped Exit Full Screen: don't auto re-enter fullscreen until they tap Full Screen again.
+  const manualFullscreenExitRef = useRef(false);
   const [smsQueued, setSmsQueued] = useState(false);
   const [emailQueued, setEmailQueued] = useState(false);
   const smsQueuedRef = useRef(false);
@@ -304,12 +353,100 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     return 'active';
   }, [event.startDatetime, event.endDatetime]);
 
-  const getBrandingColors = () => ({
-    primary: event.primaryColor || '#6366f1',
-    secondary: event.secondaryColor || '#8b5cf6',
-    accent: event.accentColor || '#ec4899',
-    background: event.backgroundColor || '#f8fafc',
-  });
+  const customTheme = isCustomThemeActive(event.guestTheme) ? normalizeGuestTheme(event.guestTheme) : null;
+  const customThemeVars = customTheme ? (guestThemeToCssVars(customTheme) as React.CSSProperties) : undefined;
+
+  useEffect(() => {
+    if (!customTheme) return;
+    const url = getGuestThemeGoogleFontsUrl(customTheme);
+    if (!url) return;
+    const linkId = 'kiosk-guest-theme-fonts';
+    let link = document.getElementById(linkId) as HTMLLinkElement | null;
+    if (!link) {
+      link = document.createElement('link');
+      link.id = linkId;
+      link.rel = 'stylesheet';
+      document.head.appendChild(link);
+    }
+    if (link.href !== url) {
+      link.href = url;
+    }
+  }, [customTheme?.headingFont, customTheme?.bodyFont]);
+
+  const renderCustomThemeMedia = (isStartScreen: boolean) => {
+    if (!customTheme) return null;
+    const showMedia = isStartScreen || customTheme.flowBackgroundMode === 'match-start';
+    if (!showMedia) return null;
+    if (customTheme.backgroundType === 'video' && customTheme.backgroundVideoUrl) {
+      return (
+        <>
+          <video
+            src={customTheme.backgroundVideoUrl}
+            poster={customTheme.backgroundVideoPosterUrl || undefined}
+            autoPlay
+            loop
+            muted
+            playsInline
+            className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+          />
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{ backgroundColor: `rgba(0, 0, 0, ${customTheme.scrimOpacity})` }}
+          />
+        </>
+      );
+    }
+    if (customTheme.backgroundType === 'image' && customTheme.backgroundImageUrl) {
+      return (
+        <>
+          <img
+            src={customTheme.backgroundImageUrl}
+            alt=""
+            className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+          />
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{ backgroundColor: `rgba(0, 0, 0, ${customTheme.scrimOpacity})` }}
+          />
+        </>
+      );
+    }
+    return null;
+  };
+
+  const renderCustomThemeLogo = (isStartScreen: boolean) => {
+    if (!customTheme || !customTheme.logoUrl || customTheme.logoPosition === 'hidden') return null;
+    if (isStartScreen ? !customTheme.showLogoOnStart : !customTheme.showLogoOnFlow) return null;
+    const posClass =
+      customTheme.logoPosition === 'top-left'
+        ? 'top-4 left-4 md:top-8 md:left-8'
+        : 'top-4 left-1/2 -translate-x-1/2 md:top-8';
+    return (
+      <div className={`absolute ${posClass} z-20 pointer-events-none`}>
+        <img
+          src={customTheme.logoUrl}
+          alt={customTheme.brandName || event.name}
+          className={`${getGuestLogoHeightClass(customTheme.logoSize)} object-contain`}
+        />
+      </div>
+    );
+  };
+
+  const getBrandingColors = () => (
+    customTheme
+      ? {
+          primary: customTheme.primaryColor,
+          secondary: customTheme.secondaryColor,
+          accent: customTheme.accentColor,
+          background: customTheme.backgroundColor,
+        }
+      : {
+          primary: event.primaryColor || '#6366f1',
+          secondary: event.secondaryColor || '#8b5cf6',
+          accent: event.accentColor || '#ec4899',
+          background: event.backgroundColor || '#f8fafc',
+        }
+  );
 
   // Filled sharing buttons use the event's own palette (primary, then accent, then secondary),
   // with an automatic white or dark label for contrast. No usable palette keeps the old green.
@@ -337,8 +474,17 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const isStickerMode = selectedMode === 'sticker' || selectedPrompt?.mode === 'sticker';
   // Trading card mode: the card prompt's fields and layout drive a front + back card printed on one 5x7.
   const isCardMode = isCardPrompt(selectedPrompt);
+  // Regular Photo: the camera photo plus the event overlay, no AI and no credits.
+  const isRegularPhoto = isRegularPhotoSession(selectedMode, enabledModes);
 
   const applyPromptRoute = (route: ReturnType<typeof routeAfterGuestContinues<Prompt>>) => {
+    // Regular Photo skips style selection and guest questions and goes straight to the camera.
+    if (route.view !== 'mode-select' && isRegularPhotoMode(route.mode)) {
+      setSelectedMode(REGULAR_PHOTO_MODE);
+      setSelectedPrompt(null);
+      setView('camera');
+      return;
+    }
     if (route.mode) setSelectedMode(route.mode);
     setSelectedPrompt(route.prompt);
     if (route.view === 'prompt-customize') {
@@ -382,7 +528,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       }
 
       const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution) * creditMultiplierForModes(event.enabledModes);
-      const bypassCredits = eventHasUnlimitedCredits(event);
+      // Regular Photo uses no credits, so a Regular Photo only event never checks credits here.
+      // With Regular Photo plus AI modes, the check moves to when the guest picks an AI mode.
+      const bypassCredits = eventHasUnlimitedCredits(event) || eventIsRegularPhotoOnly(event.enabledModes) || deferStartCreditCheck(event.enabledModes);
 
       let eventStatus: { creditLimit: number | null; creditsUsed: number; remaining: number | null } | null = null;
       if (!bypassCredits && hasEventCreditLimit(event.creditLimit)) {
@@ -553,6 +701,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               const dataUrl = URL.createObjectURL(blob);
               setCapturedImage(dataUrl);
               setCapturedImageBlob(blob);
+              setRegenerationsUsed(0);
+              setQrOpened(false);
               startCaptureUpload(blob);
               setView('review');
               stopCamera();
@@ -625,11 +775,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   };
 
   // --- GENERATION LOGIC ---
-  const handleGenerate = async () => {
+  // regenerate is true only when called from the Guest Regenerate button (a click event is not true).
+  const handleGenerate = async (regenerate: unknown = false) => {
+    const isRegenerate = regenerate === true;
     if (!capturedImage || !selectedPrompt) return;
+    regenerateRunRef.current = regenerate === true;
 
     if (!globalSettings || !userSettings) {
       setErrorMsg('Configuration not loaded. Please try again.');
+      if (isRegenerate) restoreAfterFailedRegenerate();
       return;
     }
 
@@ -651,7 +805,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
       if (!event.userId) {
         setErrorMsg('Event owner not found. Please contact the administrator.');
-        setView('camera');
+        if (isRegenerate) restoreAfterFailedRegenerate(); else setView('camera');
         return;
       }
 
@@ -662,7 +816,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           hasGlobalSettings: !!globalSettings
         });
         setErrorMsg('Gemini AI is not configured. Please contact the administrator.');
-        setView('camera');
+        if (isRegenerate) restoreAfterFailedRegenerate(); else setView('camera');
         return;
       }
 
@@ -700,7 +854,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           setUploadProgress('');
           setSmsQueued(false);
           setEmailQueued(false);
-          setView('event-limit-reached');
+          if (isRegenerate) {
+            restoreAfterFailedRegenerate();
+            setErrorMsg(t('kiosk.regenerateUnavailable'));
+          } else {
+            setView('event-limit-reached');
+          }
           return;
         }
       }
@@ -805,6 +964,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setPrintFeedback(autoPrint ? 'sending' : 'idle');
       setPrintFeedbackText('');
       setDeliveryCountdown(sharingTimeout);
+      setPhotoDownloaded(false);
+      setQrOpened(false);
+      if (regenerateRunRef.current) {
+        regenerateRunRef.current = false;
+        previousResultRef.current = null;
+        setRegenerationsUsed((n) => n + 1);
+      }
       if (!shouldHoldProcessingForQueueInput({
         phoneTyped: phoneNumberRef.current,
         emailTyped: emailAddressRef.current,
@@ -1151,8 +1317,351 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setErrorMsg(err.message || "AI Generation Failed");
       setSmsQueued(false);
       setEmailQueued(false);
-      setView('review');
+      if (isRegenerate) restoreAfterFailedRegenerate(); else setView('review');
     }
+  };
+
+  // --- REGULAR PHOTO (no AI, no credits) ---
+  // Takes the camera photo, adds the event overlay, shows it, then saves it the same way an AI photo is
+  // saved: event-photos storage, the event_photos row, the generated_images record (for SMS, email and
+  // print) and the SmugMug/Dropbox gallery uploads.
+  const handleRegularPhoto = async () => {
+    if (!capturedImage) return;
+    setView('processing');
+    setErrorMsg('');
+    clearSendFlags();
+    const sendEpoch = deliveryEpochRef.current;
+    const isCurrentPhoto = () => deliveryEpochRef.current === sendEpoch;
+
+    let cleanImage: string;
+    try {
+      cleanImage = capturedImageBlob ? await blobToDataUrl(capturedImageBlob) : await convertImageUrlToBase64(capturedImage);
+    } catch (readErr) {
+      console.error('Regular Photo: could not read the captured photo:', readErr);
+      setErrorMsg(t('kiosk.regularPhotoFailed'));
+      setView('review');
+      return;
+    }
+
+    let finalComposite = cleanImage;
+    const overlayUrl = regularPhotoOverlayUrl(event);
+    if (overlayUrl) {
+      setUploadProgress(t('kiosk.applyingFinishingTouches'));
+      let overlayApplied = false;
+      for (let attempt = 1; attempt <= 3 && !overlayApplied; attempt += 1) {
+        try {
+          const overlaySrc = await overlayCacheRef.current!.ensure(overlayUrl);
+          finalComposite = await applyOverlayToImage(cleanImage, overlaySrc);
+          overlayApplied = true;
+        } catch (overlayErr) {
+          console.error(`Regular Photo: failed to apply overlay (attempt ${attempt}/3):`, overlayErr);
+          if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+        }
+      }
+      if (!overlayApplied) console.error('Regular Photo: overlay could not be applied after 3 attempts; continuing without it.');
+    }
+
+    const isPrivateMode = event.privateSharingMode === true;
+    const shouldSkipClean = isPrivateMode && event.skipCleanVersion === true;
+    const retentionDays = event.photoRetentionDays ?? 30;
+    const printSettings = readEventPrintSettings(event);
+    const autoPrint = shouldAutoPrint(printSettings);
+    const recordPromptId = recordPromptIdForRegularPhoto(event.prompts);
+    const fileLabel = REGULAR_PHOTO_FILE_LABEL;
+
+    setFinalImage(finalComposite);
+    setUploadProgress('');
+    copiesSentRef.current = 0;
+    setCopiesSent(0);
+    setPrintCopies(1);
+    setPrintFeedback(autoPrint ? 'sending' : 'idle');
+    setPrintFeedbackText('');
+    setDeliveryCountdown(sharingTimeout);
+    setPhotoDownloaded(false);
+    setQrOpened(false);
+    if (!shouldHoldProcessingForQueueInput({
+      phoneTyped: phoneNumberRef.current,
+      emailTyped: emailAddressRef.current,
+      inputFocused: queueInputFocusedRef.current,
+      smsQueued: smsQueuedRef.current,
+      emailQueued: emailQueuedRef.current,
+      msSinceLastInputActivity: Date.now() - queueActivityAtRef.current,
+    })) {
+      setView('result');
+    }
+
+    const saveRegularPhotoInBackground = async () => {
+      let bucketUrl = cleanImage;
+      let bucketPath = '';
+      let photoRecordId: string | null = null;
+      let compositedHttpsUrl: string | null = null;
+      const compositeDiffers = finalComposite !== cleanImage;
+      let overlayPath = '';
+      let overlayStoredUrl = compositeDiffers ? finalComposite : bucketUrl;
+      let originalPath = '';
+      let originalUrl = '';
+
+      if (!shouldSkipClean) {
+        const bucketResult = await retryAsync(() => uploadGeneratedPhoto(cleanImage, event.id), {
+          isSuccess: (r) => !r.error,
+          onRetry: (n, why) => console.warn(`Regular photo upload failed (attempt ${n}), retrying:`, why),
+        });
+        if (bucketResult.error) {
+          console.error('Regular Photo bucket upload failed, falling back to base64:', bucketResult.error);
+        } else {
+          bucketUrl = bucketResult.url;
+          bucketPath = bucketResult.path;
+          if (!compositeDiffers) {
+            overlayStoredUrl = bucketUrl;
+            overlayPath = bucketPath;
+          }
+        }
+      }
+
+      if (compositeDiffers) {
+        const overlayResult = await retryAsync(() => uploadGeneratedPhoto(finalComposite, event.id), {
+          isSuccess: (r) => !r.error,
+          onRetry: (n, why) => console.warn(`Regular photo overlay upload failed (attempt ${n}), retrying:`, why),
+        });
+        if (overlayResult.error) {
+          console.error('Regular Photo overlay upload failed, falling back to base64:', overlayResult.error);
+        } else {
+          overlayStoredUrl = overlayResult.url;
+          overlayPath = overlayResult.path;
+          compositedHttpsUrl = overlayResult.url;
+        }
+      }
+
+      try {
+        const compressedOriginal = await compressForUpload(capturedImage);
+        const originalResult = await uploadGeneratedPhoto(compressedOriginal, event.id);
+        if (originalResult.error) {
+          console.warn('Regular Photo original archive upload failed:', originalResult.error);
+        } else {
+          originalUrl = originalResult.url;
+          originalPath = originalResult.path;
+        }
+      } catch (originalErr) {
+        console.warn('Regular Photo original could not be archived:', originalErr);
+      }
+
+      photoRecordId = await retryAsync(() => saveEventPhotoRecord(
+        event.id,
+        recordPromptId as string,
+        shouldSkipClean ? overlayPath : bucketPath,
+        shouldSkipClean ? overlayStoredUrl : bucketUrl,
+        null,
+        {
+          overlayStoragePath: overlayPath || null,
+          overlayPublicUrl: overlayStoredUrl || null,
+          originalStoragePath: originalPath || null,
+          originalPublicUrl: originalUrl || null,
+        },
+        retentionDays
+      ), { isSuccess: (id) => !!id });
+      if (isCurrentPhoto()) setBucketPhotoId(photoRecordId);
+
+      const localShareUrl = overlayStoredUrl || bucketUrl;
+      const shareableLocalUrl = localShareUrl.startsWith('https') ? localShareUrl : null;
+      let guestShareUrl = shareableLocalUrl;
+      if (shareableLocalUrl && photoRecordId && shouldUseBrandedShareLink(event)) {
+        const brandedUrl = buildBrandedShareUrl(await fetchEventPhotoShareCode(photoRecordId));
+        if (brandedUrl) guestShareUrl = brandedUrl;
+      }
+      if (isCurrentPhoto()) {
+        setGeneratedImageUrl(localShareUrl);
+        if (guestShareUrl) {
+          setShareUrl(guestShareUrl);
+          localShareUrlRef.current = guestShareUrl;
+        }
+      }
+
+      let printableUrl: string | null = null;
+      if (printSettings.printEnabled) {
+        try {
+          printableUrl = await retryAsync(() => resolvePrintableImageUrl({
+            printEnabled: true,
+            overlayApplied: !!overlayUrl && compositeDiffers,
+            compositedImage: finalComposite,
+            existingHttpsUrl: compositedHttpsUrl,
+            cleanHttpsUrl: bucketUrl,
+            eventId: event.id,
+            cardSheet: false,
+            cardSheetMedia: printSettings.cardSheetMedia,
+          }), { isSuccess: (url) => !!url });
+        } catch (printPrepErr) {
+          console.error('Regular Photo: could not prepare the photo for printing:', printPrepErr);
+        }
+      }
+
+      // The record SMS, email and print use. It needs a prompt assigned to the event (see lib/regularPhoto.ts).
+      // With no prompt on the event, the record is saved without one, which works once the staged SQL is applied.
+      let imageId: string | null = null;
+      {
+        try {
+          imageId = await retryAsync(() => saveGeneratedImage(
+            event.id,
+            recordPromptId,
+            null,
+            printSettings.printEnabled ? printableUrl : null,
+            null,
+            'completed'
+          ), {
+            onRetry: (n, why) => console.warn(`Saving the regular photo record failed (attempt ${n}), retrying:`, why),
+          });
+        } catch (recordErr) {
+          console.error('Regular photo record could not be saved after retries:', recordErr);
+        }
+      }
+
+      if (!imageId) {
+        if (isCurrentPhoto()) {
+          setErrorMsg(t('kiosk.photoSaveFailed'));
+          if (autoPrint) {
+            setPrintFeedback('error');
+            setPrintFeedbackText(t('kiosk.printNotReady'));
+          }
+        }
+      } else if (isCurrentPhoto()) {
+        setGeneratedImageId(imageId);
+        if (autoPrint && printableUrl) {
+          void handlePrintRef.current(1, imageId);
+        } else if (autoPrint && !printableUrl) {
+          setPrintFeedback('error');
+          setPrintFeedbackText(t('kiosk.printNotReady'));
+        }
+      }
+
+      // Gallery uploads, same as AI photos. No credits are reserved or used.
+      const backgroundPromises: Promise<any>[] = [];
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+      if (event.smugmugGalleryKey) {
+        backgroundPromises.push(
+          (async () => {
+            const compressedImage = await compressForUpload(finalComposite, 1920, 0.85, false);
+            return uploadToSmugMug(
+              (event.smugmugGalleryKey as string),
+              compressedImage,
+              `${event.name}-${fileLabel}-generated-${timestamp}.jpg`,
+              (import.meta as unknown as { env: Record<string, string> }).env.VITE_SUPABASE_ANON_KEY,
+              photoRecordId
+            );
+          })()
+            .then((result) => {
+              if (!isPrivateMode && isCurrentPhoto() && result.imageUrl.startsWith('https')) {
+                setShareUrl(result.imageUrl);
+                localShareUrlRef.current = result.imageUrl;
+              }
+            })
+            .catch((smugmugErr) => console.error('SmugMug upload failed for regular photo:', smugmugErr))
+        );
+      }
+      if (event.uploadOriginalsToGallery && event.smugmugGalleryKey) {
+        backgroundPromises.push(
+          (async () => {
+            const compressedOriginal = await compressForUpload(capturedImage);
+            return uploadToSmugMug(
+              (event.smugmugGalleryKey as string),
+              compressedOriginal,
+              `${event.name}-${fileLabel}-original-${timestamp}.jpg`,
+              (import.meta as unknown as { env: Record<string, string> }).env.VITE_SUPABASE_ANON_KEY
+            );
+          })().catch((err) => console.error('SmugMug upload failed for regular photo original:', err))
+        );
+      }
+      if (userSettings?.dropboxEnabled && userSettings?.dropboxAccessToken) {
+        backgroundPromises.push(
+          uploadImageToDropbox({
+            userId: event.userId as string,
+            eventId: event.id,
+            eventName: event.name,
+            imageBase64: finalComposite,
+            imageType: 'generated',
+            promptName: fileLabel,
+          }).catch((err) => console.error('Dropbox upload failed for regular photo:', err))
+        );
+        backgroundPromises.push(
+          uploadImageToDropbox({
+            userId: event.userId as string,
+            eventId: event.id,
+            eventName: event.name,
+            imageBase64: capturedImage,
+            imageType: 'original',
+            promptName: fileLabel,
+          }).catch((err) => console.error('Dropbox upload failed for regular photo original:', err))
+        );
+      }
+      if (backgroundPromises.length > 0) void Promise.allSettled(backgroundPromises);
+
+      if (event.limitPhotosPerDevice) {
+        try {
+          const incResult = await incrementDeviceUsage(event.id);
+          if (isCurrentPhoto()) setDeviceLimitRemaining(incResult.remaining);
+        } catch (err) {
+          console.error('Failed to increment device usage:', err);
+        }
+      }
+    };
+
+    void saveRegularPhotoInBackground().catch((saveErr) => {
+      console.error('Regular Photo background save failed:', saveErr);
+      if (isCurrentPhoto()) setErrorMsg(t('kiosk.photoSaveFailed'));
+    });
+  };
+
+  // Guest Regenerate: a failed regeneration keeps the photo the guest already has and returns to it.
+  const restoreAfterFailedRegenerate = () => {
+    regenerateRunRef.current = false;
+    const prev = previousResultRef.current;
+    previousResultRef.current = null;
+    if (prev) {
+      setFinalImage(prev.finalImage);
+      setGeneratedImageUrl(prev.generatedImageUrl);
+      setGeneratedImageId(prev.generatedImageId);
+      setShareUrl(prev.shareUrl);
+      localShareUrlRef.current = prev.shareUrl;
+      setBucketPhotoId(prev.bucketPhotoId);
+    }
+    setUploadProgress('');
+    setDeliveryCountdown(sharingTimeout);
+    setView('result');
+  };
+
+  const guestSharedPhoto = guestHasSharedPhoto({
+    smsSent,
+    emailSent,
+    whatsappSent,
+    smsQueued,
+    emailQueued,
+    downloaded: photoDownloaded,
+    printStarted: printFeedback === 'sending' || printFeedback === 'sent' || copiesSent > 0,
+    qrOpened,
+  });
+  const guestRegenerateVisible = canShowGuestRegenerate({
+    settings: event,
+    view,
+    regenerationsUsed,
+    hasSourceImage: !!capturedImage,
+    hasSelectedPrompt: !!selectedPrompt,
+    shared: guestSharedPhoto,
+  });
+  const guestRegenerationsLeft = regenerationsLeft(event, regenerationsUsed);
+
+  const handleGuestRegenerate = () => {
+    if (regenerateInFlightRef.current || !guestRegenerateVisible) return;
+    regenerateInFlightRef.current = true;
+    previousResultRef.current = {
+      finalImage,
+      generatedImageUrl,
+      generatedImageId,
+      shareUrl,
+      bucketPhotoId,
+    };
+    setActiveSheet(null);
+    setDeliveryCountdown(sharingTimeout);
+    void handleGenerate(true).finally(() => {
+      regenerateInFlightRef.current = false;
+    });
   };
 
   // --- SMS LOGIC ---
@@ -1194,7 +1703,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const handleSendWhatsApp = () => {
     if (!shareUrl) return;
 
-    const template = event.smsMessage || "Here's your AI-generated photo from {event_name}! {image_url}";
+    const template = smsMessageOrDefault(event.smsMessage);
     const message = template
       .replace(/\{event_name\}/g, event.name)
       .replace(/\{image_url\}/g, shareUrl);
@@ -1266,6 +1775,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setPrintFeedback('idle');
     setPrintFeedbackText('');
     setShareInputFocused(false);
+    setPhotoDownloaded(false);
+    setRegenerationsUsed(0);
+    setQrOpened(false);
+    previousResultRef.current = null;
     stopCamera();
   };
 
@@ -1316,6 +1829,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setPrintFeedbackText('');
     setActiveSheet(null);
     setShareInputFocused(false);
+    setPhotoDownloaded(false);
+    setRegenerationsUsed(0);
+    setQrOpened(false);
     setDeliveryCountdown(sharingTimeout);
     setView('result');
   };
@@ -1333,6 +1849,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const handleDownload = async () => {
     const downloadUrl = finalImage || generatedImageUrl;
     if (!downloadUrl) return;
+    const epochAtDownload = deliveryEpochRef.current;
+    const markDownloaded = () => {
+      if (deliveryEpochRef.current !== epochAtDownload) return;
+      setPhotoDownloaded(true);
+      bumpShareActivity();
+    };
 
     const ext = isStickerMode ? 'png' : 'jpg';
     const filename = `${event.name.replace(/\s+/g, '_')}_${selectedPrompt?.name.replace(/\s+/g, '_')}_${Date.now()}.${ext}`;
@@ -1352,6 +1874,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             title: 'My AI Photo',
             text: 'Check out my AI-generated photo!',
           });
+          markDownloaded();
           return;
         }
       } catch (error) {
@@ -1361,6 +1884,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
     if (isMobile) {
       window.open(downloadUrl, '_blank');
+      markDownloaded();
     } else {
       try {
         const response = await fetch(downloadUrl);
@@ -1375,9 +1899,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         document.body.removeChild(link);
 
         window.URL.revokeObjectURL(url);
+        markDownloaded();
       } catch (error) {
         console.error('Download failed:', error);
         window.open(downloadUrl, '_blank');
+        markDownloaded();
       }
     }
   };
@@ -1476,7 +2002,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     const handleChange = () => {
       const isNowFullscreen = !!document.fullscreenElement;
       setIsFullscreen(isNowFullscreen);
-      if (fullscreenEnabled && !isNowFullscreen && !showPasscodePrompt) {
+      if (fullscreenEnabled && !isNowFullscreen && !showPasscodePrompt && !manualFullscreenExitRef.current) {
         if (intentionalExitRef.current) {
           intentionalExitRef.current = false;
           return;
@@ -1519,6 +2045,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       shareUrl,
       inputFocused: shareInputFocused,
       sheetOpen: activeSheet !== null,
+      downloaded: photoDownloaded,
+      contactTyped: !!(phoneNumber.trim() || emailAddress.trim()),
     })) return;
     const interval = setInterval(() => {
       setDeliveryCountdown((prev) => {
@@ -1536,7 +2064,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [view, shareUrl, sharingTimeout, event.sharingScreenTimeout, event.hideSkipStartOver, shareInputFocused, activeSheet]);
+  }, [view, shareUrl, sharingTimeout, event.sharingScreenTimeout, event.hideSkipStartOver, shareInputFocused, activeSheet, photoDownloaded, phoneNumber, emailAddress]);
 
   // Opening a share sheet counts as activity and gives the guest a fresh countdown when it closes.
   useEffect(() => {
@@ -1990,9 +2518,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             </div>
           )}
         </div>
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
-          <button onClick={handleExitKiosk} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">{t('kiosk.exitKiosk')}</button>
-        </div>
+        {renderKioskCornerControls()}
       </div>
     );
   }
@@ -2047,9 +2573,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             {t('kiosk.thankYou')}
           </p>
         </div>
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
-          <button onClick={handleExitKiosk} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">{t('kiosk.exitKiosk')}</button>
-        </div>
+        {renderKioskCornerControls()}
       </div>
     );
   }
@@ -2057,6 +2581,147 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   // 1. ATTRACT SCREEN
   if (view === 'attract') {
     const colors = getBrandingColors();
+    if (customTheme) {
+      const customCornerControls = renderKioskCornerControls(true);
+      const startBgStyle = {
+        ...customThemeVars,
+        ...getGuestScreenBackgroundStyle(customTheme, true),
+      } as React.CSSProperties;
+      const startBtnStyle = getGuestButtonStyle(customTheme) as React.CSSProperties;
+      const headingFontStyle = {
+        fontFamily: getFontCssFamily(customTheme.headingFont),
+        color: customTheme.textColor,
+      };
+      const welcomeTitle = customTheme.welcomeTitle || t('kiosk.tapToStart');
+      const welcomeSubtitle =
+        customTheme.welcomeSubtitle || customTheme.brandName || t('kiosk.aiPhotoExperience');
+      const startCtaLabel = customTheme.startButtonLabel || t('kiosk.tapToStart');
+
+      return (
+        <div
+          onClick={handleTapToStart}
+          className="h-[100dvh] w-full relative flex flex-col items-center justify-center cursor-pointer overflow-hidden"
+          style={startBgStyle}
+        >
+          {renderCustomThemeMedia(true)}
+          {renderCustomThemeLogo(true)}
+
+          <div
+            className={`z-10 text-center space-y-4 md:space-y-6 px-6 max-w-3xl ${
+              customTheme.logoUrl && customTheme.showLogoOnStart && customTheme.logoPosition === 'top-center'
+                ? 'mt-24 md:mt-36'
+                : ''
+            }`}
+          >
+            {isCheckingCredits ? (
+              <>
+                <div
+                  className="animate-spin rounded-full h-16 w-16 md:h-24 md:w-24 border-b-4 mx-auto"
+                  style={{ borderColor: customTheme.primaryColor }}
+                />
+                <p className="text-xl md:text-3xl font-light" style={{ color: customTheme.textColor }}>
+                  {t('kiosk.checkingCredits')}
+                </p>
+              </>
+            ) : (
+              <>
+                {customTheme.showTitleOnStart && (
+                  <h1
+                    className="text-4xl md:text-6xl lg:text-7xl font-bold leading-tight drop-shadow-sm"
+                    style={headingFontStyle}
+                  >
+                    {welcomeTitle}
+                  </h1>
+                )}
+                {customTheme.showSubtitleOnStart && (
+                  <p
+                    className="text-base md:text-xl lg:text-2xl font-light tracking-[0.18em] md:tracking-[0.28em] uppercase opacity-90"
+                    style={{ color: customTheme.textColor }}
+                  >
+                    {welcomeSubtitle}
+                  </p>
+                )}
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleTapToStart();
+                    }}
+                    className="px-8 md:px-12 py-3.5 md:py-5 text-lg md:text-2xl font-bold tracking-wide transition-transform active:scale-95 hover:scale-[1.02]"
+                    style={startBtnStyle}
+                  >
+                    {startCtaLabel}
+                  </button>
+                </div>
+                {event.limitPhotosPerDevice && deviceLimitRemaining !== null && deviceLimitRemaining > 0 && (
+                  <p className="text-sm md:text-lg font-medium opacity-85 mt-2" style={{ color: customTheme.textColor }}>
+                    {deviceLimitRemaining} of {event.maxPhotosPerDevice}{' '}
+                    {event.maxPhotosPerDevice === 1 ? t('kiosk.photoRemaining') : t('kiosk.photosRemaining')}
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+
+          {customTheme.showLastPhotoButton && !isCheckingCredits && canRestoreRecentPhoto(recentPhoto) && (
+            <div
+              className="absolute bottom-4 right-4 md:bottom-10 md:right-10 z-50 pb-[env(safe-area-inset-bottom)]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={handleShareLastPhoto}
+                className="backdrop-blur-sm border shadow-sm rounded-full text-xs md:text-sm font-medium px-4 md:px-5 py-2.5 md:py-3 min-h-[44px] inline-flex items-center transition-opacity hover:opacity-90"
+                style={{
+                  backgroundColor: customTheme.surfaceColor,
+                  color: customTheme.textColor,
+                  borderColor: `${customTheme.textColor}33`,
+                }}
+              >
+                {t('kiosk.shareLastPhoto')}
+              </button>
+            </div>
+          )}
+
+          {customTheme.showLanguagePicker && eventLanguages.length > 1 && !event.hideLanguageSelector && (
+            <div
+              className="absolute bottom-4 left-1/2 -translate-x-1/2 md:bottom-10 z-50 pb-[env(safe-area-inset-bottom)]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                className="flex items-center gap-1.5 backdrop-blur-sm rounded-full p-1 border shadow-sm"
+                style={{
+                  backgroundColor: customTheme.surfaceColor,
+                  borderColor: `${customTheme.textColor}33`,
+                }}
+              >
+                {eventLanguages.map((lang) => {
+                  const langOption = SUPPORTED_LANGUAGES.find((l) => l.code === lang);
+                  const active = kioskLanguage === lang;
+                  return (
+                    <button
+                      key={lang}
+                      onClick={() => setKioskLanguage(lang)}
+                      className="px-3 py-1.5 rounded-full text-xs font-medium transition-all"
+                      style={
+                        active
+                          ? { backgroundColor: customTheme.primaryColor, color: customTheme.buttonTextColor }
+                          : { color: customTheme.textColor }
+                      }
+                      title={langOption?.label}
+                    >
+                      {langOption?.nativeLabel || lang}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          {customCornerControls}
+        </div>
+      );
+    }
     const backgroundImage = event.backgroundImageUrl || 'https://images.unsplash.com/photo-1535189043414-47a3c49a0bed?q=80&w=2670&auto=format&fit=crop';
 
     return (
@@ -2149,9 +2814,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             </div>
           </div>
         )}
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
-          <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">{t('kiosk.exitKiosk')}</button>
-        </div>
+        {renderKioskCornerControls(true)}
       </div>
     );
   }
@@ -2187,11 +2850,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           )}
         </div>
 
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
-          <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">
-            {t('kiosk.exitKiosk')}
-          </button>
-        </div>
+        {renderKioskCornerControls(true)}
       </div>
     );
   }
@@ -2272,14 +2931,19 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                 {t('kiosk.contactOrganizer')}
               </p>
             </div>
+          {deferStartCreditCheck(event.enabledModes) && (
+            <button
+              type="button"
+              onClick={() => { setSelectedMode(null); setSelectedPrompt(null); setView('mode-select'); }}
+              className="mt-4 px-6 py-3 rounded-full bg-slate-900 text-white font-bold text-base md:text-lg min-h-[44px]"
+            >
+              {t('kiosk.backToModes')}
+            </button>
+          )}
           </div>
         </div>
 
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
-          <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">
-            {t('kiosk.exitKiosk')}
-          </button>
-        </div>
+        {renderKioskCornerControls(true)}
       </div>
     );
   }
@@ -2319,11 +2983,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           </div>
         </div>
 
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
-          <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">
-            {t('kiosk.exitKiosk')}
-          </button>
-        </div>
+        {renderKioskCornerControls(true)}
       </div>
     );
   }
@@ -2360,13 +3020,18 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               {t('kiosk.askOrganizer')}
             </p>
           </div>
+          {deferStartCreditCheck(event.enabledModes) && (
+            <button
+              type="button"
+              onClick={() => { setSelectedMode(null); setSelectedPrompt(null); setView('mode-select'); }}
+              className="mt-4 px-6 py-3 rounded-full bg-slate-900 text-white font-bold text-base md:text-lg min-h-[44px]"
+            >
+              {t('kiosk.backToModes')}
+            </button>
+          )}
         </div>
 
-        <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50">
-          <button onClick={(e) => { e.stopPropagation(); handleExitKiosk(); }} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">
-            {t('kiosk.exitKiosk')}
-          </button>
-        </div>
+        {renderKioskCornerControls(true)}
       </div>
     );
   }
@@ -2408,14 +3073,47 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   if (view === 'mode-select') {
     const colors = getBrandingColors();
     const modeCards = [
-      { key: 'photo', label: 'Photo', icon: '\u{1F4F7}', desc: 'AI-enhanced photos', enabled: enabledModes.includes('photo') },
+      { key: 'photo', label: t('kiosk.modeAiPhoto'), icon: '\u{1F4F7}', desc: t('kiosk.modeAiPhotoDesc'), enabled: enabledModes.includes('photo') },
+      { key: 'regular_photo', label: t('kiosk.modeRegularPhoto'), icon: '\u{1F4F8}', desc: t('kiosk.modeRegularPhotoDesc'), enabled: enabledModes.includes('regular_photo') },
       { key: 'sticker', label: 'Sticker', icon: '\u{1F389}', desc: 'Die-cut stickers with transparent background', enabled: enabledModes.includes('sticker') },
       { key: 'card', label: 'Trading Card', icon: '\u{26BE}', desc: 'Your own AI baseball card', enabled: enabledModes.includes('card') },
       { key: 'video', label: 'Video', icon: '\u{1F3AC}', desc: 'Coming soon', enabled: false },
     // The card tile only shows on events with Trading card on, and then replaces the "coming soon" video tile.
-    ].filter(card => (card.key === 'card' ? card.enabled : !(card.key === 'video' && enabledModes.includes('card'))));
+    ].filter(card => (card.key === 'card' || card.key === 'regular_photo' ? card.enabled : !(card.key === 'video' && enabledModes.includes('card'))));
 
-    const handleModeSelect = (modeKey: string) => {
+    const handleModeSelect = async (modeKey: string) => {
+      if (isRegularPhotoMode(modeKey)) {
+        setSelectedMode(modeKey);
+        setSelectedPrompt(null);
+        setView('camera');
+        return;
+      }
+      // Mixed Regular Photo events skipped the credit check at Tap to Start; check it now for AI modes.
+      if (deferStartCreditCheck(event.enabledModes) && !eventHasUnlimitedCredits(event) && event.userId) {
+        if (isCheckingCredits) return;
+        setIsCheckingCredits(true);
+        try {
+          const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution) * creditMultiplierForModes([modeKey]);
+          if (hasEventCreditLimit(event.creditLimit)) {
+            try {
+              const eventStatus = await getEventCreditStatus(event.id);
+              if (eventStatus && eventLimitBlocks(eventStatus.creditLimit, eventStatus.creditsUsed, creditCost)) {
+                setView('event-limit-reached');
+                return;
+              }
+            } catch (err) {
+              console.error('Event credit status check failed, allowing through:', err);
+            }
+          }
+          const creditCheck = await checkCreditAvailability(event.userId, 'image', creditCost);
+          if (creditCheck.status === 'no-credits') {
+            setView('no-credits');
+            return;
+          }
+        } finally {
+          setIsCheckingCredits(false);
+        }
+      }
       applyPromptRoute(routeAfterModeSelected({
         prompts: event.prompts,
         mode: modeKey,
@@ -2423,11 +3121,25 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     };
 
     return (
-      <div className="h-[100dvh] w-full bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 flex flex-col p-4 md:p-8 overflow-hidden">
-        <h2 className="text-2xl md:text-4xl font-display text-slate-900 mb-4 md:mb-6 text-center flex-shrink-0">Choose Your Mode</h2>
+      <div
+        className={`h-[100dvh] w-full relative flex flex-col p-4 md:p-8 overflow-hidden ${
+          customTheme ? '' : 'bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100'
+        }`}
+        style={customTheme ? ({ ...customThemeVars, ...getGuestScreenBackgroundStyle(customTheme, false) } as React.CSSProperties) : undefined}
+      >
+        {renderCustomThemeMedia(false)}
+        {renderCustomThemeLogo(false)}
+        <h2
+          className={`relative z-10 text-2xl md:text-4xl font-display mb-4 md:mb-6 text-center flex-shrink-0 ${
+            customTheme ? 'font-bold mt-8 md:mt-10' : 'text-slate-900'
+          }`}
+          style={customTheme ? { fontFamily: getFontCssFamily(customTheme.headingFont), color: customTheme.textColor } : undefined}
+        >
+          {customTheme?.modePickerTitle || 'Choose Your Mode'}
+        </h2>
 
         {/* Compact cards: icon-left rows on phones, compact tiles in a grid on wider screens, sized to the screen so every mode fits without scrolling. */}
-        <div className="flex-1 min-h-0 pb-2 flex items-center justify-center">
+        <div className="relative z-10 flex-1 min-h-0 pb-2 flex items-center justify-center">
           <div className={`grid grid-cols-1 ${modeCards.length >= 4 ? 'sm:grid-cols-2 sm:max-w-2xl' : 'sm:grid-cols-3 sm:max-w-4xl'} auto-rows-fr gap-3 sm:gap-6 w-full mx-auto max-h-full`}>
             {modeCards.map(card => (
               <button
@@ -2439,14 +3151,36 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     ? 'border-slate-300 hover:scale-105 active:scale-95 cursor-pointer'
                     : 'border-slate-200 cursor-not-allowed opacity-60'
                 }`}
-                style={{ borderColor: card.enabled ? '#cbd5e1' : '#e2e8f0' }}
+                style={
+                  customTheme
+                    ? {
+                        backgroundColor: customTheme.surfaceColor,
+                        borderColor: card.enabled ? `${customTheme.textColor}33` : `${customTheme.textColor}1a`,
+                        color: customTheme.textColor,
+                      }
+                    : { borderColor: card.enabled ? '#cbd5e1' : '#e2e8f0' }
+                }
                 onMouseEnter={(e) => { if (card.enabled) e.currentTarget.style.borderColor = colors.accent; }}
-                onMouseLeave={(e) => { if (card.enabled) e.currentTarget.style.borderColor = '#cbd5e1'; }}
+                onMouseLeave={(e) => {
+                  if (card.enabled) {
+                    e.currentTarget.style.borderColor = customTheme ? `${customTheme.textColor}33` : '#cbd5e1';
+                  }
+                }}
               >
                 <span className="text-4xl sm:text-5xl flex-shrink-0 leading-none">{card.icon}</span>
                 <span className="flex flex-col min-w-0 sm:items-center">
-                  <h3 className="text-lg sm:text-2xl font-bold text-slate-900 leading-tight">{card.label}</h3>
-                  <p className="text-sm sm:text-base text-slate-600 leading-snug">{card.desc}</p>
+                  <h3
+                    className={`text-lg sm:text-2xl font-bold leading-tight ${customTheme ? '' : 'text-slate-900'}`}
+                    style={customTheme ? { fontFamily: getFontCssFamily(customTheme.headingFont), color: customTheme.textColor } : undefined}
+                  >
+                    {card.label}
+                  </h3>
+                  <p
+                    className={`text-sm sm:text-base leading-snug ${customTheme ? 'opacity-80' : 'text-slate-600'}`}
+                    style={customTheme ? { color: customTheme.textColor } : undefined}
+                  >
+                    {card.desc}
+                  </p>
                 </span>
                 {!card.enabled && (
                   <span className="absolute top-2 right-3 bg-slate-200 text-slate-600 text-xs font-semibold px-2 py-1 rounded-full">Soon</span>
@@ -2456,8 +3190,14 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           </div>
         </div>
 
-        <div className="flex-shrink-0 text-center pt-2">
-          <button onClick={() => setView('attract')} className="text-slate-600 hover:text-slate-900 py-2 px-4 min-h-[44px]">{t('kiosk.cancel')}</button>
+        <div className="relative z-10 flex-shrink-0 text-center pt-2">
+          <button
+            onClick={() => setView('attract')}
+            className={`py-2 px-4 min-h-[44px] ${customTheme ? 'opacity-85 hover:opacity-100' : 'text-slate-600 hover:text-slate-900'}`}
+            style={customTheme ? { color: customTheme.textColor } : undefined}
+          >
+            {t('kiosk.cancel')}
+          </button>
         </div>
       </div>
     );
@@ -2843,6 +3583,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
            <button
              onClick={() => {
                stopCamera();
+               if (isRegularPhoto) {
+                 setView(regularPhotoBackTarget(enabledModes));
+                 return;
+               }
                setView(routeBackFromPromptStep({
                  prompts: event.prompts,
                  mode: selectedMode || enabledModes[0] || 'photo',
@@ -2902,7 +3646,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         <h2 className={`text-2xl md:text-4xl font-display text-center ${finalImage ? '' : 'animate-pulse'}`} style={{ color: colors.secondary }}>{finalImage ? t('kiosk.photoReadySendWhenDone') : t('kiosk.creatingMagic')}</h2>
         {!finalImage && (
           <p className="text-sm md:text-base text-slate-600 text-center">
-            {uploadProgress || t('kiosk.applyingStyle', { style: getPromptDisplayName(selectedPrompt!) })}
+            {uploadProgress || (isRegularPhoto || !selectedPrompt ? t('kiosk.finishingPhoto') : t('kiosk.applyingStyle', { style: getPromptDisplayName(selectedPrompt) }))}
           </p>
         )}
         {(smsOn || emailOn) && (
@@ -3013,7 +3757,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     <RefreshCw size={18} className="md:w-6 md:h-6" /> {t('kiosk.retake')}
                   </button>
                   <button
-                    onClick={handleGenerate}
+                    onClick={isRegularPhoto ? handleRegularPhoto : handleGenerate}
                     className="flex items-center justify-center gap-1 md:gap-2 flex-1 px-3 md:px-8 py-3 md:py-4 rounded-full text-white font-bold text-sm md:text-lg shadow-lg transition-all min-h-[44px]"
                     style={{
                       backgroundColor: colors.primary,
@@ -3022,7 +3766,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     onMouseEnter={(e) => e.currentTarget.style.opacity = '0.9'}
                     onMouseLeave={(e) => e.currentTarget.style.opacity = '1'}
                   >
-                    {t('kiosk.generateAI')} <ArrowRight size={18} className="md:w-6 md:h-6" />
+                    {isRegularPhoto ? t('kiosk.useThisPhoto') : t('kiosk.generateAI')} <ArrowRight size={18} className="md:w-6 md:h-6" />
                   </button>
               </div>
           </div>
@@ -3188,7 +3932,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       error: printFeedback === 'error',
     };
     const downloadIcon: ShareIcon = { id: 'download', label: t('kiosk.shareDownload'), icon: <Download className={iconClass} />, onClick: () => { void handleDownload(); } };
-    const qrIcon: ShareIcon = { id: 'qr', label: t('kiosk.shareQr'), icon: <QrCode className={iconClass} />, onClick: () => setActiveSheet('qr') };
+    const qrIcon: ShareIcon = { id: 'qr', label: t('kiosk.shareQr'), icon: <QrCode className={iconClass} />, onClick: () => { setQrOpened(true); setActiveSheet('qr'); } };
     const galleryIcon: ShareIcon = { id: 'gallery', label: t('kiosk.shareGallery'), icon: <Images className={iconClass} />, onClick: openGallery };
     const whatsappIcon: ShareIcon = { id: 'whatsapp', label: t('kiosk.shareWhatsApp'), icon: <MessageCircle className={iconClass} />, onClick: () => setActiveSheet('whatsapp') };
     const smsIcon: ShareIcon = { id: 'sms', label: t('kiosk.sms'), icon: <Smartphone className={iconClass} />, onClick: () => setActiveSheet('sms'), done: smsSent, busy: smsSending };
@@ -3378,8 +4122,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       // TOUCH LAYOUT: photo fills every pixel left after the header and the icon bar.
       return (
         <div
-          className={`h-[100dvh] w-full min-h-0 bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 flex overflow-hidden ${shortLandscape ? 'flex-row' : 'flex-col'}`}
+          className={`h-[100dvh] w-full min-h-0 relative flex overflow-hidden ${
+            customTheme ? '' : 'bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100'
+          } ${shortLandscape ? 'flex-row' : 'flex-col'}`}
           style={{
+            ...(customTheme ? { ...customThemeVars, ...getGuestScreenBackgroundStyle(customTheme, false) } : {}),
             paddingTop: 'env(safe-area-inset-top)',
             paddingLeft: 'env(safe-area-inset-left)',
             paddingRight: 'env(safe-area-inset-right)',
@@ -3404,7 +4151,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           )}
           {!shortLandscape && view === 'result' && (
             <div className="flex-shrink-0 text-center pt-3 md:pt-5 px-4">
-              <h2 className="text-lg md:text-3xl text-slate-900 font-display font-bold">{t('kiosk.getYourPhoto')}</h2>
+              <h2
+                className={`text-lg md:text-3xl font-display font-bold ${customTheme ? '' : 'text-slate-900'}`}
+                style={customTheme ? { fontFamily: getFontCssFamily(customTheme.headingFont), color: customTheme.textColor } : undefined}
+              >
+                {customTheme?.sharingHeadline || t('kiosk.getYourPhoto')}
+              </h2>
               <p className="text-xs md:text-base text-slate-600">
                 {!shareUrl ? t('kiosk.downloadNow') : t('kiosk.tapToShare')}
               </p>
@@ -3445,7 +4197,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               </div>
             )}
             {shortLandscape && view === 'result' && (
-              <h2 className="text-lg text-center text-slate-900 font-display font-bold">{t('kiosk.getYourPhoto')}</h2>
+              <h2
+                className={`text-lg text-center font-display font-bold ${customTheme ? '' : 'text-slate-900'}`}
+                style={customTheme ? { fontFamily: getFontCssFamily(customTheme.headingFont), color: customTheme.textColor } : undefined}
+              >
+                {customTheme?.sharingHeadline || t('kiosk.getYourPhoto')}
+              </h2>
             )}
 
             {errorMsg && !activeSheet && (
@@ -3464,6 +4221,16 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             )}
 
             {renderIconRow()}
+
+            {view === 'result' && guestRegenerateVisible && (
+              <button
+                type="button"
+                onClick={handleGuestRegenerate}
+                className="w-full max-w-md mx-auto bg-white border-2 border-slate-900 text-slate-900 font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl hover:bg-slate-100 active:bg-slate-100 transition-colors flex items-center justify-center gap-2 min-h-[52px]"
+              >
+                <Sparkles size={18} className="md:w-6 md:h-6" /> {t('kiosk.regenerate')} ({t('kiosk.regenerationsLeft', { count: guestRegenerationsLeft })})
+              </button>
+            )}
 
             {view !== 'thank-you' && (
               <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
@@ -3485,7 +4252,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     // DESKTOP LAYOUT (mouse, 1024px+): today's split view, image sizing unchanged.
     return (
       <div
-        className="h-[100dvh] w-full min-h-0 bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 flex flex-col lg:flex-row overflow-hidden"
+        className={`h-[100dvh] w-full min-h-0 flex flex-col lg:flex-row overflow-hidden ${
+          customTheme ? '' : 'bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100'
+        }`}
+        style={customTheme ? ({ ...customThemeVars, ...getGuestScreenBackgroundStyle(customTheme, false) } as React.CSSProperties) : undefined}
         onPointerDown={view === 'thank-you' ? undefined : bumpShareActivity}
         onKeyDown={view === 'thank-you' ? undefined : bumpShareActivity}
       >
@@ -3553,7 +4323,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
            ) : (
              <>
                 <div>
-                    <h2 className="text-xl md:text-3xl lg:text-4xl text-slate-900 font-display font-bold mb-1 md:mb-2">{t('kiosk.getYourPhoto')}</h2>
+                    <h2
+                      className="text-xl md:text-3xl lg:text-4xl text-slate-900 font-display font-bold mb-1 md:mb-2"
+                      style={customTheme ? { fontFamily: getFontCssFamily(customTheme.headingFont) } : undefined}
+                    >
+                      {customTheme?.sharingHeadline || t('kiosk.getYourPhoto')}
+                    </h2>
                     <p className="text-xs md:text-base text-slate-600">
                       {!shareUrl ? t('kiosk.downloadNow') : event.downloadEnabled !== false ? t('kiosk.downloadNowOrSent') : t('kiosk.getItSent')}
                     </p>
@@ -3582,6 +4357,17 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     )}
                     {renderIconRow()}
                   </div>
+                )}
+
+
+                {view === 'result' && guestRegenerateVisible && (
+                  <button
+                    type="button"
+                    onClick={handleGuestRegenerate}
+                    className="w-full max-w-md mx-auto bg-white border-2 border-slate-900 text-slate-900 font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl hover:bg-slate-100 active:bg-slate-100 transition-colors flex items-center justify-center gap-2 min-h-[52px]"
+                  >
+                    <Sparkles size={18} className="md:w-6 md:h-6" /> {t('kiosk.regenerate')} ({t('kiosk.regenerationsLeft', { count: guestRegenerationsLeft })})
+                  </button>
                 )}
 
                 {renderCountdown('text-xs md:text-sm text-slate-500')}
@@ -3617,6 +4403,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         intentionalExitRef.current = true;
         exitFullscreen();
         onExit();
+      } else if (passcodeAction === 'fullscreen') {
+        // Correct passcode: leave full screen, and don't let auto-fullscreen switch it back on.
+        manualFullscreenExitRef.current = true;
+        exitFullscreen();
       }
     } else {
       setPasscodeError(true);
@@ -3629,6 +4419,49 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setPasscodeInput('');
     setPasscodeError(false);
   };
+
+  const handleToggleFullscreen = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (document.fullscreenElement || (document as any).webkitFullscreenElement) {
+      // Leaving full screen needs the kiosk passcode when the event has one (same prompt as Exit Kiosk).
+      if (hasPasscode) {
+        setPasscodeAction('fullscreen');
+        setPasscodeInput('');
+        setPasscodeError(false);
+        setShowPasscodePrompt(true);
+        return;
+      }
+      manualFullscreenExitRef.current = true;
+      exitFullscreen();
+    } else {
+      manualFullscreenExitRef.current = false;
+      void requestFullscreen();
+    }
+  };
+
+  // Hidden while already fullscreen, while automatic fullscreen is on, or when the event hides it.
+  const showFullscreenButton = shouldShowKioskFullscreenButton({
+    isFullscreen: isFullscreen || (typeof document !== 'undefined' && !!(document.fullscreenElement || (document as any).webkitFullscreenElement)),
+    fullscreenEnabled,
+    guestTheme: event.guestTheme,
+  });
+
+  // Exit Kiosk, with the Full Screen toggle next to it (when shown).
+  const renderKioskCornerControls = (stopPropagation = false) => (
+    <div className="absolute bottom-4 left-4 md:bottom-10 md:left-10 z-50 flex items-center gap-1 md:gap-2">
+      <button onClick={stopPropagation ? (e) => { e.stopPropagation(); handleExitKiosk(); } : handleExitKiosk} className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4">{t('kiosk.exitKiosk')}</button>
+      {showFullscreenButton && (
+      <button
+        type="button"
+        onClick={handleToggleFullscreen}
+        className="text-slate-400 hover:text-slate-900 text-xs md:text-sm p-2 md:p-4 flex items-center gap-1"
+      >
+        {isFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
+        {isFullscreen ? t('kiosk.exitFullScreen') : t('kiosk.fullScreen')}
+      </button>
+      )}
+    </div>
+  );
 
   const handleExitKiosk = () => {
     if (hasPasscode) {
