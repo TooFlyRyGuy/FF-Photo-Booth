@@ -10,7 +10,7 @@ import { EVENT_IMAGE_FIELDS, EventImageKey, generateEventId } from '../lib/event
 import { mergeSavedEventIntoList, sortEventsByDate, EventDateSort } from '../lib/eventList';
 import { uploadEventImageFile } from '../services/eventAssets';
 import { UserProfile, UserSettings, GlobalSettings, UserCredits, Event, Prompt, ConcurrentEventLimit, EventAccessCode } from '../types';
-import { Loader2, LayoutDashboard, Calendar, Settings as SettingsIcon, LogOut, Zap, Camera, MessageSquare, Plus, Save, Send, X, Image as ImageIcon, Upload, Check, Link2, ExternalLink, ChartBar as BarChart3, Trash2, Pencil, CreditCard, Menu, ChevronLeft, ChevronRight, BookImage, GripVertical, RefreshCw, Images, Users, DollarSign, Search, User as UserIcon, Package, Printer, CircleUser as UserCircle, Copy, Crown, Ticket, Circle as HelpCircle, Smartphone, RotateCcw, QrCode, Download, Clock, MonitorPlay, AlertCircle, FileText } from 'lucide-react';
+import { Loader2, LayoutDashboard, Calendar, Settings as SettingsIcon, LogOut, Zap, Camera, MessageSquare, Plus, Save, Send, X, Image as ImageIcon, Upload, Check, Link2, ExternalLink, ChartBar as BarChart3, Trash2, Pencil, CreditCard, Menu, ChevronLeft, ChevronRight, BookImage, GripVertical, RefreshCw, Images, Users, DollarSign, Search, User as UserIcon, Package, Printer, CircleUser as UserCircle, Copy, Crown, Ticket, Circle as HelpCircle, Smartphone, RotateCcw, QrCode, Download, Clock, MonitorPlay, AlertCircle, FileText, ShieldAlert } from 'lucide-react';
 import Settings from './Settings';
 import EventAnalytics from './EventAnalytics';
 import SubscriptionManager from './SubscriptionManager';
@@ -99,6 +99,8 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
   const [userCredits, setUserCredits] = useState<UserCredits | null>(null);
   const [events, setEvents] = useState<Event[]>([]);
   const [activeTab, setActiveTab] = useState<Tab>('dashboard');
+  // Set when an event saved but its SmugMug gallery could not be created (shown in the editor and events list).
+  const [smugmugGalleryWarning, setSmugmugGalleryWarning] = useState<{ eventId: string; eventName: string; message: string } | null>(null);
   const [showSubscriptionModal, setShowSubscriptionModal] = useState(false);
   const [dashboardStats, setDashboardStats] = useState<DashboardStats>({ totalImages: 0, totalSms: 0, totalEvents: 0, activeEvents: 0 });
   const [chartData, setChartData] = useState<ChartDataPoint[]>([]);
@@ -849,7 +851,21 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
         getUserCredits().then(setUserCredits).catch((err) => console.error('Failed to refresh credits:', err));
       }
       await loadConcurrentEventLimit();
-      setActiveTab('events');
+      if (saved.smugmugGalleryWarning) {
+        // The event itself is saved. Stay in the editor and show why the SmugMug gallery is missing.
+        setSmugmugGalleryWarning({ eventId: saved.id, eventName: saved.name, message: saved.smugmugGalleryWarning });
+        setEditingEvent((prev) => ({
+          ...prev,
+          id: saved.id,
+          smugmugGalleryKey: saved.smugmugGalleryKey || prev.smugmugGalleryKey,
+          smugmugGalleryUrl: saved.smugmugGalleryUrl || prev.smugmugGalleryUrl,
+        }));
+        if (isNewEvent) setActiveTab('edit_event');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else {
+        setSmugmugGalleryWarning(null);
+        setActiveTab('events');
+      }
     } catch (error: any) {
       alert(`Failed to save event: ${error.message}`);
       console.error('Save event error:', error);
@@ -899,6 +915,8 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
     try {
       const newEvent = await duplicateEvent(event.id);
       await loadData();
+      const galleryWarning = (newEvent as Event & { smugmugGalleryWarning?: string | null }).smugmugGalleryWarning;
+      setSmugmugGalleryWarning(galleryWarning ? { eventId: newEvent.id, eventName: newEvent.name, message: galleryWarning } : null);
       alert(`Event duplicated successfully! New kiosk code: ${newEvent.passcode}`);
     } catch (error: any) {
       alert(`Failed to duplicate event: ${error.message}`);
@@ -1496,6 +1514,24 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
               </LoadingButton>
             </header>
 
+            {smugmugGalleryWarning && (
+              <div role="alert" className="bg-amber-50 border-2 border-amber-400 rounded-xl p-4 flex items-start gap-3">
+                <ShieldAlert className="text-amber-600 flex-shrink-0 mt-0.5" size={22} />
+                <div className="flex-1">
+                  <p className="text-sm font-bold text-amber-900">SmugMug gallery not created for "{smugmugGalleryWarning.eventName}"</p>
+                  <p className="text-sm text-amber-800 mt-1">{smugmugGalleryWarning.message}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSmugmugGalleryWarning(null)}
+                  className="text-amber-700 hover:text-amber-900 text-sm font-medium"
+                  aria-label="Dismiss SmugMug warning"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
             <div className="relative mb-6">
               <Search className="absolute left-4 top-1/2 transform -translate-y-1/2 text-slate-400" size={20} />
               <input
@@ -1834,6 +1870,24 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
               </button>
               <h2 className="text-2xl font-bold text-black min-w-0 break-words">{activeTab === 'create_event' ? 'Create New Event' : (editingEvent.name?.trim() || 'Edit Event')}</h2>
             </header>
+
+            {smugmugGalleryWarning && smugmugGalleryWarning.eventId === editingEvent.id && (
+              <div role="alert" className="bg-amber-50 border-2 border-amber-400 rounded-xl p-4 mb-4 flex items-start gap-3">
+                <ShieldAlert className="text-amber-600 flex-shrink-0 mt-0.5" size={22} />
+                <div className="flex-1">
+                  <p className="text-sm font-bold text-amber-900">SmugMug gallery not created</p>
+                  <p className="text-sm text-amber-800 mt-1">{smugmugGalleryWarning.message}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSmugmugGalleryWarning(null)}
+                  className="text-amber-700 hover:text-amber-900 text-sm font-medium"
+                  aria-label="Dismiss SmugMug warning"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
 
             {/* Event Creation Date Display */}
             {activeTab === 'create_event' && (

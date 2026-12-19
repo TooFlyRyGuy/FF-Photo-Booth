@@ -6,6 +6,7 @@ import { buildEventPromptRows, promptOverlayFieldsFromRow } from '../lib/overlay
 import { eventPrintColumns, isMissingPrintSchema, readEventPrintSettings } from '../lib/printStation';
 import { EVENT_IMAGE_COLUMNS, EVENT_IMAGE_FIELDS, EVENT_IMAGE_KEYS, EventImageValues, changedEventImageKeys, generateEventId, isInlineImage, pickEventImages } from '../lib/eventAssets';
 import { hostInlineEventImage } from './eventAssets';
+import { ensureSmugMugGalleryForEvent } from '../lib/smugmugAutoGallery';
 import {
   aggregateDocumentedChartData,
   aggregateDocumentedEventAnalytics,
@@ -1062,7 +1063,10 @@ export const getPromptById = async (promptId: string): Promise<Prompt> => {
  * - Nothing is re-read afterwards. The returned event is the one passed in (plus the new id / hosted URLs).
  * `options.newEventId` lets the editor upload images under the id a new event will get.
  */
-export const saveEvent = async (event: Event, options: { newEventId?: string; writeUnlimitedCredits?: boolean } = {}): Promise<Event> => {
+export const saveEvent = async (
+  event: Event,
+  options: { newEventId?: string; writeUnlimitedCredits?: boolean } = {}
+): Promise<Event & { smugmugGalleryWarning?: string | null }> => {
   const userId = await getUserId();
 
   if (!userId) {
@@ -1098,8 +1102,10 @@ export const saveEvent = async (event: Event, options: { newEventId?: string; wr
     start_datetime: event.startDatetime,
     end_datetime: event.endDatetime,
     sms_message: event.smsMessage,
-    smugmug_gallery_key: event.smugmugGalleryKey,
-    smugmug_gallery_url: event.smugmugGalleryUrl,
+    // Gallery links are only written when the editor has them. An empty value (e.g. a stale editor,
+    // or an event duplicated with blank gallery fields) must not wipe a gallery already on the row.
+    ...(event.smugmugGalleryKey ? { smugmug_gallery_key: event.smugmugGalleryKey } : {}),
+    ...(event.smugmugGalleryUrl ? { smugmug_gallery_url: event.smugmugGalleryUrl } : {}),
     upload_originals_to_gallery: event.uploadOriginalsToGallery || false,
     limit_photos_per_device: event.limitPhotosPerDevice || false,
     max_photos_per_device: event.maxPhotosPerDevice || 0,
@@ -1202,36 +1208,7 @@ export const saveEvent = async (event: Event, options: { newEventId?: string; wr
 
     eventId = newEvent.id;
 
-    if (!event.smugmugGalleryKey) {
-      try {
-        const globalSettings = await getGlobalSettings();
-        if (globalSettings.smugmugConnectionStatus === 'connected') {
-          const { createSmugMugGallery } = await import('./smugmugService');
-          const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
-          const galleryName = event.city ? `${event.name} - ${event.city}` : event.name;
-
-          const { galleryId, galleryUrl } = await createSmugMugGallery(
-            galleryName,
-            'public',
-            anonKey
-          );
-
-          const { error: updateError } = await supabase
-            .from('events')
-            .update({
-              smugmug_gallery_key: galleryId,
-              smugmug_gallery_url: galleryUrl,
-            })
-            .eq('id', eventId);
-
-          if (updateError) {
-            console.error('Failed to update event with SmugMug gallery info:', updateError);
-          }
-        }
-      } catch (smugmugError) {
-        console.error('Failed to create SmugMug gallery:', smugmugError);
-      }
-    }
+    // SmugMug gallery is created/linked after the prompts are saved (see ensureSmugMugGalleryForEvent below).
 
     try {
       const userSettings = await getUserSettingsByUserId(userId);
@@ -1290,12 +1267,64 @@ export const saveEvent = async (event: Event, options: { newEventId?: string; wr
     ...Object.fromEntries(imageKeysToWrite.map((key) => [key, hostedImages[key] ?? null])),
   });
 
+  // Make sure the event has a SmugMug gallery (new events, and existing events that never got one,
+  // e.g. rows added outside the editor). Never blocks the save; failures come back as a warning.
+  const gallery = await ensureSmugMugGalleryForEvent(
+    {
+      eventId,
+      eventName: event.name,
+      city: event.city,
+      formGalleryKey: event.smugmugGalleryKey,
+      formGalleryUrl: event.smugmugGalleryUrl,
+    },
+    {
+      readStoredGallery: async (id) => {
+        const { data, error } = await supabase
+          .from('events')
+          .select('smugmug_gallery_key, smugmug_gallery_url')
+          .eq('id', id)
+          .maybeSingle();
+        if (error || !data) return null;
+        return { key: data.smugmug_gallery_key ?? null, url: data.smugmug_gallery_url ?? null };
+      },
+      isSmugMugConnected: async () => {
+        const globalSettings = await getGlobalSettings(true);
+        return globalSettings.smugmugConnectionStatus === 'connected';
+      },
+      createGallery: async (galleryName) => {
+        const { createSmugMugGallery } = await import('./smugmugService');
+        const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+        return createSmugMugGallery(galleryName, 'public', anonKey);
+      },
+      linkGallery: async (id, galleryKey, galleryUrl) => {
+        // Only fill an empty key, so a gallery linked meanwhile is never overwritten.
+        const { data, error } = await supabase
+          .from('events')
+          .update({ smugmug_gallery_key: galleryKey, smugmug_gallery_url: galleryUrl })
+          .eq('id', id)
+          .or('smugmug_gallery_key.is.null,smugmug_gallery_key.eq.')
+          .select('id');
+        if (error) {
+          console.error('Failed to update event with SmugMug gallery info:', error);
+          throw new Error('the new gallery could not be linked to the event: ' + error.message);
+        }
+        return Array.isArray(data) && data.length > 0;
+      },
+    }
+  );
+  if (gallery.warning) {
+    console.error('SmugMug gallery not created for event:', eventId, gallery.warning);
+  }
+
   clearEventsCache();
   return {
     ...event,
     ...(hostedImages as Partial<Event>),
     id: eventId,
     userId: isUpdate ? event.userId : userId,
+    smugmugGalleryKey: gallery.galleryKey ?? event.smugmugGalleryKey,
+    smugmugGalleryUrl: gallery.galleryUrl ?? event.smugmugGalleryUrl,
+    smugmugGalleryWarning: gallery.warning,
   };
 };
 
