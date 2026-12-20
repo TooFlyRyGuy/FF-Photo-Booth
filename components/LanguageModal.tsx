@@ -31,7 +31,7 @@ const KIOSK_TEXT_GROUPS: KioskTextGroup[] = [
   },
   {
     label: 'Prompt Selection',
-    keys: ['kiosk.chooseYourStyle', 'kiosk.tellUsAboutYou', 'kiosk.cancel', 'kiosk.continue', 'kiosk.requiredField', 'kiosk.aiCreateButton', 'kiosk.aiExpandButton', 'kiosk.aiExpandHint', 'kiosk.aiExpandWorking', 'kiosk.aiExpandFailed'],
+    keys: ['kiosk.chooseYourStyle', 'kiosk.tellUsAboutYou', 'kiosk.cancel', 'kiosk.continue', 'kiosk.requiredField', 'kiosk.aiCreateButton', 'kiosk.aiExpandButton', 'kiosk.aiExpandHint', 'kiosk.aiExpandCardHint', 'kiosk.aiExpandPlaceholder', 'kiosk.aiExpandWorking', 'kiosk.aiExpandFailed'],
   },
   {
     label: 'Camera',
