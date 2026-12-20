@@ -3941,7 +3941,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                 <label className="block text-sm md:text-base font-semibold text-slate-700 mb-1.5">
                   {field.label}{field.required && <span className="text-red-500 ml-0.5">*</span>}
                 </label>
-                {field.type === 'text' && (
+                {field.type === 'text' && !field.aiGenerated && (
                   <input
                     type="text"
                     value={guestAnswers[field.placeholder] || ''}
@@ -3957,7 +3957,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     className={`w-full px-4 py-3 border-2 rounded-lg text-base focus:outline-none focus:border-green-700 ${customizeErrors[field.placeholder] ? 'border-red-400 bg-red-50' : 'border-slate-300'}`}
                   />
                 )}
-                {field.type === 'textarea' && (
+                {field.type === 'textarea' && !field.aiGenerated && (
                   <textarea
                     value={guestAnswers[field.placeholder] || ''}
                     onChange={e => {
@@ -3974,25 +3974,44 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   />
                 )}
                 {field.aiGenerated && (field.type === 'text' || field.type === 'textarea') && (
-                  <div className="mt-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2.5">
-                    <p className="text-xs md:text-sm text-slate-600 leading-relaxed">
-                      <Sparkles size={13} className="inline-block mr-1.5 -mt-0.5 text-amber-500" />
-                      {t('kiosk.aiExpandHint')}
-                    </p>
+                  <p className="text-sm md:text-base text-slate-600 mb-2 leading-snug flex items-start gap-1.5">
+                    <Sparkles size={15} className="mt-0.5 flex-shrink-0 text-amber-500" aria-hidden="true" />
+                    <span>{selectedPrompt?.mode === 'card' ? t('kiosk.aiExpandCardHint') : t('kiosk.aiExpandHint')}</span>
+                  </p>
+                )}
+                {field.aiGenerated && (field.type === 'text' || field.type === 'textarea') && (
+                  <textarea
+                    value={guestAnswers[field.placeholder] || ''}
+                    onChange={e => {
+                      setGuestAnswers({ ...guestAnswers, [field.placeholder]: clampFieldAnswer(field, e.target.value) });
+                      if (customizeErrors[field.placeholder]) {
+                        setCustomizeErrors({ ...customizeErrors, [field.placeholder]: false });
+                      }
+                      if (aiExpandErrors[field.placeholder]) {
+                        setAiExpandErrors({ ...aiExpandErrors, [field.placeholder]: false });
+                      }
+                    }}
+                    rows={5}
+                    placeholder={t('kiosk.aiExpandPlaceholder')}
+                    className={`w-full min-h-[140px] resize-y px-4 py-3.5 border-2 rounded-xl text-base leading-relaxed placeholder:text-slate-400 focus:outline-none focus:border-green-700 ${customizeErrors[field.placeholder] ? 'border-red-400 bg-red-50' : 'border-slate-300 bg-white'}`}
+                  />
+                )}
+                {field.aiGenerated && (field.type === 'text' || field.type === 'textarea') && (
+                  <div className="mt-2.5">
                     <button
                       type="button"
                       onClick={() => handleExpandWithAi(field)}
                       disabled={aiExpandingField !== null}
-                      className="mt-2 inline-flex items-center gap-1.5 bg-white/80 backdrop-blur-sm border border-slate-200 shadow-sm rounded-full text-slate-600 hover:text-slate-900 hover:bg-white text-xs md:text-sm font-medium px-4 py-2.5 min-h-[44px] transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                      className="inline-flex items-center justify-center gap-2 bg-amber-50 hover:bg-amber-100 border-2 border-amber-300 text-amber-950 font-semibold rounded-xl px-4 py-2.5 min-h-[44px] shadow-sm text-sm md:text-base transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                     >
                       {aiExpandingField === field.placeholder ? (
                         <>
-                          <div className="w-3.5 h-3.5 border-2 border-slate-300 border-t-slate-600 rounded-full animate-spin" />
+                          <div className="w-4 h-4 border-2 border-amber-300 border-t-amber-700 rounded-full animate-spin" />
                           {t('kiosk.aiExpandWorking')}
                         </>
                       ) : (
                         <>
-                          <Sparkles size={14} className="text-amber-500" />
+                          <Sparkles size={17} className="text-amber-600" aria-hidden="true" />
                           {guestAnswers[field.placeholder]?.trim() ? t('kiosk.aiExpandButton') : t('kiosk.aiCreateButton')}
                         </>
                       )}
