@@ -3938,9 +3938,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           <div className="w-full max-w-2xl mx-auto space-y-4">
             {visibleFields.map(field => (
               <div key={field.id}>
-                <label className="block text-sm md:text-base font-semibold text-slate-700 mb-1.5">
-                  {field.label}{field.required && <span className="text-red-500 ml-0.5">*</span>}
-                </label>
+                {!(field.aiGenerated && (field.type === 'text' || field.type === 'textarea')) && (
+                  <label className="block text-sm md:text-base font-semibold text-slate-700 mb-1.5">
+                    {field.label}{field.required && <span className="text-red-500 ml-0.5">*</span>}
+                  </label>
+                )}
                 {field.type === 'text' && !field.aiGenerated && (
                   <input
                     type="text"
@@ -3974,52 +3976,54 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   />
                 )}
                 {field.aiGenerated && (field.type === 'text' || field.type === 'textarea') && (
-                  <p className="text-sm md:text-base text-slate-600 mb-2 leading-snug flex items-start gap-1.5">
-                    <Sparkles size={15} className="mt-0.5 flex-shrink-0 text-amber-500" aria-hidden="true" />
-                    <span>{selectedPrompt?.mode === 'card' ? t('kiosk.aiExpandCardHint') : t('kiosk.aiExpandHint')}</span>
-                  </p>
-                )}
-                {field.aiGenerated && (field.type === 'text' || field.type === 'textarea') && (
-                  <textarea
-                    value={guestAnswers[field.placeholder] || ''}
-                    onChange={e => {
-                      setGuestAnswers({ ...guestAnswers, [field.placeholder]: clampFieldAnswer(field, e.target.value) });
-                      if (customizeErrors[field.placeholder]) {
-                        setCustomizeErrors({ ...customizeErrors, [field.placeholder]: false });
-                      }
-                      if (aiExpandErrors[field.placeholder]) {
-                        setAiExpandErrors({ ...aiExpandErrors, [field.placeholder]: false });
-                      }
-                    }}
-                    rows={5}
-                    placeholder={t('kiosk.aiExpandPlaceholder')}
-                    className={`w-full min-h-[140px] resize-y px-4 py-3.5 border-2 rounded-xl text-base leading-relaxed placeholder:text-slate-400 focus:outline-none focus:border-green-700 ${customizeErrors[field.placeholder] ? 'border-red-400 bg-red-50' : 'border-slate-300 bg-white'}`}
-                  />
-                )}
-                {field.aiGenerated && (field.type === 'text' || field.type === 'textarea') && (
-                  <div className="mt-2.5">
-                    <button
-                      type="button"
-                      onClick={() => handleExpandWithAi(field)}
-                      disabled={aiExpandingField !== null}
-                      className="inline-flex items-center justify-center gap-2 bg-amber-50 hover:bg-amber-100 border-2 border-amber-300 text-amber-950 font-semibold rounded-xl px-4 py-2.5 min-h-[44px] shadow-sm text-sm md:text-base transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
-                    >
-                      {aiExpandingField === field.placeholder ? (
-                        <>
-                          <div className="w-4 h-4 border-2 border-amber-300 border-t-amber-700 rounded-full animate-spin" />
-                          {t('kiosk.aiExpandWorking')}
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles size={17} className="text-amber-600" aria-hidden="true" />
-                          {guestAnswers[field.placeholder]?.trim() ? t('kiosk.aiExpandButton') : t('kiosk.aiCreateButton')}
-                        </>
-                      )}
-                    </button>
+                  <>
+                    <div className="flex items-end justify-between gap-2 mb-1.5">
+                      <div className="min-w-0 flex-1">
+                        <label className="block text-sm md:text-base font-semibold text-slate-700 leading-tight">
+                          {field.label}{field.required && <span className="text-red-500 ml-0.5">*</span>}
+                        </label>
+                        <p className="text-xs text-slate-500 leading-snug mt-0.5">
+                          {isCardMode ? t('kiosk.aiExpandCardHint') : t('kiosk.aiExpandHint')}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleExpandWithAi(field)}
+                        disabled={aiExpandingField !== null}
+                        className="shrink-0 inline-flex items-center gap-1.5 bg-amber-50 hover:bg-amber-100 border-2 border-amber-300 text-amber-950 font-semibold rounded-xl px-3 py-2 min-h-[40px] text-xs md:text-sm shadow-sm whitespace-nowrap transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        {aiExpandingField === field.placeholder ? (
+                          <>
+                            <div className="w-4 h-4 border-2 border-amber-300 border-t-amber-700 rounded-full animate-spin" />
+                            {t('kiosk.aiExpandWorking')}
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles size={15} className="text-amber-600" aria-hidden="true" />
+                            {guestAnswers[field.placeholder]?.trim() ? t('kiosk.aiExpandButton') : t('kiosk.aiCreateButton')}
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <textarea
+                      value={guestAnswers[field.placeholder] || ''}
+                      onChange={e => {
+                        setGuestAnswers({ ...guestAnswers, [field.placeholder]: clampFieldAnswer(field, e.target.value) });
+                        if (customizeErrors[field.placeholder]) {
+                          setCustomizeErrors({ ...customizeErrors, [field.placeholder]: false });
+                        }
+                        if (aiExpandErrors[field.placeholder]) {
+                          setAiExpandErrors({ ...aiExpandErrors, [field.placeholder]: false });
+                        }
+                      }}
+                      rows={5}
+                      placeholder={t('kiosk.aiExpandPlaceholder')}
+                      className={`w-full min-h-[140px] resize-y px-4 py-3.5 border-2 rounded-xl text-base leading-relaxed placeholder:text-slate-400 focus:outline-none focus:border-green-700 ${customizeErrors[field.placeholder] ? 'border-red-400 bg-red-50' : 'border-slate-300 bg-white'}`}
+                    />
                     {aiExpandErrors[field.placeholder] && (
                       <p className="text-red-500 text-xs mt-1.5">{t('kiosk.aiExpandFailed')}</p>
                     )}
-                  </div>
+                  </>
                 )}
                 {field.type === 'number' && (
                   <input
