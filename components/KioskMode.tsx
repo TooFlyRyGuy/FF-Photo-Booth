@@ -81,6 +81,7 @@ import {
   regularPhotoRoute,
 } from '../lib/regularPhoto';
 import { regularPhotoOriginalArchive } from '../lib/originalPhotoArchive';
+import { photoArchiveUploadPlan } from '../lib/photoArchivePlan';
 
 /** Turn the captured camera blob into a data URL so it can be composited and uploaded like an AI photo. */
 const blobToDataUrl = (blob: Blob): Promise<string> => new Promise((resolve, reject) => {
@@ -1320,6 +1321,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         // The overlaid version is archived for every photo; when no overlay (or card frame)
         // was applied it is identical to the clean copy and shares its storage paths.
         const compositeDiffers = finalComposite !== cleanImage;
+        // Skip-clean must still store the final photo when no overlay was applied (e.g. trading cards),
+        // otherwise nothing is uploaded and the guest gets no share link.
+        const archivePlan = photoArchiveUploadPlan({ shouldSkipClean, compositeDiffers });
         let overlayPath = '';
         let overlayUrl = compositeDiffers ? finalComposite : bucketUrl;
         let originalPath = '';
@@ -1348,7 +1352,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         })();
 
         // 1. Archive the bare AI generation (no overlay).
-        if (!shouldSkipClean) {
+        if (archivePlan.uploadClean) {
           const bucketResult = await retryAsync(() => uploadGeneratedPhoto(cleanImage, event.id), {
             isSuccess: (r) => !r.error,
             onRetry: (n, why) => console.warn(`Clean photo upload failed (attempt ${n}), retrying:`, why),
@@ -1367,7 +1371,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
 
         // 2. Archive the overlaid version (the guest share copy) for every photo.
-        if (compositeDiffers) {
+        if (archivePlan.uploadFinal) {
           const overlayResult = await retryAsync(() => uploadGeneratedPhoto(finalComposite, event.id), {
             isSuccess: (r) => !r.error,
             onRetry: (n, why) => console.warn(`Overlay photo upload failed (attempt ${n}), retrying:`, why),
@@ -1378,6 +1382,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             overlayUrl = overlayResult.url;
             overlayPath = overlayResult.path;
             compositedHttpsUrl = overlayResult.url;
+            if (archivePlan.finalSharesCleanObject) {
+              // No separate clean copy: this single stored object is also the main photo.
+              bucketUrl = overlayResult.url;
+              bucketPath = overlayResult.path;
+            }
             console.log('✅ Uploaded overlaid image to event-photos bucket:', overlayUrl);
           }
         }
@@ -1783,12 +1792,14 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       let photoRecordId: string | null = null;
       let compositedHttpsUrl: string | null = null;
       const compositeDiffers = finalComposite !== cleanImage;
+      // Same rule as AI photos: skip-clean still stores the final photo when no overlay was applied.
+      const archivePlan = photoArchiveUploadPlan({ shouldSkipClean, compositeDiffers });
       let overlayPath = '';
       let overlayStoredUrl = compositeDiffers ? finalComposite : bucketUrl;
       let originalPath = '';
       let originalUrl = '';
 
-      if (!shouldSkipClean) {
+      if (archivePlan.uploadClean) {
         const bucketResult = await retryAsync(() => uploadGeneratedPhoto(cleanImage, event.id), {
           isSuccess: (r) => !r.error,
           onRetry: (n, why) => console.warn(`Regular photo upload failed (attempt ${n}), retrying:`, why),
@@ -1805,7 +1816,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
       }
 
-      if (compositeDiffers) {
+      if (archivePlan.uploadFinal) {
         const overlayResult = await retryAsync(() => uploadGeneratedPhoto(finalComposite, event.id), {
           isSuccess: (r) => !r.error,
           onRetry: (n, why) => console.warn(`Regular photo overlay upload failed (attempt ${n}), retrying:`, why),
@@ -1816,6 +1827,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           overlayStoredUrl = overlayResult.url;
           overlayPath = overlayResult.path;
           compositedHttpsUrl = overlayResult.url;
+          if (archivePlan.finalSharesCleanObject) {
+            // No separate clean copy: this single stored object is also the main photo.
+            bucketUrl = overlayResult.url;
+            bucketPath = overlayResult.path;
+          }
         }
       }
 
