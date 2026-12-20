@@ -40,9 +40,9 @@ test('English wording: Write with AI / Polish with AI and the back-of-card callo
   const en = dicts[0].src;
   assert.match(en, /'kiosk\.aiCreateButton': 'Write with AI'/);
   assert.match(en, /'kiosk\.aiExpandButton': 'Polish with AI'/);
-  assert.match(en, /'kiosk\.aiExpandHint': 'Type your own, or let AI write or polish it for you\.'/);
-  assert.match(en, /'kiosk\.aiExpandCardHint': 'Appears on the back of your card — type your own, or let AI write or polish it for you\.'/);
-  assert.match(en, /'kiosk\.aiExpandPlaceholder': 'Type your own description here, or tap the button below to have AI write or polish it…'/);
+  assert.match(en, /'kiosk\.aiExpandHint': 'Type your own or use AI\.'/);
+  assert.match(en, /'kiosk\.aiExpandCardHint': 'Back of your card — type your own or use AI\.'/);
+  assert.match(en, /'kiosk\.aiExpandPlaceholder': 'Type your own description here, or tap Write with AI above…'/);
 });
 
 test('the new keys are editable in the Language modal', () => {
@@ -64,12 +64,12 @@ test('AI-assisted text fields get the bigger multi-line box with the placeholder
 });
 
 test('trading card prompts say the text appears on the back of the card, others use the general hint', () => {
-  assert.match(kiosk, /selectedPrompt\?\.mode === 'card' \? t\('kiosk\.aiExpandCardHint'\) : t\('kiosk\.aiExpandHint'\)/);
+  assert.match(kiosk, /\{isCardMode \? t\('kiosk\.aiExpandCardHint'\) : t\('kiosk\.aiExpandHint'\)\}/);
   // the hint is rendered before the big textarea
-  const hint = kiosk.indexOf("selectedPrompt?.mode === 'card' ? t('kiosk.aiExpandCardHint')");
+  const hint = kiosk.indexOf("{isCardMode ? t('kiosk.aiExpandCardHint')");
   const box = kiosk.indexOf("placeholder={t('kiosk.aiExpandPlaceholder')}");
   const button = kiosk.indexOf("border-amber-300 text-amber-950");
-  assert.ok(hint > 0 && box > hint && button > box, 'order should be hint, then box, then AI button');
+  assert.ok(hint > 0 && button > hint && box > button, 'order should be hint and AI button in the header, then the box');
 });
 
 test('the AI button is prominent and keeps its loading and error states', () => {
@@ -79,3 +79,39 @@ test('the AI button is prominent and keeps its loading and error states', () => 
   assert.match(kiosk, /t\('kiosk\.aiExpandFailed'\)/);
 });
 
+
+test('the AI button sits in the compact header row above the textarea', () => {
+  const start = kiosk.indexOf("{field.aiGenerated && (field.type === 'text' || field.type === 'textarea') && (\n                  <>");
+  assert.ok(start > 0, 'AI-assisted field block should render a fragment with the header row');
+  const block = kiosk.slice(start);
+  const header = block.indexOf('flex items-end justify-between gap-2 mb-1.5');
+  const buttonIndex = block.indexOf('<button');
+  const textareaIndex = block.indexOf('<textarea');
+  assert.ok(header >= 0 && header < buttonIndex, 'header row should come first');
+  assert.ok(buttonIndex > 0 && textareaIndex > 0 && buttonIndex < textareaIndex, 'AI button should be rendered before the textarea');
+  // only one AI button: it is no longer rendered below the box
+  const blockEnd = block.indexOf("{field.type === 'number' && (");
+  assert.equal(block.slice(0, blockEnd).split('<button').length - 1, 1);
+  // the error text stays directly below the textarea
+  const error = block.indexOf('aiExpandErrors[field.placeholder] && (');
+  assert.ok(error > textareaIndex);
+  // the standalone label above the field is skipped for AI-assisted fields so the header stays compact
+  assert.ok(kiosk.includes("!(field.aiGenerated && (field.type === 'text' || field.type === 'textarea')) && ("));
+  assert.ok(block.includes('text-xs text-slate-500 leading-snug mt-0.5'));
+});
+
+test('the placeholder points above the box, not below, in every language', () => {
+  const belowWords = ['below', 'abajo', 'ci-dessous', 'unten', 'abaixo', '下方', '下の', '아래'];
+  for (const { name, src } of dicts) {
+    const prefix = "'kiosk.aiExpandPlaceholder': '";
+    const at = src.indexOf(prefix);
+    assert.ok(at >= 0, name + ' is missing kiosk.aiExpandPlaceholder');
+    const valueStart = at + prefix.length;
+    let end = valueStart;
+    while (end < src.length && !(src[end] === "'" && src[end - 1] !== '\\')) end++;
+    const value = src.slice(valueStart, end);
+    for (const word of belowWords) {
+      assert.ok(!value.includes(word), name + ' placeholder still says "' + word + '": ' + value);
+    }
+  }
+});
