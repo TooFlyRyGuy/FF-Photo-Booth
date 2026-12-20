@@ -24,9 +24,14 @@ const dicts = dictNames.map((name, i) => {
 test('all 8 kiosk languages define the AI text block strings as non-empty text', () => {
   for (const { name, src } of dicts) {
     for (const key of KEYS) {
-      const m = src.match(new RegExp("'" + key.replace(/\./g, '\\.') + "': '((?:[^'\\\\]|\\\\.)*)'"));
-      assert.ok(m, name + ' is missing ' + key);
-      assert.ok(m![1].trim().length > 0, name + ' has an empty ' + key);
+      // plain string lookup (no regex) for the "'key': 'value'" entry
+      const prefix = "'" + key + "': '";
+      const at = src.indexOf(prefix);
+      assert.ok(at >= 0, name + ' is missing ' + key);
+      const valueStart = at + prefix.length;
+      let end = valueStart;
+      while (end < src.length && !(src[end] === "'" && src[end - 1] !== '\\')) end++;
+      assert.ok(src.slice(valueStart, end).trim().length > 0, name + ' has an empty ' + key);
     }
   }
 });
