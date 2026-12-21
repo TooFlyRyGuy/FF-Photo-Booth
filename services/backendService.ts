@@ -1,5 +1,6 @@
 import { Event, Prompt, UserProfile, UserCredits, GlobalSettings, UserEventPass, UserSubscriptionType, EventTimeValidation, ConcurrentEventLimit, DeviceUsageEntry, DeviceLimitCheckResult, EventAccessCode, AccessCodeRedemptionResult, PromptTranslation, KioskTextOverride } from '../types';
-import { supabase } from '../lib/supabase';
+import { supabase, supabasePublic } from '../lib/supabase';
+import { withTimeout } from '../lib/withTimeout';
 import { eventPhotoEmailImageUrl } from '../lib/smugmugImage';
 import { addHours } from './timezoneService';
 import { buildEventPromptRows, promptOverlayFieldsFromRow } from '../lib/overlayResolve';
@@ -33,35 +34,77 @@ let cachedGlobalSettings: GlobalSettings | null = null;
 let globalSettingsCacheTimestamp: number | null = null;
 const GLOBAL_SETTINGS_CACHE_TTL = 60000;
 
+const AUTH_LOOKUP_TIMEOUT_MS = 8000;
+
+type SessionUser = {
+  id: string;
+  email?: string;
+  user_metadata?: { full_name?: string };
+};
+
+let sessionUserLookup: Promise<SessionUser | null> | null = null;
+let cachedSessionUser: SessionUser | null = null;
+
+/**
+ * Reads the signed-in user from the local session. Dashboard startup used to call
+ * `getUser()` many times; each call hits `/auth/v1/user` and takes the auth lock.
+ * RLS still enforces access from the JWT on every query, so the session user id
+ * is enough for these client reads.
+ */
+const getSessionUser = async (): Promise<SessionUser | null> => {
+  if (cachedSessionUser && cacheTimestamp && Date.now() - cacheTimestamp < CACHE_TTL) {
+    return cachedSessionUser;
+  }
+
+  if (!sessionUserLookup) {
+    sessionUserLookup = (async () => {
+      try {
+        const { data: { session }, error } = await withTimeout(
+          supabase.auth.getSession(),
+          AUTH_LOOKUP_TIMEOUT_MS,
+          'Session lookup timed out',
+        );
+
+        if (error) {
+          console.error('Error fetching session:', error);
+          return null;
+        }
+
+        const user = session?.user ?? null;
+        if (user) {
+          cachedSessionUser = user;
+          cachedUserId = user.id;
+          cacheTimestamp = Date.now();
+          return user;
+        }
+
+        return null;
+      } catch (error) {
+        console.error('Failed to fetch session user:', error);
+        return null;
+      } finally {
+        sessionUserLookup = null;
+      }
+    })();
+  }
+
+  return sessionUserLookup;
+};
+
 const getUserId = async (): Promise<string | null> => {
   if (cachedUserId && cacheTimestamp && Date.now() - cacheTimestamp < CACHE_TTL) {
     return cachedUserId;
   }
 
-  try {
-    const { data: { user }, error } = await supabase.auth.getUser();
-
-    if (error) {
-      console.error('Error fetching user:', error);
-      return null;
-    }
-
-    if (user) {
-      cachedUserId = user.id;
-      cacheTimestamp = Date.now();
-      return user.id;
-    }
-
-    return null;
-  } catch (error) {
-    console.error('Failed to fetch user ID:', error);
-    return null;
-  }
+  const user = await getSessionUser();
+  return user?.id ?? null;
 };
 
 export const clearUserCache = () => {
   cachedUserId = null;
+  cachedSessionUser = null;
   cacheTimestamp = null;
+  sessionUserLookup = null;
 };
 
 export const clearPromptsCache = () => {
@@ -229,12 +272,7 @@ const deleteImageFromStorage = async (imageUrl: string): Promise<void> => {
 
 export const getUserProfile = async (): Promise<UserProfile> => {
   try {
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-
-    if (authError) {
-      console.error('Auth error:', authError);
-      throw new Error(`Authentication failed: ${authError.message}`);
-    }
+    const user = await getSessionUser();
 
     if (!user) {
       throw new Error('User not authenticated');
@@ -301,7 +339,7 @@ export const getUserProfile = async (): Promise<UserProfile> => {
 };
 
 export const completeOnboarding = async (): Promise<void> => {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
   if (!user) throw new Error('User not authenticated');
 
   const { error } = await supabase
@@ -316,7 +354,7 @@ export const completeOnboarding = async (): Promise<void> => {
 };
 
 export const getUserCredits = async (): Promise<UserCredits> => {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
 
   if (!user) {
     throw new Error('User not authenticated');
@@ -380,7 +418,7 @@ export const getUserCredits = async (): Promise<UserCredits> => {
 };
 
 export const getUserSettings = async (): Promise<UserSettings> => {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
 
   if (!user) {
     throw new Error('User not authenticated');
@@ -430,12 +468,16 @@ export const getUserSettings = async (): Promise<UserSettings> => {
   };
 };
 
-export const getUserSettingsByUserId = async (userId: string | null | undefined): Promise<UserSettings> => {
+export const getUserSettingsByUserId = async (
+  userId: string | null | undefined,
+  options: { publicClient?: boolean } = {},
+): Promise<UserSettings> => {
   if (!userId) {
     return {};
   }
 
-  const { data, error } = await supabase
+  const client = options.publicClient ? supabasePublic : supabase;
+  const { data, error } = await client
     .from('user_settings')
     .select('*')
     .eq('user_id', userId)
@@ -462,7 +504,7 @@ export const getUserSettingsByUserId = async (userId: string | null | undefined)
 };
 
 export const updateUserSettings = async (settings: Partial<UserSettings>): Promise<void> => {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
 
   if (!user) {
     throw new Error('User not authenticated');
@@ -488,7 +530,10 @@ export const updateUserSettings = async (settings: Partial<UserSettings>): Promi
   console.log('User settings updated successfully');
 };
 
-export const getGlobalSettings = async (skipCache: boolean = false): Promise<GlobalSettings> => {
+export const getGlobalSettings = async (
+  skipCache: boolean = false,
+  options: { publicClient?: boolean } = {},
+): Promise<GlobalSettings> => {
   if (!skipCache && cachedGlobalSettings && globalSettingsCacheTimestamp &&
       Date.now() - globalSettingsCacheTimestamp < GLOBAL_SETTINGS_CACHE_TTL) {
     console.log('📦 Using cached global settings');
@@ -497,12 +542,16 @@ export const getGlobalSettings = async (skipCache: boolean = false): Promise<Glo
 
   console.log('🔍 Fetching global settings from database...');
 
+  const client = options.publicClient ? supabasePublic : supabase;
+
   // Try to fetch from global_settings table first (admin access)
-  let { data, error } = await supabase
-    .from('global_settings')
-    .select('*')
-    .limit(1)
-    .maybeSingle();
+  let { data, error } = options.publicClient
+    ? { data: null, error: null }
+    : await client
+      .from('global_settings')
+      .select('*')
+      .limit(1)
+      .maybeSingle();
 
   // If no data returned (RLS denied access silently) or error, try public view
   if (!data || error) {
@@ -512,7 +561,7 @@ export const getGlobalSettings = async (skipCache: boolean = false): Promise<Glo
       console.log('🔓 No data from global_settings (likely RLS), trying public view...');
     }
 
-    const publicResult = await supabase
+    const publicResult = await client
       .from('public_global_settings')
       .select('*')
       .limit(1)
@@ -578,7 +627,7 @@ export const getGlobalSettings = async (skipCache: boolean = false): Promise<Glo
 };
 
 export const updateGlobalSettings = async (settings: Partial<GlobalSettings>): Promise<void> => {
-  const { data: { user } } = await supabase.auth.getUser();
+  const user = await getSessionUser();
 
   if (!user) {
     throw new Error('User not authenticated');
@@ -904,8 +953,11 @@ const mapEventDataToEvent = (eventData: any, prompts: Prompt[] = []): Event => {
   };
 };
 
-const loadEventPrompts = async (eventId: string): Promise<Prompt[]> => {
-  const { data: eventPromptsData } = await supabase
+const loadEventPrompts = async (
+  eventId: string,
+  client: typeof supabase = supabase,
+): Promise<Prompt[]> => {
+  const { data: eventPromptsData } = await client
     .from('event_prompts')
     .select('prompt_id, display_order, overlay_mode, overlay_url')
     .eq('event_id', eventId)
@@ -917,7 +969,7 @@ const loadEventPrompts = async (eventId: string): Promise<Prompt[]> => {
 
   const promptIds = eventPromptsData.map(ep => ep.prompt_id);
 
-  const { data: promptsData } = await supabase
+  const { data: promptsData } = await client
     .from('prompts')
     .select('*')
     .in('id', promptIds)
@@ -953,9 +1005,14 @@ const loadEventPrompts = async (eventId: string): Promise<Prompt[]> => {
  * One event row with the explicit column list. If the database is missing one of the listed columns
  * (an older install), fall back to select('*') so loading never breaks.
  */
-const selectEventRow = async (value: string, column: 'id' | 'passcode', onlyActive = false): Promise<{ data: any; error: any }> => {
+const selectEventRow = async (
+  value: string,
+  column: 'id' | 'passcode',
+  onlyActive = false,
+  client: typeof supabase = supabase,
+): Promise<{ data: any; error: any }> => {
   const run = async (columns: string): Promise<{ data: any; error: any }> => {
-    let query = supabase.from('events').select(columns).eq(column, value);
+    let query = client.from('events').select(columns).eq(column, value);
     if (onlyActive) query = query.eq('is_active', true);
     return (await query.maybeSingle()) as { data: any; error: any };
   };
@@ -1727,7 +1784,7 @@ export const getEventEmailTestSample = async (
 };
 
 export const getEventByPasscode = async (passcode: string): Promise<Event | null> => {
-  const { data: eventData, error } = await selectEventRow(passcode, 'passcode', true);
+  const { data: eventData, error } = await selectEventRow(passcode, 'passcode', true, supabasePublic);
 
   if (error) {
     console.error('Failed to fetch event by passcode:', error);
@@ -1738,7 +1795,7 @@ export const getEventByPasscode = async (passcode: string): Promise<Event | null
     return null;
   }
 
-  const prompts = await loadEventPrompts(eventData.id);
+  const prompts = await loadEventPrompts(eventData.id, supabasePublic);
   return mapEventDataToEvent(eventData, prompts);
 };
 

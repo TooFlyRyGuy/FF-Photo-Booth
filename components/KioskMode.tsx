@@ -15,6 +15,7 @@ import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution, eventHa
 import { connectionRetryDelayMs, NO_CREDITS_RECHECK_MS } from '../lib/creditCheck';
 import { uploadImageWithRetry, uploadGeneratedPhoto, uploadOriginalPhoto, type UploadImageResult } from '../services/storageService';
 import { retryAsync } from '../lib/retry';
+import { withTimeout } from '../lib/withTimeout';
 import { buildBrandedShareUrl, shouldReplaceShareUrlWithSmugmug, shouldUseBrandedShareLink } from '../lib/shareLinks';
 import { buildPrettyPhotoFilename } from '../lib/prettyPhotoFilename';
 import { compressForUpload } from '../services/imageCompression';
@@ -2562,10 +2563,14 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     const loadSettings = async () => {
       try {
         console.log('🔄 Loading settings for event:', event.id, 'userId:', event.userId);
-        const [userSettingsData, globalSettingsData] = await Promise.all([
-          getUserSettingsByUserId(event.userId),
-          getGlobalSettings()
-        ]);
+        const [userSettingsData, globalSettingsData] = await withTimeout(
+          Promise.all([
+            getUserSettingsByUserId(event.userId, { publicClient: true }),
+            getGlobalSettings(false, { publicClient: true })
+          ]),
+          15000,
+          'Kiosk configuration timed out',
+        );
         console.log('⚙️ Settings loaded:', {
           geminiEnabled: globalSettingsData.geminiEnabled,
           geminiModel: globalSettingsData.geminiModel,

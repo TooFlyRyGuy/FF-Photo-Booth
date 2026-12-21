@@ -34,6 +34,7 @@ import OnboardingTutorial from './OnboardingTutorial';
 import PromptEditor from './PromptEditor';
 import { User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
+import { withTimeout } from '../lib/withTimeout';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
 import { QRCodeSVG } from 'qrcode.react';
 import QRCodeLib from 'qrcode';
@@ -217,20 +218,28 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       setIsLoading(true);
       setLoadError(null);
 
-      const profileData = await getUserProfile();
+      const { profileData, settingsData, globalData, creditsData, eventsData } = await withTimeout(
+        (async () => {
+          const profileData = await getUserProfile();
 
-      if (!profileData) {
-        throw new Error('Unable to load user profile');
-      }
+          if (!profileData) {
+            throw new Error('Unable to load user profile');
+          }
 
-      const isAdmin = profileData.role?.toLowerCase() === 'admin';
+          const isAdmin = profileData.role?.toLowerCase() === 'admin';
 
-      const [settingsData, globalData, creditsData, eventsData] = await Promise.all([
-        getUserSettings(),
-        getGlobalSettings(),
-        getUserCredits(),
-        isAdmin ? getAllEvents() : getEvents()
-      ]);
+          const [settingsData, globalData, creditsData, eventsData] = await Promise.all([
+            getUserSettings(),
+            getGlobalSettings(),
+            getUserCredits(),
+            isAdmin ? getAllEvents() : getEvents()
+          ]);
+
+          return { profileData, settingsData, globalData, creditsData, eventsData };
+        })(),
+        20000,
+        'Dashboard load timed out. Please try again.',
+      );
 
       setUserProfile(profileData);
       setUserSettings(settingsData);

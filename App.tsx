@@ -5,6 +5,12 @@ import { getEventByPasscode, clearUserCache, redeemAccessCode, getDeviceToken, g
 import { supabase } from './lib/supabase';
 import { User } from '@supabase/supabase-js';
 import { I18nProvider, LanguageCode } from './lib/i18n';
+import { withTimeout } from './lib/withTimeout';
+import { readPublicKioskParams } from './lib/kioskEntry';
+
+const AUTH_STARTUP_TIMEOUT_MS = 10000;
+const KIOSK_LOAD_TIMEOUT_MS = 15000;
+const STARTUP_LOADING_TIMEOUT_MS = 20000;
 
 const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
 const KioskMode = lazy(() => import('./components/KioskMode'));
@@ -118,7 +124,11 @@ const AppContent: React.FC<AppContentProps> = ({
     setError('');
     setIsLoadingKiosk(true);
     try {
-      const event = await getEventByPasscode(eventCode.trim());
+      const event = await withTimeout(
+        getEventByPasscode(eventCode.trim()),
+        KIOSK_LOAD_TIMEOUT_MS,
+        'Event lookup timed out',
+      );
       if (event) {
         launchKiosk(event);
       } else {
@@ -141,8 +151,7 @@ const AppContent: React.FC<AppContentProps> = ({
 
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
-    const kioskPasscode = urlParams.get('kiosk');
-    const accessToken = urlParams.get('access');
+    const { kioskPasscode, accessToken } = readPublicKioskParams(window.location.search);
     const marketingView = urlParams.get('marketing');
     const libraryView = urlParams.get('library');
     const isKioskMode = !!kioskPasscode || !!accessToken;
@@ -150,108 +159,157 @@ const AppContent: React.FC<AppContentProps> = ({
 
     console.log('[App] Init - kiosk passcode:', kioskPasscode, 'marketingView:', marketingView, 'libraryView:', libraryView);
 
+    const readSession = async () => {
+      const { data: { session } } = await withTimeout(
+        supabase.auth.getSession(),
+        AUTH_STARTUP_TIMEOUT_MS,
+        'Session lookup timed out',
+      );
+      return session;
+    };
+
+    const attachSessionUserInBackground = () => {
+      void readSession()
+        .then((session) => {
+          if (session?.user) setUser(session.user);
+        })
+        .catch((err) => {
+          console.warn('[App] Background session lookup skipped:', err);
+        });
+    };
+
+    const fallbackFromFailedKiosk = async () => {
+      try {
+        const session = await readSession();
+        if (session?.user) {
+          setUser(session.user);
+          setView('admin');
+          return;
+        }
+      } catch (err) {
+        console.warn('[App] Session lookup after kiosk failure skipped:', err);
+      }
+      setView('landing');
+    };
+
     const initializeAuth = async () => {
       console.log('[App] Starting initializeAuth');
 
-      // Library is public but admins get edit capabilities
-      if (libraryView) {
-        setView('library');
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session?.user) {
-          const { data: profile } = await supabase
-            .from('user_profiles')
-            .select('role')
-            .eq('id', session.user.id)
-            .maybeSingle();
-          if (profile?.role === 'admin') {
-            setUser(session.user);
+      try {
+        // Library is public but admins get edit capabilities
+        if (libraryView) {
+          setView('library');
+          try {
+            const session = await readSession();
+            if (session?.user) {
+              const { data: profile } = await supabase
+                .from('user_profiles')
+                .select('role')
+                .eq('id', session.user.id)
+                .maybeSingle();
+              if (profile?.role === 'admin') {
+                setUser(session.user);
+              }
+            }
+          } catch (err) {
+            console.warn('[App] Library session lookup skipped:', err);
           }
+          return;
         }
-        return;
-      }
 
-      const { data: { session } } = await supabase.auth.getSession();
-      console.log('[App] Session state:', session?.user ? 'logged in' : 'logged out');
-
-      if (marketingView) {
-        console.log('[App] Marketing view detected');
-        if (session?.user) {
-          const { data: profile } = await supabase
-            .from('user_profiles')
-            .select('role')
-            .eq('id', session.user.id)
-            .single();
-
-          if (profile?.role === 'admin') {
-            setUser(session.user);
-            setView('marketing');
-          } else {
-            setView('landing');
+        // Public kiosk/access links must never wait on a login/session check.
+        if (accessToken) {
+          console.log('[App] Access token detected - redeeming');
+          try {
+            const deviceToken = getDeviceToken();
+            const result = await withTimeout(
+              redeemAccessCode(accessToken, deviceToken),
+              KIOSK_LOAD_TIMEOUT_MS,
+              'Access code lookup timed out',
+            );
+            if (result.status === 'success' && result.passcode) {
+              const event = await withTimeout(
+                getEventByPasscode(result.passcode),
+                KIOSK_LOAD_TIMEOUT_MS,
+                'Event lookup timed out',
+              );
+              if (event) {
+                setActiveEvent(event);
+                setView('kiosk');
+              } else {
+                setAccessError('Event not found. Please contact the event organizer.');
+                setView('access-denied');
+              }
+            } else if (result.status === 'already_used') {
+              setAccessError('This access pass has already been used.');
+              setView('access-denied');
+            } else if (result.status === 'disabled') {
+              setAccessError('QR access is not enabled for this event.');
+              setView('access-denied');
+            } else {
+              setAccessError('This access code is invalid.');
+              setView('access-denied');
+            }
+          } catch (err) {
+            console.error('[App] Error redeeming access code:', err);
+            setAccessError('Failed to verify access code. Please try again.');
+            setView('access-denied');
           }
-        } else {
-          setView('landing');
+          attachSessionUserInBackground();
+          return;
         }
-        return;
-      }
 
-      if (accessToken) {
-        console.log('[App] Access token detected - redeeming');
-        try {
-          const deviceToken = getDeviceToken();
-          const result = await redeemAccessCode(accessToken, deviceToken);
-          if (result.status === 'success' && result.passcode) {
-            const event = await getEventByPasscode(result.passcode);
+        if (kioskPasscode) {
+          console.log('[App] Kiosk mode detected - loading event');
+          try {
+            const event = await withTimeout(
+              getEventByPasscode(kioskPasscode),
+              KIOSK_LOAD_TIMEOUT_MS,
+              'Event lookup timed out',
+            );
+            console.log('[App] Event loaded:', event?.name || 'null');
             if (event) {
               setActiveEvent(event);
               setView('kiosk');
+              console.log('[App] View set to kiosk');
             } else {
-              setAccessError('Event not found. Please contact the event organizer.');
-              setView('access-denied');
+              console.log('[App] No event found');
+              setError('Invalid event code');
+              await fallbackFromFailedKiosk();
             }
-          } else if (result.status === 'already_used') {
-            setAccessError('This access pass has already been used.');
-            setView('access-denied');
-          } else if (result.status === 'disabled') {
-            setAccessError('QR access is not enabled for this event.');
-            setView('access-denied');
-          } else {
-            setAccessError('This access code is invalid.');
-            setView('access-denied');
+          } catch (err) {
+            console.error('[App] Error loading event:', err);
+            setError('Failed to load event');
+            await fallbackFromFailedKiosk();
           }
-        } catch (err) {
-          console.error('[App] Error redeeming access code:', err);
-          setAccessError('Failed to verify access code. Please try again.');
-          setView('access-denied');
+          attachSessionUserInBackground();
+          return;
         }
-        if (session?.user) {
-          setUser(session.user);
-        }
-        return;
-      }
 
-      if (kioskPasscode) {
-        console.log('[App] Kiosk mode detected - loading event');
-        try {
-          const event = await getEventByPasscode(kioskPasscode);
-          console.log('[App] Event loaded:', event?.name || 'null');
-          if (event) {
-            setActiveEvent(event);
-            setView('kiosk');
-            console.log('[App] View set to kiosk');
+        const session = await readSession();
+        console.log('[App] Session state:', session?.user ? 'logged in' : 'logged out');
+
+        if (marketingView) {
+          console.log('[App] Marketing view detected');
+          if (session?.user) {
+            const { data: profile } = await supabase
+              .from('user_profiles')
+              .select('role')
+              .eq('id', session.user.id)
+              .single();
+
+            if (profile?.role === 'admin') {
+              setUser(session.user);
+              setView('marketing');
+            } else {
+              setView('landing');
+            }
           } else {
-            console.log('[App] No event found');
-            setError('Invalid event code');
-            setView(session?.user ? 'admin' : 'landing');
+            setView('landing');
           }
-        } catch (err) {
-          console.error('[App] Error loading event:', err);
-          setError('Failed to load event');
-          setView(session?.user ? 'admin' : 'landing');
+          return;
         }
-        if (session?.user) {
-          setUser(session.user);
-        }
-      } else {
+
         console.log('[App] No kiosk mode - normal flow');
         if (session?.user) {
           setUser(session.user);
@@ -259,10 +317,22 @@ const AppContent: React.FC<AppContentProps> = ({
         } else {
           setView('landing');
         }
+      } catch (err) {
+        console.error('[App] Startup initialization failed:', err);
+        setError('Failed to start. Please try again.');
+        setView('landing');
       }
     };
 
     initializeAuth();
+
+    const loadingWatchdog = window.setTimeout(() => {
+      if (viewRef.current === 'loading') {
+        console.error('[App] Startup stayed on the loading screen; falling back');
+        setError('Loading timed out. Please try again.');
+        setView('landing');
+      }
+    }, STARTUP_LOADING_TIMEOUT_MS);
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       console.log('[App] onAuthStateChange fired - event:', event, 'session:', session?.user ? 'logged in' : 'logged out', 'isKioskMode:', isKioskMode);
@@ -300,6 +370,7 @@ const AppContent: React.FC<AppContentProps> = ({
     });
 
     return () => {
+      window.clearTimeout(loadingWatchdog);
       subscription.unsubscribe();
     };
   }, []);
