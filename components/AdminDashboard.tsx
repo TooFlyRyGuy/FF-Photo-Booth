@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import LoadingButton from './LoadingButton';
 import { parseCreditLimitInput } from '../lib/eventCredits';
 import { isKnownGeminiImageModel, NANO_BANANA_3_LABEL, NANO_BANANA_3_MODEL_ID } from '../lib/geminiImageModels';
@@ -34,6 +34,7 @@ import OnboardingTutorial from './OnboardingTutorial';
 import PromptEditor from './PromptEditor';
 import { User } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
+import { withTimeout } from '../lib/withTimeout';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
 import { QRCodeSVG } from 'qrcode.react';
 import QRCodeLib from 'qrcode';
@@ -113,6 +114,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const loadGenerationRef = useRef(0);
 
   // Event Editor State
   const [editingEvent, setEditingEvent] = useState<Partial<Event>>({});
@@ -213,24 +215,35 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
   };
 
   const loadData = async () => {
+    const generation = ++loadGenerationRef.current;
     try {
       setIsLoading(true);
       setLoadError(null);
 
-      const profileData = await getUserProfile();
+      const { profileData, settingsData, globalData, creditsData, eventsData } = await withTimeout(
+        (async () => {
+          const profileData = await getUserProfile();
 
-      if (!profileData) {
-        throw new Error('Unable to load user profile');
-      }
+          if (!profileData) {
+            throw new Error('Unable to load user profile');
+          }
 
-      const isAdmin = profileData.role?.toLowerCase() === 'admin';
+          const isAdmin = profileData.role?.toLowerCase() === 'admin';
 
-      const [settingsData, globalData, creditsData, eventsData] = await Promise.all([
-        getUserSettings(),
-        getGlobalSettings(),
-        getUserCredits(),
-        isAdmin ? getAllEvents() : getEvents()
-      ]);
+          const [settingsData, globalData, creditsData, eventsData] = await Promise.all([
+            getUserSettings(),
+            getGlobalSettings(),
+            getUserCredits(),
+            isAdmin ? getAllEvents() : getEvents()
+          ]);
+
+          return { profileData, settingsData, globalData, creditsData, eventsData };
+        })(),
+        20000,
+        'Dashboard load timed out. Please try again.',
+      );
+
+      if (generation !== loadGenerationRef.current) return;
 
       setUserProfile(profileData);
       setUserSettings(settingsData);
@@ -254,6 +267,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
 
       setIsLoading(false);
     } catch (error) {
+      if (generation !== loadGenerationRef.current) return;
       console.error('Failed to load data:', error);
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       setLoadError(errorMessage);

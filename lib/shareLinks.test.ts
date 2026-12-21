@@ -78,7 +78,7 @@ test('public and private sharing events both use branded links', () => {
 test('kiosk asks for a branded link on both photo save paths', () => {
   const brandedCalls = kiosk.split('shouldUseBrandedShareLink(event)').length - 1;
   assert.equal(brandedCalls, 2);
-  assert.equal(kiosk.split('fetchEventPhotoShareMeta(photoRecordId)').length - 1, 2);
+  assert.equal(kiosk.split('fetchEventPhotoShareMeta(photoRecordId, { publicClient: true })').length - 1, 2);
   assert.equal((kiosk.match(/buildBrandedShareUrl\(shareMeta\.shareCode/g) || []).length, 2);
   assert.match(kiosk, /eventName: event\.name/);
   assert.match(kiosk, /photoSeq: shareMeta\.photoSeq/);

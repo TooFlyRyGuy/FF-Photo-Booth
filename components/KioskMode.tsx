@@ -15,6 +15,7 @@ import { eventLimitBlocks, hasEventCreditLimit, creditCostForResolution, eventHa
 import { connectionRetryDelayMs, NO_CREDITS_RECHECK_MS } from '../lib/creditCheck';
 import { uploadImageWithRetry, uploadGeneratedPhoto, uploadOriginalPhoto, type UploadImageResult } from '../services/storageService';
 import { retryAsync } from '../lib/retry';
+import { withTimeout } from '../lib/withTimeout';
 import { buildBrandedShareUrl, shouldReplaceShareUrlWithSmugmug, shouldUseBrandedShareLink } from '../lib/shareLinks';
 import { buildPrettyPhotoFilename } from '../lib/prettyPhotoFilename';
 import { compressForUpload } from '../services/imageCompression';
@@ -626,7 +627,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       let eventStatus: { creditLimit: number | null; creditsUsed: number; remaining: number | null } | null = null;
       if (!bypassCredits && hasEventCreditLimit(event.creditLimit)) {
         try {
-          eventStatus = await getEventCreditStatus(event.id);
+          eventStatus = await getEventCreditStatus(event.id, { publicClient: true });
         } catch (err) {
           console.error('Event credit status check failed, allowing through:', err);
         }
@@ -644,7 +645,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           proceedToPrompts();
         }
       } else {
-        const creditCheck = await checkCreditAvailability(event.userId, 'image', creditCost);
+        const creditCheck = await checkCreditAvailability(event.userId, 'image', creditCost, { publicClient: true });
 
         if (creditCheck.status === 'error') {
           // Could not reach the balance check (Wi-Fi drop, RPC error, timeout). Never show OUT OF CREDITS for this.
@@ -1429,7 +1430,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         // Any problem (no code yet, lookup failed) keeps the normal link.
         let guestShareUrl = shareableLocalUrl;
         if (shareableLocalUrl && photoRecordId && shouldUseBrandedShareLink(event)) {
-          const shareMeta = await fetchEventPhotoShareMeta(photoRecordId);
+          const shareMeta = await fetchEventPhotoShareMeta(photoRecordId, { publicClient: true });
           const brandedUrl = buildBrandedShareUrl(shareMeta.shareCode, undefined, {
             eventName: event.name,
             photoSeq: shareMeta.photoSeq,
@@ -1885,7 +1886,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       // photo.funframephoto.com/<code>/<prettyFilename>.
       let guestShareUrl = shareableLocalUrl;
       if (shareableLocalUrl && photoRecordId && shouldUseBrandedShareLink(event)) {
-        const shareMeta = await fetchEventPhotoShareMeta(photoRecordId);
+        const shareMeta = await fetchEventPhotoShareMeta(photoRecordId, { publicClient: true });
         const brandedUrl = buildBrandedShareUrl(shareMeta.shareCode, undefined, {
           eventName: event.name,
           photoSeq: shareMeta.photoSeq,
@@ -2448,7 +2449,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     const ext = isStickerMode ? 'png' : 'jpg';
     let seqOrCode: number | string | null = null;
     if (bucketPhotoId) {
-      const meta = await fetchEventPhotoShareMeta(bucketPhotoId);
+      const meta = await fetchEventPhotoShareMeta(bucketPhotoId, { publicClient: true });
       seqOrCode = meta.photoSeq ?? meta.shareCode;
     }
     const filename = buildPrettyPhotoFilename(event.name, seqOrCode, ext);
@@ -2509,7 +2510,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     let cancelled = false;
     const timer = setTimeout(async () => {
       const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution) * creditMultiplierForModes(event.enabledModes);
-      const check = await checkCreditAvailability(event.userId, 'image', creditCost);
+      const check = await checkCreditAvailability(event.userId, 'image', creditCost, { publicClient: true });
       if (cancelled) return;
       if (check.status === 'error') {
         setCreditRetryAttempt((a) => a + 1);
@@ -2532,7 +2533,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       if (inFlight) return;
       inFlight = true;
       const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution) * creditMultiplierForModes(event.enabledModes);
-      const check = await checkCreditAvailability(event.userId, 'image', creditCost);
+      const check = await checkCreditAvailability(event.userId, 'image', creditCost, { publicClient: true });
       inFlight = false;
       if (!cancelled && check.status === 'ok') {
         setView((current) => (current === 'no-credits' ? 'attract' : current));
@@ -2562,10 +2563,14 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     const loadSettings = async () => {
       try {
         console.log('🔄 Loading settings for event:', event.id, 'userId:', event.userId);
-        const [userSettingsData, globalSettingsData] = await Promise.all([
-          getUserSettingsByUserId(event.userId),
-          getGlobalSettings()
-        ]);
+        const [userSettingsData, globalSettingsData] = await withTimeout(
+          Promise.all([
+            getUserSettingsByUserId(event.userId, { publicClient: true }),
+            getGlobalSettings(false, { publicClient: true })
+          ]),
+          15000,
+          'Kiosk configuration timed out',
+        );
         console.log('⚙️ Settings loaded:', {
           geminiEnabled: globalSettingsData.geminiEnabled,
           geminiModel: globalSettingsData.geminiModel,
@@ -2741,7 +2746,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       try {
         const promptIds = event.prompts.map(p => p.id).filter(Boolean);
         if (promptIds.length === 0) return;
-        const batch = await getPromptTranslationsBatch(promptIds);
+        const batch = await getPromptTranslationsBatch(promptIds, { publicClient: true });
         const map: Record<string, { name: string; description: string }> = {};
         for (const [, trans] of Object.entries(batch)) {
           for (const t of trans) {
@@ -2766,7 +2771,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         return;
       }
       try {
-        const overrides = await getKioskTextOverrides(event.id);
+        const overrides = await getKioskTextOverrides(event.id, { publicClient: true });
         const map: Record<string, string> = {};
         for (const o of overrides) {
           if (o.languageCode === kioskLanguage) {
@@ -3724,7 +3729,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           const creditCost = creditCostForResolution(event.imageResolution || globalSettings?.geminiResolution) * creditMultiplierForModes([modeKey]);
           if (hasEventCreditLimit(event.creditLimit)) {
             try {
-              const eventStatus = await getEventCreditStatus(event.id);
+              const eventStatus = await getEventCreditStatus(event.id, { publicClient: true });
               if (eventStatus && eventLimitBlocks(eventStatus.creditLimit, eventStatus.creditsUsed, creditCost)) {
                 setView('event-limit-reached');
                 return;
@@ -3733,7 +3738,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               console.error('Event credit status check failed, allowing through:', err);
             }
           }
-          const creditCheck = await checkCreditAvailability(event.userId, 'image', creditCost);
+          const creditCheck = await checkCreditAvailability(event.userId, 'image', creditCost, { publicClient: true });
           if (creditCheck.status === 'no-credits') {
             setView('no-credits');
             return;
