@@ -44,6 +44,7 @@ type SessionUser = {
 
 let sessionUserLookup: Promise<SessionUser | null> | null = null;
 let cachedSessionUser: SessionUser | null = null;
+let sessionCacheGeneration = 0;
 
 /**
  * Reads the signed-in user from the local session. Dashboard startup used to call
@@ -57,6 +58,7 @@ const getSessionUser = async (): Promise<SessionUser | null> => {
   }
 
   if (!sessionUserLookup) {
+    const generation = sessionCacheGeneration;
     sessionUserLookup = (async () => {
       try {
         const { data: { session }, error } = await withTimeout(
@@ -64,6 +66,10 @@ const getSessionUser = async (): Promise<SessionUser | null> => {
           AUTH_LOOKUP_TIMEOUT_MS,
           'Session lookup timed out',
         );
+
+        if (generation !== sessionCacheGeneration) {
+          return session?.user ?? null;
+        }
 
         if (error) {
           console.error('Error fetching session:', error);
@@ -83,7 +89,9 @@ const getSessionUser = async (): Promise<SessionUser | null> => {
         console.error('Failed to fetch session user:', error);
         return null;
       } finally {
-        sessionUserLookup = null;
+        if (generation === sessionCacheGeneration) {
+          sessionUserLookup = null;
+        }
       }
     })();
   }
@@ -101,6 +109,7 @@ const getUserId = async (): Promise<string | null> => {
 };
 
 export const clearUserCache = () => {
+  sessionCacheGeneration += 1;
   cachedUserId = null;
   cachedSessionUser = null;
   cacheTimestamp = null;
@@ -1898,10 +1907,14 @@ const readPhotoSeq = (value: unknown): number | null => {
  * Share code + optional per-event sequence for a saved photo. photo_seq is omitted
  * when that column has not been added yet, so branded links still work.
  */
-export const fetchEventPhotoShareMeta = async (photoId: string): Promise<EventPhotoShareMeta> => {
+export const fetchEventPhotoShareMeta = async (
+  photoId: string,
+  options: { publicClient?: boolean } = {},
+): Promise<EventPhotoShareMeta> => {
   const empty: EventPhotoShareMeta = { shareCode: null, photoSeq: null };
+  const client = options.publicClient ? supabasePublic : supabase;
   try {
-    const first = await supabase
+    const first = await client
       .from('event_photos')
       .select('share_code, photo_seq')
       .eq('id', photoId)
@@ -1910,7 +1923,7 @@ export const fetchEventPhotoShareMeta = async (photoId: string): Promise<EventPh
     let data = first.data as { share_code?: string | null; photo_seq?: number | string | null } | null;
     let error = first.error;
     if (error && /photo_seq/i.test(error.message || '')) {
-      const fallback = await supabase
+      const fallback = await client
         .from('event_photos')
         .select('share_code')
         .eq('id', photoId)
@@ -3454,10 +3467,14 @@ export const getPromptTranslations = async (promptId: string): Promise<PromptTra
   }));
 };
 
-export const getPromptTranslationsBatch = async (promptIds: string[]): Promise<Record<string, PromptTranslation[]>> => {
+export const getPromptTranslationsBatch = async (
+  promptIds: string[],
+  options: { publicClient?: boolean } = {},
+): Promise<Record<string, PromptTranslation[]>> => {
   if (promptIds.length === 0) return {};
 
-  const { data, error } = await supabase
+  const client = options.publicClient ? supabasePublic : supabase;
+  const { data, error } = await client
     .from('prompt_translations')
     .select('id, prompt_id, language_code, name, description')
     .in('prompt_id', promptIds);
@@ -3563,8 +3580,12 @@ export const autoTranslatePrompts = async (
 
 // --- Kiosk Text Overrides ---
 
-export const getKioskTextOverrides = async (eventId: string): Promise<KioskTextOverride[]> => {
-  const { data, error } = await supabase
+export const getKioskTextOverrides = async (
+  eventId: string,
+  options: { publicClient?: boolean } = {},
+): Promise<KioskTextOverride[]> => {
+  const client = options.publicClient ? supabasePublic : supabase;
+  const { data, error } = await client
     .from('kiosk_text_overrides')
     .select('id, event_id, language_code, text_key, text_value')
     .eq('event_id', eventId);

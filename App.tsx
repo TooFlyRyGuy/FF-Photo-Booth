@@ -337,6 +337,10 @@ const AppContent: React.FC<AppContentProps> = ({
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       console.log('[App] onAuthStateChange fired - event:', event, 'session:', session?.user ? 'logged in' : 'logged out', 'isKioskMode:', isKioskMode);
 
+      if (event === 'SIGNED_IN' || event === 'SIGNED_OUT' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+        clearUserCache();
+      }
+
       if (isKioskMode || viewRef.current === 'kiosk') {
         console.log('[App] In kiosk mode - ignoring auth change');
         if (session?.user) {

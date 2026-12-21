@@ -41,3 +41,32 @@ test('runs the operation once even if the lock is acquired after the timeout fal
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(calls, 1);
 });
+
+test('returns the async fn value when lock abort rejects before fn resolves', async () => {
+  const abortingLocks = {
+    request: (_name: string, opts: { signal?: AbortSignal }) => new Promise((_resolve, reject) => {
+      const abort = () => {
+        const error = new Error('The operation was aborted');
+        error.name = 'AbortError';
+        reject(error);
+      };
+      if (opts?.signal?.aborted) {
+        abort();
+        return;
+      }
+      opts?.signal?.addEventListener('abort', abort, { once: true });
+    }),
+  } as unknown as LockManager;
+
+  let calls = 0;
+  const lock = createTimeoutLock(20, abortingLocks);
+  const value = await lock('lock:auth', -1, async () => {
+    calls += 1;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    return 'resolved-after-abort';
+  });
+
+  assert.equal(value, 'resolved-after-abort');
+  assert.notEqual(value, undefined);
+  assert.equal(calls, 1);
+});

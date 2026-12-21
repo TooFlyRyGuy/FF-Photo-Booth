@@ -1,4 +1,4 @@
-import { supabase } from '../lib/supabase';
+import { supabase, supabasePublic } from '../lib/supabase';
 import { decideCreditCheck, CREDIT_CHECK_TIMEOUT_MS, type CreditCheckStatus, type CreditRpcOutcome } from '../lib/creditCheck';
 import {
   fetchTotalCreditsResult,
@@ -182,7 +182,8 @@ export const getCreditTopupProducts = async (): Promise<CreditTopupProduct[]> =>
 export const checkCreditAvailability = async (
   userId: string,
   type: 'image' | 'event' = 'image',
-  creditCost: number = 1
+  creditCost: number = 1,
+  options: { publicClient?: boolean } = {},
 ): Promise<{
   available: boolean;
   status: CreditCheckStatus;
@@ -198,7 +199,8 @@ export const checkCreditAvailability = async (
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), CREDIT_CHECK_TIMEOUT_MS);
     try {
-      const { data, error } = await supabase
+      const client = options.publicClient ? supabasePublic : supabase;
+      const { data, error } = await client
         .rpc('get_user_credit_balance', { p_user_id: userId })
         .abortSignal(controller.signal)
         .maybeSingle();
@@ -296,8 +298,12 @@ export interface EventCreditStatus {
   remaining: number | null;
 }
 
-export const getEventCreditStatus = async (eventId: string): Promise<EventCreditStatus> => {
-  const { data, error } = await supabase
+export const getEventCreditStatus = async (
+  eventId: string,
+  options: { publicClient?: boolean } = {},
+): Promise<EventCreditStatus> => {
+  const client = options.publicClient ? supabasePublic : supabase;
+  const { data, error } = await client
     .rpc('get_event_credit_status', { p_event_id: eventId })
     .maybeSingle();
 

@@ -30,22 +30,12 @@ export function createTimeoutLock(
       return fn();
     }
 
-    let ran = false;
-    let result: R;
-    let runError: unknown;
-    const runOnce = async (): Promise<R> => {
-      if (ran) {
-        if (runError) throw runError;
-        return result;
+    let runPromise: Promise<R> | null = null;
+    const runOnce = (): Promise<R> => {
+      if (!runPromise) {
+        runPromise = fn();
       }
-      ran = true;
-      try {
-        result = await fn();
-        return result;
-      } catch (error) {
-        runError = error;
-        throw error;
-      }
+      return runPromise;
     };
 
     let acquired = false;
