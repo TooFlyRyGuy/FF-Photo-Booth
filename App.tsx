@@ -8,7 +8,7 @@ import { I18nProvider, LanguageCode } from './lib/i18n';
 import { withTimeout } from './lib/withTimeout';
 import { readPublicKioskParams } from './lib/kioskEntry';
 
-const AUTH_STARTUP_TIMEOUT_MS = 10000;
+const AUTH_STARTUP_TIMEOUT_MS = 12000;
 const KIOSK_LOAD_TIMEOUT_MS = 15000;
 const STARTUP_LOADING_TIMEOUT_MS = 20000;
 

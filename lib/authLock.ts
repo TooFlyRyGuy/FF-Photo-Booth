@@ -7,7 +7,7 @@
  * recover instead of sitting on a loading screen.
  */
 
-export const AUTH_LOCK_TIMEOUT_MS = 8000;
+export const AUTH_LOCK_TIMEOUT_MS = 3000;
 
 type LockFunc = <R>(name: string, acquireTimeout: number, fn: () => Promise<R>) => Promise<R>;
 

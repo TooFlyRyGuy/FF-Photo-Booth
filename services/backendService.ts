@@ -34,7 +34,7 @@ let cachedGlobalSettings: GlobalSettings | null = null;
 let globalSettingsCacheTimestamp: number | null = null;
 const GLOBAL_SETTINGS_CACHE_TTL = 60000;
 
-const AUTH_LOOKUP_TIMEOUT_MS = 8000;
+const AUTH_LOOKUP_TIMEOUT_MS = 10000;
 
 type SessionUser = {
   id: string;

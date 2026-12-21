@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { createTimeoutLock } from './authLock.ts';
+import { AUTH_LOCK_TIMEOUT_MS, createTimeoutLock } from './authLock.ts';
 
 const hungLocks = {
   request: () => new Promise(() => {}),
@@ -69,4 +70,22 @@ test('returns the async fn value when lock abort rejects before fn resolves', as
   assert.equal(value, 'resolved-after-abort');
   assert.notEqual(value, undefined);
   assert.equal(calls, 1);
+});
+
+test('session lookup timeouts sit above the lock fallback wait', () => {
+  const appSrc = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+  const backendSrc = readFileSync(new URL('../services/backendService.ts', import.meta.url), 'utf8');
+  const startupMatch = appSrc.match(/const AUTH_STARTUP_TIMEOUT_MS = (\d+)/);
+  const lookupMatch = backendSrc.match(/const AUTH_LOOKUP_TIMEOUT_MS = (\d+)/);
+
+  assert.equal(AUTH_LOCK_TIMEOUT_MS, 3000);
+  assert.ok(startupMatch, 'AUTH_STARTUP_TIMEOUT_MS is missing');
+  assert.ok(lookupMatch, 'AUTH_LOOKUP_TIMEOUT_MS is missing');
+
+  const startupTimeoutMs = Number(startupMatch[1]);
+  const lookupTimeoutMs = Number(lookupMatch[1]);
+  assert.equal(startupTimeoutMs, 12000);
+  assert.equal(lookupTimeoutMs, 10000);
+  assert.ok(lookupTimeoutMs > AUTH_LOCK_TIMEOUT_MS, 'lookup timeout must outlast one lock wait');
+  assert.ok(startupTimeoutMs > 2 * AUTH_LOCK_TIMEOUT_MS, 'startup timeout must outlast initialize + getSession lock waits');
 });
