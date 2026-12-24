@@ -1276,8 +1276,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       // 4. Show the photo now. Saving it, the analytics record and credits finish in the background
       //    unless Guest Regenerate is on: then the photo stays in memory until the guest keeps it.
       //    Sharing waits on its own: SMS/email/QR/WhatsApp need shareUrl, and SMS/email/print also need
-      //    generatedImageId. Both are set below once the save lands, and anything the guest queued
-      //    sends then (see the queued-send effect).
+      //    generatedImageId. Download also keeps the photo, so it commits first. Both are set below
+      //    once the save lands, and anything the guest queued sends then (see the queued-send effect).
       if (isCurrentGeneration()) {
         setFinalImage(finalComposite);
         setUploadProgress('');
@@ -2446,6 +2446,23 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       bumpShareActivity();
     };
 
+    // Guest Regenerate holds the photo in memory until a keep action. Download is a keep:
+    // start the same save pipeline the other commit triggers use, but do not await it
+    // before the iPhone share sheet — that call still needs this tap's user gesture.
+    const downloadCommit = (
+      shouldDeferPhotoSave(event.allowGuestRegenerate) &&
+      (deferredSaveStatusRef.current === 'pending' || deferredSaveStatusRef.current === 'committing')
+    ) ? commitPendingPhotoIfNeeded() : null;
+    const finishDownloadCommit = async () => {
+      if (!downloadCommit) return;
+      const saved = await downloadCommit;
+      if (deliveryEpochRef.current !== epochAtDownload) return;
+      maybeAutoPrintAfterCommit(saved);
+      if (!saved && !(shareUrlRef.current && generatedImageIdRef.current)) {
+        setErrorMsg(t('kiosk.photoSaveFailed'));
+      }
+    };
+
     const ext = isStickerMode ? 'png' : 'jpg';
     let seqOrCode: number | string | null = null;
     if (bucketPhotoId) {
@@ -2470,6 +2487,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             text: 'Check out my AI-generated photo!',
           });
           markDownloaded();
+          await finishDownloadCommit();
           return;
         }
       } catch (error) {
@@ -2501,6 +2519,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         markDownloaded();
       }
     }
+    await finishDownloadCommit();
   };
 
   // Connection issue on the credit check: retry in the background with backoff (2s, 4s, 8s, 16s, then 30s).

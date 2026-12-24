@@ -10,6 +10,7 @@ import {
   failCommit,
   finishCommit,
   holdContact,
+  onDownload,
   onGenerationReady,
   onRegenerateRequested,
   onShowQrCode,
@@ -119,6 +120,42 @@ test('Skip / Start Over discards an unsaved try so nothing is written', () => {
   assert.equal(session.shareUrl, null);
 });
 
+test('Download commits an unsaved Guest Regenerate photo once, then later shares reuse it', () => {
+  let session = onGenerationReady(createDeferredPhotoSession({ allowGuestRegenerate: true }));
+  assert.equal(shouldCommitBeforeDispatch({
+    allowGuestRegenerate: true,
+    status: session.status,
+    trigger: 'download',
+  }), true);
+  assert.equal(session.saveCount, 0);
+  session = onDownload(session);
+  assert.equal(session.status, 'committed');
+  assert.equal(session.saveCount, 1);
+  assert.deepEqual(session.dispatched, ['download']);
+  assert.equal(canShareLastPhoto(session), true);
+  const ids = savedIdsForReuse(session);
+  assert.ok(ids);
+
+  session = onDownload(session);
+  session = commitThenDispatch(session, 'sms');
+  assert.equal(session.saveCount, 1);
+  assert.deepEqual(savedIdsForReuse(session), ids);
+  assert.deepEqual(session.dispatched, ['download', 'sms']);
+});
+
+test('Download on an immediate-save event does not run a second save', () => {
+  const session = onGenerationReady(createDeferredPhotoSession({ allowGuestRegenerate: false }));
+  assert.equal(session.saveCount, 1);
+  assert.equal(shouldCommitBeforeDispatch({
+    allowGuestRegenerate: false,
+    status: session.status,
+    trigger: 'download',
+  }), false);
+  const after = onDownload(session);
+  assert.equal(after.saveCount, 1);
+  assert.deepEqual(after.dispatched, ['download']);
+});
+
 test('Show QR Code commits, then reveals the real QR instead of a placeholder', () => {
   let session = onGenerationReady(createDeferredPhotoSession({ allowGuestRegenerate: true }));
   assert.equal(qrAreaMode(session), 'showQrButton');
@@ -133,8 +170,8 @@ test('Show QR Code commits, then reveals the real QR instead of a placeholder', 
   assert.equal(again.saveCount, 1);
 });
 
-test('Approve & Send, SMS, Email, and Print commit before dispatch', () => {
-  for (const trigger of ['approveAndSend', 'sms', 'email', 'print'] as const) {
+test('Approve & Send, SMS, Email, Print, and Download commit before dispatch', () => {
+  for (const trigger of ['approveAndSend', 'sms', 'email', 'print', 'download'] as const) {
     let session = onGenerationReady(createDeferredPhotoSession({ allowGuestRegenerate: true }));
     assert.equal(shouldCommitBeforeDispatch({
       allowGuestRegenerate: true,
@@ -236,7 +273,7 @@ test('sharing actions and the walk-away countdown work before a deferred photo i
   }), true);
 });
 
-test('kiosk wires deferred save, Show QR, skip discard, and timeout commit', () => {
+test('kiosk wires deferred save, Show QR, skip discard, timeout commit, and download commit', () => {
   const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
   assert.match(kiosk, /shouldDeferPhotoSave/);
   assert.match(kiosk, /commitPendingPhotoIfNeeded/);
@@ -247,4 +284,14 @@ test('kiosk wires deferred save, Show QR, skip discard, and timeout commit', () 
   assert.match(kiosk, /Not happy with this image\? Tap to regenerate!/);
   const skipUses = kiosk.split('onClick={handleSkipOrStartOver}').length - 1;
   assert.ok(skipUses >= 3, 'sharing-screen Skip / Start Over discards an unsaved try');
+
+  const downloadStart = kiosk.indexOf('const handleDownload = async () => {');
+  assert.ok(downloadStart >= 0);
+  const downloadBody = kiosk.slice(downloadStart, kiosk.indexOf('\n  };', downloadStart));
+  assert.match(downloadBody, /commitPendingPhotoIfNeeded/);
+  const commitAt = downloadBody.indexOf('commitPendingPhotoIfNeeded');
+  const shareAt = downloadBody.indexOf('navigator.share');
+  assert.ok(commitAt >= 0 && shareAt >= 0 && commitAt < shareAt, 'download starts the save before the iPhone share sheet');
+  assert.equal(downloadBody.includes('await commitPendingPhotoIfNeeded()'), false, 'do not await the save before navigator.share');
+  assert.match(downloadBody, /await downloadCommit/);
 });

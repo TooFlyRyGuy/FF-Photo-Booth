@@ -4,7 +4,7 @@
  * When allowGuestRegenerate is off, photos still upload and save as soon as
  * generation finishes. When it is on, the sharing screen shows the in-memory
  * photo and the full save pipeline runs at most once, on the first commit
- * trigger (Approve & Send, SMS, email, print, Show QR Code, or walk-away timeout).
+ * trigger (Approve & Send, SMS, email, print, download, Show QR Code, or walk-away timeout).
  */
 
 export type DeferredSaveStatus = 'none' | 'pending' | 'committing' | 'committed' | 'discarded';
@@ -14,6 +14,7 @@ export type CommitTrigger =
   | 'sms'
   | 'email'
   | 'print'
+  | 'download'
   | 'qr'
   | 'timeout'
   | 'whatsapp';
@@ -23,6 +24,7 @@ export const COMMIT_TRIGGERS: readonly CommitTrigger[] = [
   'sms',
   'email',
   'print',
+  'download',
   'qr',
   'timeout',
   'whatsapp',
@@ -306,6 +308,11 @@ export function commitThenDispatch(session: DeferredPhotoSession, trigger: Commi
 
 export function onShowQrCode(session: DeferredPhotoSession): DeferredPhotoSession {
   return commitThenDispatch(session, 'qr');
+}
+
+/** Download is a keep action: save the pending photo once, then the guest still gets the file. */
+export function onDownload(session: DeferredPhotoSession): DeferredPhotoSession {
+  return commitThenDispatch(session, 'download');
 }
 
 export function holdContact(session: DeferredPhotoSession, contact: { phone?: string; email?: string }): DeferredPhotoSession {
