@@ -50,8 +50,10 @@ import {
   shouldHoldQueuedSendForApproval,
 } from '../lib/guestRegenerate';
 import {
+  canRegenerateDuringDeferredSave,
   countdownMayTickWithoutShareUrl,
   sharingActionsReady,
+  shouldApplyDeferredCommitResult,
   shouldAutoPrintUnapprovedTry,
   shouldDeferPhotoSave,
   shouldHideRegenerateAfterCommit,
@@ -303,13 +305,18 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     run: () => Promise<SavedPhotoIds | null>;
     reservationId: string | null;
     creditCost: number;
+    committing?: boolean;
+    saved?: boolean;
   } | null>(null);
   const previousPendingSaveRef = useRef<{
     run: () => Promise<SavedPhotoIds | null>;
     reservationId: string | null;
     creditCost: number;
+    committing?: boolean;
+    saved?: boolean;
   } | null>(null);
   const commitPromiseRef = useRef<Promise<SavedPhotoIds | null> | null>(null);
+  const commitEpochRef = useRef<number | null>(null);
   const timeoutSaveInFlightRef = useRef(false);
   const [recentPhoto, setRecentPhoto] = useState<RecentKioskPhoto | null>(null);
   const recentPhotoRef = useRef<RecentKioskPhoto | null>(null);
@@ -1031,6 +1038,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     pendingSaveRef.current = null;
     previousPendingSaveRef.current = null;
     commitPromiseRef.current = null;
+    commitEpochRef.current = null;
     if (pending && deferredSaveStatusRef.current !== 'committed' && deferredSaveStatusRef.current !== 'committing') {
       void settleDiscardedPendingSave(pending);
       setDeferredStatus('discarded');
@@ -1048,16 +1056,30 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       };
     }
     if (!shouldDeferPhotoSave(event.allowGuestRegenerate)) return null;
-    if (commitPromiseRef.current) return commitPromiseRef.current;
+    if (commitPromiseRef.current && commitEpochRef.current === deliveryEpochRef.current) {
+      return commitPromiseRef.current;
+    }
     const pending = pendingSaveRef.current;
     if (!pending) return null;
 
+    const epochAtCommit = deliveryEpochRef.current;
+    pending.committing = true;
     setDeferredStatus('committing');
     const promise = (async () => {
       try {
         const saved = await pending.run();
+        if (saved?.shareUrl && saved.generatedImageId) pending.saved = true;
+        else pending.committing = false;
+        // Regenerating, Start Over, or a new capture bumps the epoch. A stale save
+        // must not clear the new try's pending save or write the old photo's IDs.
+        if (!shouldApplyDeferredCommitResult({
+          epochAtCommit,
+          currentEpoch: deliveryEpochRef.current,
+        })) {
+          return null;
+        }
         if (saved?.shareUrl && saved.generatedImageId) {
-          pendingSaveRef.current = null;
+          if (pendingSaveRef.current === pending) pendingSaveRef.current = null;
           shareUrlRef.current = saved.shareUrl;
           generatedImageIdRef.current = saved.generatedImageId;
           bucketPhotoIdRef.current = saved.photoRecordId;
@@ -1068,12 +1090,22 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         return null;
       } catch (err) {
         console.error('Deferred photo save failed:', err);
-        setDeferredStatus('pending');
+        pending.committing = false;
+        if (shouldApplyDeferredCommitResult({
+          epochAtCommit,
+          currentEpoch: deliveryEpochRef.current,
+        })) {
+          setDeferredStatus('pending');
+        }
         return null;
       } finally {
-        commitPromiseRef.current = null;
+        if (commitPromiseRef.current === promise) {
+          commitPromiseRef.current = null;
+          commitEpochRef.current = null;
+        }
       }
     })();
+    commitEpochRef.current = epochAtCommit;
     commitPromiseRef.current = promise;
     return promise;
   };
@@ -1276,8 +1308,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       // 4. Show the photo now. Saving it, the analytics record and credits finish in the background
       //    unless Guest Regenerate is on: then the photo stays in memory until the guest keeps it.
       //    Sharing waits on its own: SMS/email/QR/WhatsApp need shareUrl, and SMS/email/print also need
-      //    generatedImageId. Both are set below once the save lands, and anything the guest queued
-      //    sends then (see the queued-send effect).
+      //    generatedImageId. Download also keeps the photo, so it commits first. Both are set below
+      //    once the save lands, and anything the guest queued sends then (see the queued-send effect).
       if (isCurrentGeneration()) {
         setFinalImage(finalComposite);
         setUploadProgress('');
@@ -1676,7 +1708,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       if (deferPhotoSave) {
         if (isCurrentGeneration()) {
           if (isRegenerate && previousPendingSaveRef.current) {
-            void settleDiscardedPendingSave(previousPendingSaveRef.current);
+            // A keep-save already running will settle this reservation. Discarding it
+            // here would consume the same credit twice.
+            if (!previousPendingSaveRef.current.committing && !previousPendingSaveRef.current.saved) {
+              void settleDiscardedPendingSave(previousPendingSaveRef.current);
+            }
             previousPendingSaveRef.current = null;
           }
           pendingSaveRef.current = {
@@ -2115,6 +2151,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
   const handleGuestRegenerate = () => {
     if (regenerateInFlightRef.current || !guestRegenerateVisible) return;
+    if (!canRegenerateDuringDeferredSave(deferredSaveStatusRef.current)) return;
     regenerateInFlightRef.current = true;
     setRegenerateInFlight(true);
     previousResultRef.current = {
@@ -2285,6 +2322,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     pendingSaveRef.current = null;
     previousPendingSaveRef.current = null;
     commitPromiseRef.current = null;
+    commitEpochRef.current = null;
     timeoutSaveInFlightRef.current = false;
     deferredSaveStatusRef.current = 'none';
     setDeferredSaveStatus('none');
@@ -2446,6 +2484,23 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       bumpShareActivity();
     };
 
+    // Guest Regenerate holds the photo in memory until a keep action. Download is a keep:
+    // start the same save pipeline the other commit triggers use, but do not await it
+    // before the iPhone share sheet — that call still needs this tap's user gesture.
+    const downloadCommit = (
+      shouldDeferPhotoSave(event.allowGuestRegenerate) &&
+      (deferredSaveStatusRef.current === 'pending' || deferredSaveStatusRef.current === 'committing')
+    ) ? commitPendingPhotoIfNeeded() : null;
+    const finishDownloadCommit = async () => {
+      if (!downloadCommit) return;
+      const saved = await downloadCommit;
+      if (deliveryEpochRef.current !== epochAtDownload) return;
+      maybeAutoPrintAfterCommit(saved);
+      if (!saved && !(shareUrlRef.current && generatedImageIdRef.current)) {
+        setErrorMsg(t('kiosk.photoSaveFailed'));
+      }
+    };
+
     const ext = isStickerMode ? 'png' : 'jpg';
     let seqOrCode: number | string | null = null;
     if (bucketPhotoId) {
@@ -2470,6 +2525,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             text: 'Check out my AI-generated photo!',
           });
           markDownloaded();
+          await finishDownloadCommit();
           return;
         }
       } catch (error) {
@@ -2501,6 +2557,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         markDownloaded();
       }
     }
+    await finishDownloadCommit();
   };
 
   // Connection issue on the credit check: retry in the background with backoff (2s, 4s, 8s, 16s, then 30s).
@@ -4994,7 +5051,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           <button
             type="button"
             onClick={handleGuestRegenerate}
-            disabled={regenerateInFlight || !guestRegenerateVisible}
+            disabled={regenerateInFlight || !guestRegenerateVisible || !canRegenerateDuringDeferredSave(deferredSaveStatus)}
             className="w-full bg-white border-2 border-slate-900 text-slate-900 font-bold text-sm md:text-lg py-3 md:py-4 rounded-xl hover:bg-slate-100 active:bg-slate-100 transition-colors flex items-center justify-center gap-2 min-h-[52px] disabled:opacity-60"
           >
             {regenerateInFlight ? (
