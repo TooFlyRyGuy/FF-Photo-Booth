@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   beginCommit,
+  canRegenerateDuringDeferredSave,
   canShareLastPhoto,
   commitThenDispatch,
   countdownMayTickWithoutShareUrl,
@@ -19,6 +20,7 @@ import {
   qrAreaMode,
   savedIdsForReuse,
   sharingActionsReady,
+  shouldApplyDeferredCommitResult,
   shouldAutoPrintUnapprovedTry,
   shouldCommitBeforeDispatch,
   shouldDeferPhotoSave,
@@ -141,6 +143,30 @@ test('Download commits an unsaved Guest Regenerate photo once, then later shares
   assert.equal(session.saveCount, 1);
   assert.deepEqual(savedIdsForReuse(session), ids);
   assert.deepEqual(session.dispatched, ['download', 'sms']);
+});
+
+test('Download followed by Regenerate while the save is running keeps the download save', () => {
+  let session = onGenerationReady(createDeferredPhotoSession({ allowGuestRegenerate: true }));
+  const started = beginCommit(session, 'download');
+  assert.equal(started.shouldRunSave, true);
+  session = started.session;
+  assert.equal(session.status, 'committing');
+  assert.equal(canRegenerateDuringDeferredSave(session.status), false);
+  assert.equal(shouldApplyDeferredCommitResult({ epochAtCommit: 4, currentEpoch: 4 }), true);
+  assert.equal(shouldApplyDeferredCommitResult({ epochAtCommit: 4, currentEpoch: 5 }), false);
+
+  const afterRegen = onRegenerateRequested(session);
+  assert.equal(afterRegen.status, 'committing');
+  assert.equal(afterRegen.saveCount, 0);
+  assert.deepEqual(afterRegen.discardedGenerations, []);
+
+  session = finishCommit(afterRegen);
+  assert.equal(session.status, 'committed');
+  assert.equal(session.saveCount, 1);
+  assert.equal(session.savedGeneration, 1);
+  assert.equal(canShareLastPhoto(session), true);
+  assert.equal(canRegenerateDuringDeferredSave('pending'), true);
+  assert.equal(canRegenerateDuringDeferredSave('committed'), true);
 });
 
 test('Download on an immediate-save event does not run a second save', () => {
@@ -294,4 +320,17 @@ test('kiosk wires deferred save, Show QR, skip discard, timeout commit, and down
   assert.ok(commitAt >= 0 && shareAt >= 0 && commitAt < shareAt, 'download starts the save before the iPhone share sheet');
   assert.equal(downloadBody.includes('await commitPendingPhotoIfNeeded()'), false, 'do not await the save before navigator.share');
   assert.match(downloadBody, /await downloadCommit/);
+
+  const commitStart = kiosk.indexOf('const commitPendingPhotoIfNeeded');
+  const commitBody = kiosk.slice(commitStart, kiosk.indexOf('\n  };', commitStart));
+  assert.match(commitBody, /shouldApplyDeferredCommitResult/);
+  assert.match(commitBody, /epochAtCommit/);
+  assert.match(commitBody, /pendingSaveRef\.current === pending/);
+  assert.match(commitBody, /commitEpochRef\.current === deliveryEpochRef\.current/);
+
+  const regenStart = kiosk.indexOf('const handleGuestRegenerate');
+  const regenBody = kiosk.slice(regenStart, kiosk.indexOf('\n  };', regenStart));
+  assert.match(regenBody, /canRegenerateDuringDeferredSave\(deferredSaveStatusRef\.current\)/);
+  assert.match(kiosk, /disabled=\{regenerateInFlight \|\| !guestRegenerateVisible \|\| !canRegenerateDuringDeferredSave\(deferredSaveStatus\)\}/);
+  assert.match(kiosk, /if \(!previousPendingSaveRef\.current\.committing && !previousPendingSaveRef\.current\.saved\) \{\s*void settleDiscardedPendingSave\(previousPendingSaveRef\.current\);/);
 });

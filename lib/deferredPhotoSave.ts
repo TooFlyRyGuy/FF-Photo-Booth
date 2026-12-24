@@ -273,6 +273,19 @@ export function shouldHideRegenerateAfterCommit(input: {
   return shouldDeferPhotoSave(input.allowGuestRegenerate) && input.status === 'committed';
 }
 
+/** A keep-save is running. Regenerating now would discard that try while its save still finishes. */
+export function canRegenerateDuringDeferredSave(status: DeferredSaveStatus): boolean {
+  return status !== 'committing';
+}
+
+/** Apply a finished deferred save only if this is still the same guest photo. */
+export function shouldApplyDeferredCommitResult(input: {
+  epochAtCommit: number;
+  currentEpoch: number;
+}): boolean {
+  return input.epochAtCommit === input.currentEpoch;
+}
+
 function dispatch(session: DeferredPhotoSession, trigger: CommitTrigger): DeferredPhotoSession {
   const next = cloneSession(session);
   if (!next.dispatched.includes(trigger)) next.dispatched.push(trigger);
