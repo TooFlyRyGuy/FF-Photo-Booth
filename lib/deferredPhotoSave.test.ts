@@ -20,11 +20,13 @@ import {
   qrAreaMode,
   savedIdsForReuse,
   sharingActionsReady,
+  shouldApplyAbandonedRegenerateSaveToCurrentPhoto,
   shouldApplyDeferredCommitResult,
   shouldAutoPrintUnapprovedTry,
   shouldCommitBeforeDispatch,
   shouldDeferPhotoSave,
   shouldHideRegenerateAfterCommit,
+  shouldSaveAbandonedRegeneratePhoto,
   shouldSavePhotoImmediately,
 } from './deferredPhotoSave.ts';
 
@@ -94,22 +96,56 @@ test('a failed commit returns the photo to pending so the guest can retry', () =
   assert.equal(session.saveCount, 1);
 });
 
-test('Regenerate discards the prior unsaved try and never saves it', () => {
+test('Regenerate saves the previous unsaved photo once and settles its credit once', () => {
   let session = onGenerationReady(createDeferredPhotoSession({ allowGuestRegenerate: true }));
   assert.equal(session.generation, 1);
-  session = onRegenerateRequested(session);
-  assert.equal(session.status, 'discarded');
-  assert.deepEqual(session.discardedGenerations, [1]);
   assert.equal(session.saveCount, 0);
+  assert.equal(session.creditSettleCount, 0);
+  session = onRegenerateRequested(session);
+  assert.equal(session.status, 'committed');
+  assert.equal(session.saveCount, 1);
+  assert.equal(session.creditSettleCount, 1);
+  assert.deepEqual(session.savedGenerations, [1]);
+  assert.deepEqual(session.discardedGenerations, []);
+  session = onRegenerateRequested(session);
+  assert.equal(session.saveCount, 1);
+  assert.equal(session.creditSettleCount, 1);
   session = onGenerationReady(session);
   assert.equal(session.generation, 2);
   assert.equal(session.status, 'pending');
-  assert.equal(session.saveCount, 0);
+  assert.equal(session.saveCount, 1);
+  assert.equal(session.creditSettleCount, 1);
   assert.equal(canShareLastPhoto(session), false);
   session = commitThenDispatch(session, 'sms');
-  assert.equal(session.saveCount, 1);
+  assert.equal(session.saveCount, 2);
+  assert.equal(session.creditSettleCount, 2);
   assert.equal(session.savedGeneration, 2);
-  assert.deepEqual(session.discardedGenerations, [1]);
+  assert.deepEqual(session.savedGenerations, [1, 2]);
+  assert.deepEqual(session.discardedGenerations, []);
+});
+
+test('a photo already saved by Download or share is not saved again on Regenerate', () => {
+  let downloaded = onGenerationReady(createDeferredPhotoSession({ allowGuestRegenerate: true }));
+  downloaded = onDownload(downloaded);
+  assert.equal(downloaded.saveCount, 1);
+  assert.equal(downloaded.creditSettleCount, 1);
+  downloaded = onRegenerateRequested(downloaded);
+  assert.equal(downloaded.status, 'committed');
+  assert.equal(downloaded.saveCount, 1);
+  assert.equal(downloaded.creditSettleCount, 1);
+  assert.equal(shouldSaveAbandonedRegeneratePhoto({
+    allowGuestRegenerate: true,
+    hasPendingSave: false,
+    saved: true,
+  }), false);
+
+  let shared = onGenerationReady(createDeferredPhotoSession({ allowGuestRegenerate: true }));
+  shared = commitThenDispatch(shared, 'sms');
+  assert.equal(shared.saveCount, 1);
+  shared = onRegenerateRequested(shared);
+  assert.equal(shared.saveCount, 1);
+  assert.equal(shared.creditSettleCount, 1);
+  assert.deepEqual(shared.savedGenerations, [1]);
 });
 
 test('Skip / Start Over discards an unsaved try so nothing is written', () => {
@@ -117,7 +153,9 @@ test('Skip / Start Over discards an unsaved try so nothing is written', () => {
   session = onSkipOrStartOver(session);
   assert.equal(session.status, 'discarded');
   assert.equal(session.saveCount, 0);
+  assert.equal(session.creditSettleCount, 1);
   assert.deepEqual(session.discardedGenerations, [1]);
+  assert.deepEqual(session.savedGenerations, []);
   assert.equal(canShareLastPhoto(session), false);
   assert.equal(session.shareUrl, null);
 });
@@ -159,6 +197,11 @@ test('Download followed by Regenerate while the save is running keeps the downlo
   assert.equal(afterRegen.status, 'committing');
   assert.equal(afterRegen.saveCount, 0);
   assert.deepEqual(afterRegen.discardedGenerations, []);
+  assert.equal(shouldSaveAbandonedRegeneratePhoto({
+    allowGuestRegenerate: true,
+    hasPendingSave: true,
+    committing: true,
+  }), false);
 
   session = finishCommit(afterRegen);
   assert.equal(session.status, 'committed');
@@ -242,15 +285,53 @@ test('walk-away timeout saves with no held contact, and auto-sends when a contac
   assert.deepEqual(held.dispatched, ['sms', 'email', 'timeout']);
 });
 
-test('Share last photo only references a committed photo, never a discarded try', () => {
+test('Share last photo only references a committed photo, never an unsaved try', () => {
   let session = onGenerationReady(createDeferredPhotoSession({ allowGuestRegenerate: true }));
   assert.equal(canShareLastPhoto(session), false);
   session = onRegenerateRequested(session);
+  assert.equal(canShareLastPhoto(session), true);
+  assert.equal(session.lastPhotoGeneration, 1);
   session = onGenerationReady(session);
   assert.equal(canShareLastPhoto(session), false);
   session = commitThenDispatch(session, 'email');
   assert.equal(canShareLastPhoto(session), true);
   assert.equal(session.lastPhotoGeneration, 2);
+});
+
+test('a late save from the previous photo cannot replace the new try pending save or IDs', () => {
+  assert.equal(shouldApplyAbandonedRegenerateSaveToCurrentPhoto({
+    epochAtAbandonedSave: 4,
+    currentEpoch: 4,
+  }), true);
+  assert.equal(shouldApplyAbandonedRegenerateSaveToCurrentPhoto({
+    epochAtAbandonedSave: 4,
+    currentEpoch: 5,
+  }), false);
+  assert.equal(shouldApplyDeferredCommitResult({ epochAtCommit: 4, currentEpoch: 5 }), false);
+
+  let session = onGenerationReady(createDeferredPhotoSession({ allowGuestRegenerate: true }));
+  session = onRegenerateRequested(session);
+  const previousIds = savedIdsForReuse(session);
+  assert.ok(previousIds);
+  session = onGenerationReady(session);
+  assert.equal(session.status, 'pending');
+  assert.equal(session.shareUrl, null);
+  assert.equal(session.generatedImageId, null);
+  assert.equal(session.savedGeneration, null);
+  // The previous save finishing after the epoch bump must not write those IDs
+  // onto the new pending try.
+  if (!shouldApplyAbandonedRegenerateSaveToCurrentPhoto({
+    epochAtAbandonedSave: 4,
+    currentEpoch: 5,
+  })) {
+    assert.equal(session.shareUrl, null);
+    assert.equal(session.generatedImageId, null);
+    assert.equal(session.status, 'pending');
+  }
+  session = commitThenDispatch(session, 'download');
+  assert.equal(session.savedGeneration, 2);
+  assert.notEqual(session.generatedImageId, previousIds.generatedImageId);
+  assert.equal(session.saveCount, 2);
 });
 
 test('auto-print does not fire on an unapproved deferred try', () => {
@@ -332,5 +413,21 @@ test('kiosk wires deferred save, Show QR, skip discard, timeout commit, and down
   const regenBody = kiosk.slice(regenStart, kiosk.indexOf('\n  };', regenStart));
   assert.match(regenBody, /canRegenerateDuringDeferredSave\(deferredSaveStatusRef\.current\)/);
   assert.match(kiosk, /disabled=\{regenerateInFlight \|\| !guestRegenerateVisible \|\| !canRegenerateDuringDeferredSave\(deferredSaveStatus\)\}/);
-  assert.match(kiosk, /if \(!previousPendingSaveRef\.current\.committing && !previousPendingSaveRef\.current\.saved\) \{\s*void settleDiscardedPendingSave\(previousPendingSaveRef\.current\);/);
+  assert.match(kiosk, /shouldSaveAbandonedRegeneratePhoto/);
+  assert.match(kiosk, /void saveAbandonedPendingPhoto\(previous, epochAtAbandonedSave\)/);
+  assert.equal(kiosk.includes('settleDiscardedPendingSave(previousPendingSaveRef.current)'), false);
+
+  const abandonedStart = kiosk.indexOf('const saveAbandonedPendingPhoto');
+  const abandonedBody = kiosk.slice(abandonedStart, kiosk.indexOf('\n  };', abandonedStart));
+  assert.match(abandonedBody, /pending\.run\(\)/);
+  assert.match(abandonedBody, /shouldApplyAbandonedRegenerateSaveToCurrentPhoto/);
+  assert.match(abandonedBody, /pendingSaveRef\.current === pending/);
+  assert.equal(abandonedBody.includes('shareUrlRef.current ='), false);
+  assert.equal(abandonedBody.includes('generatedImageIdRef.current ='), false);
+  assert.equal(abandonedBody.includes('settleDiscardedPendingSave'), false);
+
+  const skipStart = kiosk.indexOf('const handleSkipOrStartOver');
+  const skipBody = kiosk.slice(skipStart, kiosk.indexOf('\n  };', skipStart));
+  assert.match(skipBody, /discardPendingPhoto/);
+  assert.equal(skipBody.includes('saveAbandonedPendingPhoto'), false);
 });

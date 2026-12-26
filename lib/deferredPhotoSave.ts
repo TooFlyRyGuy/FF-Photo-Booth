@@ -3,8 +3,9 @@
  *
  * When allowGuestRegenerate is off, photos still upload and save as soon as
  * generation finishes. When it is on, the sharing screen shows the in-memory
- * photo and the full save pipeline runs at most once, on the first commit
- * trigger (Approve & Send, SMS, email, print, download, Show QR Code, or walk-away timeout).
+ * photo and the full save pipeline runs at most once: on the first keep
+ * trigger (Approve & Send, SMS, email, print, download, Show QR Code, or
+ * walk-away timeout), or when the guest regenerates and leaves that try.
  */
 
 export type DeferredSaveStatus = 'none' | 'pending' | 'committing' | 'committed' | 'discarded';
@@ -58,6 +59,8 @@ export interface DeferredPhotoSession {
   /** How many times the full save pipeline actually ran. */
   saveCount: number;
   discardedGenerations: number[];
+  savedGenerations: number[];
+  creditSettleCount: number;
   savedGeneration: number | null;
   shareUrl: string | null;
   generatedImageId: string | null;
@@ -82,6 +85,8 @@ export function createDeferredPhotoSession(input: {
     generation: 0,
     saveCount: 0,
     discardedGenerations: [],
+    savedGenerations: [],
+    creditSettleCount: 0,
     savedGeneration: null,
     shareUrl: null,
     generatedImageId: null,
@@ -101,6 +106,7 @@ function cloneSession(session: DeferredPhotoSession): DeferredPhotoSession {
   return {
     ...session,
     discardedGenerations: [...session.discardedGenerations],
+    savedGenerations: [...session.savedGenerations],
     dispatched: [...session.dispatched],
   };
 }
@@ -117,6 +123,10 @@ function applySave(session: DeferredPhotoSession): DeferredPhotoSession {
   const next = cloneSession(session);
   const ids = fakeSavedIds(next.generation);
   next.saveCount += 1;
+  if (!next.savedGenerations.includes(next.generation)) {
+    next.savedGenerations.push(next.generation);
+    next.creditSettleCount += 1;
+  }
   next.status = 'committed';
   next.savedGeneration = next.generation;
   next.shareUrl = ids.shareUrl;
@@ -130,6 +140,7 @@ function discardPending(session: DeferredPhotoSession): DeferredPhotoSession {
   const next = cloneSession(session);
   if (next.status === 'pending' || next.status === 'committing') {
     next.discardedGenerations.push(next.generation);
+    next.creditSettleCount += 1;
   }
   next.status = next.generation > 0 ? 'discarded' : 'none';
   next.shareUrl = null;
@@ -147,6 +158,7 @@ export function onGenerationReady(session: DeferredPhotoSession): DeferredPhotoS
   const next = cloneSession(session);
   if (next.status === 'pending') {
     next.discardedGenerations.push(next.generation);
+    next.creditSettleCount += 1;
   }
   next.generation += 1;
   next.qrRevealed = false;
@@ -161,11 +173,44 @@ export function onGenerationReady(session: DeferredPhotoSession): DeferredPhotoS
   return next;
 }
 
-/** Guest asked for a new try. The previous unsaved photo is dropped and never saved. */
+/**
+ * Guest asked for a new try. Save the previous unsaved photo once so it still
+ * reaches the event gallery. A photo already saved by Download or share is left
+ * alone. A keep-save already running is left to finish.
+ */
 export function onRegenerateRequested(session: DeferredPhotoSession): DeferredPhotoSession {
   if (session.status === 'committed') return cloneSession(session);
-  if (session.status === 'pending') return discardPending(session);
+  if (session.status === 'pending' && shouldDeferPhotoSave(session.allowGuestRegenerate)) {
+    return applySave(session);
+  }
   return cloneSession(session);
+}
+
+/** True when Regenerate should run the previous try's save pipeline. */
+export function shouldSaveAbandonedRegeneratePhoto(input: {
+  allowGuestRegenerate?: boolean | null;
+  hasPendingSave: boolean;
+  committing?: boolean;
+  saved?: boolean;
+}): boolean {
+  if (!shouldDeferPhotoSave(input.allowGuestRegenerate)) return false;
+  if (!input.hasPendingSave) return false;
+  if (input.committing || input.saved) return false;
+  return true;
+}
+
+/**
+ * A save that finishes after Regenerate belongs to the photo the guest left.
+ * It must not replace the new try's pending save or write the old photo's IDs.
+ */
+export function shouldApplyAbandonedRegenerateSaveToCurrentPhoto(input: {
+  epochAtAbandonedSave: number;
+  currentEpoch: number;
+}): boolean {
+  return shouldApplyDeferredCommitResult({
+    epochAtCommit: input.epochAtAbandonedSave,
+    currentEpoch: input.currentEpoch,
+  });
 }
 
 /** Skip / Start Over drops any unsaved pending photo so nothing is written. */
