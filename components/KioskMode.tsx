@@ -53,10 +53,12 @@ import {
   canRegenerateDuringDeferredSave,
   countdownMayTickWithoutShareUrl,
   sharingActionsReady,
+  shouldApplyAbandonedRegenerateSaveToCurrentPhoto,
   shouldApplyDeferredCommitResult,
   shouldAutoPrintUnapprovedTry,
   shouldDeferPhotoSave,
   shouldHideRegenerateAfterCommit,
+  shouldSaveAbandonedRegeneratePhoto,
   type DeferredSaveStatus,
   type SavedPhotoIds,
 } from '../lib/deferredPhotoSave';
@@ -315,6 +317,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     committing?: boolean;
     saved?: boolean;
   } | null>(null);
+  const previousAbandonedEpochRef = useRef<number | null>(null);
   const commitPromiseRef = useRef<Promise<SavedPhotoIds | null> | null>(null);
   const commitEpochRef = useRef<number | null>(null);
   const timeoutSaveInFlightRef = useRef(false);
@@ -1037,6 +1040,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     const pending = pendingSaveRef.current;
     pendingSaveRef.current = null;
     previousPendingSaveRef.current = null;
+    previousAbandonedEpochRef.current = null;
     commitPromiseRef.current = null;
     commitEpochRef.current = null;
     if (pending && deferredSaveStatusRef.current !== 'committed' && deferredSaveStatusRef.current !== 'committing') {
@@ -1044,6 +1048,35 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setDeferredStatus('discarded');
     } else if (deferredSaveStatusRef.current === 'pending') {
       setDeferredStatus('discarded');
+    }
+  };
+
+  // Regenerating leaves the previous try. Save it once through its own pipeline
+  // (gallery, SmugMug, and credit settlement). Do not write its IDs onto the new
+  // try, and do not discard-settle a reservation that save will finish.
+  const saveAbandonedPendingPhoto = async (pending: {
+    run: () => Promise<SavedPhotoIds | null>;
+    committing?: boolean;
+    saved?: boolean;
+  }, epochAtAbandonedSave: number) => {
+    if (pending.committing || pending.saved) return;
+    pending.committing = true;
+    try {
+      const saved = await pending.run();
+      if (saved?.shareUrl && saved.generatedImageId) pending.saved = true;
+      else pending.committing = false;
+      // The new try already owns the sharing screen. A late result from the
+      // photo the guest left must not replace the new pending save or IDs.
+      if (!shouldApplyAbandonedRegenerateSaveToCurrentPhoto({
+        epochAtAbandonedSave,
+        currentEpoch: deliveryEpochRef.current,
+      })) {
+        return;
+      }
+      if (pendingSaveRef.current === pending) pendingSaveRef.current = null;
+    } catch (err) {
+      console.error('Could not save the photo left behind by Regenerate:', err);
+      pending.committing = false;
     }
   };
 
@@ -1306,7 +1339,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       const deferPhotoSave = shouldDeferPhotoSave(event.allowGuestRegenerate);
 
       // 4. Show the photo now. Saving it, the analytics record and credits finish in the background
-      //    unless Guest Regenerate is on: then the photo stays in memory until the guest keeps it.
+      //    unless Guest Regenerate is on: then the photo stays in memory until the guest keeps it
+      //    or regenerates, which saves the try they are leaving.
       //    Sharing waits on its own: SMS/email/QR/WhatsApp need shareUrl, and SMS/email/print also need
       //    generatedImageId. Download also keeps the photo, so it commits first. Both are set below
       //    once the save lands, and anything the guest queued sends then (see the queued-send effect).
@@ -1708,12 +1742,22 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       if (deferPhotoSave) {
         if (isCurrentGeneration()) {
           if (isRegenerate && previousPendingSaveRef.current) {
-            // A keep-save already running will settle this reservation. Discarding it
-            // here would consume the same credit twice.
-            if (!previousPendingSaveRef.current.committing && !previousPendingSaveRef.current.saved) {
-              void settleDiscardedPendingSave(previousPendingSaveRef.current);
-            }
+            const previous = previousPendingSaveRef.current;
             previousPendingSaveRef.current = null;
+            // A keep-save already running, or a photo Download/share already saved,
+            // must not run the pipeline again or settle the same credit twice.
+            if (shouldSaveAbandonedRegeneratePhoto({
+              allowGuestRegenerate: event.allowGuestRegenerate,
+              hasPendingSave: true,
+              committing: previous.committing,
+              saved: previous.saved,
+            })) {
+              const epochAtAbandonedSave = previousAbandonedEpochRef.current ?? deliveryEpochRef.current;
+              previousAbandonedEpochRef.current = null;
+              void saveAbandonedPendingPhoto(previous, epochAtAbandonedSave);
+            } else {
+              previousAbandonedEpochRef.current = null;
+            }
           }
           pendingSaveRef.current = {
             run: runSavePhotoInBackground,
@@ -2081,6 +2125,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     if (previousPendingSaveRef.current) {
       pendingSaveRef.current = previousPendingSaveRef.current;
       previousPendingSaveRef.current = null;
+      previousAbandonedEpochRef.current = null;
       if (shouldDeferPhotoSave(event.allowGuestRegenerate) && !prev?.shareUrl) {
         setDeferredStatus('pending');
       }
@@ -2162,6 +2207,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       bucketPhotoId,
     };
     previousPendingSaveRef.current = pendingSaveRef.current;
+    previousAbandonedEpochRef.current = deliveryEpochRef.current;
     setActiveSheet(null);
     setDeliveryCountdown(sharingTimeout);
     void handleGenerate(true).finally(() => {
@@ -2321,6 +2367,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     pendingResetAfterHeldSendRef.current = false;
     pendingSaveRef.current = null;
     previousPendingSaveRef.current = null;
+    previousAbandonedEpochRef.current = null;
     commitPromiseRef.current = null;
     commitEpochRef.current = null;
     timeoutSaveInFlightRef.current = false;
