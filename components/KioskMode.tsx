@@ -65,10 +65,12 @@ import {
 import {
   abandonedCreditWasConsumed,
   abandonedRegenerateRecordId,
+  abandonedUsageStillPending,
   clearAbandonedRegeneratePhoto,
   createJoinablePhotoSave,
   loadAbandonedRegeneratePhotoById,
   loadAbandonedRegeneratePhotos,
+  loadAbandonedUsageRetryPhotos,
   markAbandonedCreditConsumed,
   markAbandonedPhotoKeepOnReload,
   persistAbandonedPhotoDurably,
@@ -1146,8 +1148,22 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     commitPromiseRef.current = null;
     commitEpochRef.current = null;
     if (pending && deferredSaveStatusRef.current !== 'committed' && deferredSaveStatusRef.current !== 'committing') {
-      void settleDiscardedPendingSave(pending);
-      if (pending.persistId) void clearAbandonedRegeneratePhoto(pending.persistId);
+      void (async () => {
+        await settleDiscardedPendingSave(pending);
+        if (!pending.persistId) return;
+        const record = await loadAbandonedRegeneratePhotoById(pending.persistId);
+        if (record) {
+          record.discarded = true;
+          await persistAbandonedPhotoDurably(record);
+        }
+        if (!abandonedUsageStillPending({
+          id: pending.persistId,
+          progress: pending.checkpoint?.progress || record?.progress,
+          unlimitedCredits: eventHasUnlimitedCredits(event),
+        })) {
+          await clearAbandonedRegeneratePhoto(pending.persistId);
+        }
+      })();
       setDeferredStatus('discarded');
     } else if (deferredSaveStatusRef.current === 'pending') {
       setDeferredStatus('discarded');
@@ -1207,7 +1223,26 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           abandonedPersistRecordRef.current = null;
         }
         abandonedPendingSavesRef.current = abandonedPendingSavesRef.current.filter((item) => item !== pending);
-        if (pending.persistId) await clearAbandonedRegeneratePhoto(pending.persistId);
+        if (pending.persistId && !abandonedUsageStillPending({
+          id: pending.persistId,
+          progress: pending.checkpoint?.progress,
+          unlimitedCredits: eventHasUnlimitedCredits(event),
+        })) {
+          await clearAbandonedRegeneratePhoto(pending.persistId);
+        } else if (pending.persistId) {
+          pending.retryRounds = (pending.retryRounds ?? 0) + 1;
+          if (pending.retryRounds < 3) {
+            window.setTimeout(() => {
+              if (abandonedUsageStillPending({
+                id: pending.persistId!,
+                progress: pending.checkpoint?.progress,
+                unlimitedCredits: eventHasUnlimitedCredits(event),
+              })) {
+                void pending.run();
+              }
+            }, 2500);
+          }
+        }
         applyAbandonedSaveToRestoredPhoto(saved);
       } else {
         pending.committing = false;
@@ -1349,7 +1384,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
         if (saved?.shareUrl && saved.generatedImageId) {
           if (pendingSaveRef.current === pending) pendingSaveRef.current = null;
-          if (pending.persistId) void clearAbandonedRegeneratePhoto(pending.persistId);
+          if (pending.persistId && !abandonedUsageStillPending({
+            id: pending.persistId,
+            progress: pending.checkpoint?.progress,
+            unlimitedCredits: eventHasUnlimitedCredits(event),
+          })) {
+            void clearAbandonedRegeneratePhoto(pending.persistId);
+          }
           shareUrlRef.current = saved.shareUrl;
           generatedImageIdRef.current = saved.generatedImageId;
           bucketPhotoIdRef.current = saved.photoRecordId;
@@ -1627,7 +1668,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         const kept = await persistAbandonedPhotoDurably(deferredRecord);
         if (!kept) {
           console.warn('Could not keep the deferred photo for reload');
-          void persistAbandonedPhotoDurably(deferredRecord);
+          void persistAbandonedPhotoDurably({
+            ...deferredRecord,
+            keepOnReload: deferredRecord.keepOnReload,
+          });
         }
       }
 
@@ -1999,7 +2043,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           saveCheckpoint.progress.shareUrl = savedShareUrl;
         }
         if (savedShareUrl && imageId) {
-          saveCheckpoint.progress.saveCompleted = true;
+          if (!(saveCheckpoint.persistId && abandonedUsageStillPending({
+            id: saveCheckpoint.persistId,
+            progress: saveCheckpoint.progress,
+            unlimitedCredits: eventHasUnlimitedCredits(event),
+          }))) {
+            saveCheckpoint.progress.saveCompleted = true;
+          }
           await persistSaveCheckpoint();
           return { shareUrl: savedShareUrl, generatedImageId: imageId, photoRecordId };
         }
@@ -3180,9 +3230,44 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             logUnlimitedUsage: logBypassedEventCreditUsage,
             persistProgress: persistAbandonedRegeneratePhoto,
           }));
-          if (saved?.shareUrl && saved.generatedImageId) {
+          if (saved?.shareUrl && saved.generatedImageId && abandonedUsageStillPending(record)) {
+            await retryAbandonedPhotoSave(() => savePersistedAbandonedPhoto(record, {
+              uploadGeneratedPhoto,
+              uploadOriginalPhoto,
+              findEventPhotoByStoragePath,
+              saveEventPhotoRecord: (eventId, promptId, storagePath, publicUrl, retentionDays, archive) =>
+                saveEventPhotoRecord(eventId, promptId, storagePath, publicUrl, null, {
+                  overlayStoragePath: storagePath,
+                  overlayPublicUrl: publicUrl,
+                  originalStoragePath: archive?.originalStoragePath ?? null,
+                  originalPublicUrl: archive?.originalPublicUrl ?? null,
+                }, retentionDays),
+              saveGeneratedImage: (eventId, promptId, generatedImageUrl) =>
+                saveGeneratedImage(eventId, promptId, null, generatedImageUrl, null, 'completed'),
+              consumeCredit: (userId, amount) => consumeCredit(userId, amount),
+              finishReservation: finishEventCreditReservation,
+              logUnlimitedUsage: logBypassedEventCreditUsage,
+              persistProgress: persistAbandonedRegeneratePhoto,
+            }));
+          }
+          if (saved?.shareUrl && saved.generatedImageId && !abandonedUsageStillPending(record)) {
             await clearAbandonedRegeneratePhoto(record.id);
           }
+        }
+        const pendingUsage = await loadAbandonedUsageRetryPhotos(event.id);
+        for (const record of pendingUsage) {
+          if (!record.discarded || !abandonedUsageStillPending(record)) continue;
+          const settled = await settleGenerationCredit({
+            chargeId: record.id,
+            userId: record.userId,
+            amount: record.creditCost,
+            unlimitedCredits: record.unlimitedCredits,
+            eventId: record.eventId,
+            progress: record.progress,
+            consumeCredit: (userId, amount) => consumeCredit(userId, amount),
+            logUnlimitedUsage: logBypassedEventCreditUsage,
+          });
+          if (settled.creditConsumed) await clearAbandonedRegeneratePhoto(record.id);
         }
       } catch (err) {
         console.warn('Could not resume the previous Guest Regenerate photo save:', err);

@@ -50,6 +50,8 @@ export interface AbandonedRegenerateRecord {
   progress: AbandonedSaveProgress;
   /** False while the photo is only the current deferred try. True once Regenerate keeps it. */
   keepOnReload?: boolean;
+  /** True when Start Over discarded the photo. Reload may retry a failed usage log, not a gallery save. */
+  discarded?: boolean;
 }
 
 export interface AbandonedSaveStore {
@@ -288,11 +290,21 @@ export function markAbandonedPhotoKeepOnReload(
 }
 
 export function abandonedPhotoShouldKeepOnReload(
-  record: Pick<AbandonedRegenerateRecord, 'id' | 'keepOnReload' | 'saved' | 'progress'>,
+  record: Pick<AbandonedRegenerateRecord, 'id' | 'keepOnReload' | 'saved' | 'progress' | 'discarded'>,
   store: AbandonedDurableFlagStore = getAbandonedKeepOnReloadStore(),
 ): boolean {
+  if (record.discarded) return false;
   if (record.saved || record.progress?.saveCompleted === true) return false;
   if (record.keepOnReload === false && !store.has(record.id)) return false;
+  return true;
+}
+
+export function abandonedUsageStillPending(
+  record: Pick<AbandonedRegenerateRecord, 'id' | 'progress' | 'unlimitedCredits'>,
+  creditStore: AbandonedDurableFlagStore = getAbandonedCreditReceiptStore(),
+): boolean {
+  if (record.progress?.creditConsumed) return false;
+  if (abandonedCreditWasConsumed(record.id, creditStore)) return false;
   return true;
 }
 
@@ -431,17 +443,37 @@ export function clearAbandonedPhotoBackup(recordId: string): void {
 }
 
 /** Persist the photo copy, retrying IndexedDB and falling back to localStorage. */
+async function recordForDurableWrite(
+  record: AbandonedRegenerateRecord,
+  store: AbandonedSaveStore,
+  keepStore: AbandonedDurableFlagStore = getAbandonedKeepOnReloadStore(),
+): Promise<AbandonedRegenerateRecord> {
+  const existing = (await store.get(record.id)) || readAbandonedPhotoBackup(record.id);
+  const keepOnReload = record.keepOnReload === true
+    || existing?.keepOnReload === true
+    || keepStore.has(record.id);
+  return {
+    ...cloneRecord(record),
+    keepOnReload,
+    discarded: record.discarded === true || existing?.discarded === true,
+    progress: { ...(existing?.progress || {}), ...(record.progress || {}) },
+    createdAt: existing?.createdAt ?? record.createdAt,
+  };
+}
+
 export async function persistAbandonedPhotoDurably(
   record: AbandonedRegenerateRecord,
   store: AbandonedSaveStore = getAbandonedSaveStore(),
 ): Promise<boolean> {
+  const toWrite = await recordForDurableWrite(record, store);
   try {
-    await retryAsync(() => persistAbandonedRegeneratePhoto(record, store), { attempts: 3, baseDelayMs: 150 });
+    await retryAsync(() => persistAbandonedRegeneratePhoto(toWrite, store), { attempts: 3, baseDelayMs: 150 });
     clearAbandonedPhotoBackup(record.id);
     return true;
   } catch (err) {
     console.warn('Could not keep the deferred photo in IndexedDB:', err);
-    return writeAbandonedPhotoBackup(record);
+    const latest = await recordForDurableWrite(toWrite, store);
+    return writeAbandonedPhotoBackup(latest);
   }
 }
 
@@ -462,11 +494,33 @@ export async function cleanupUnkeptAbandonedPhotos(
   for (const record of await store.listByEvent(eventId)) {
     if (retain.has(record.id)) continue;
     if (abandonedPhotoShouldKeepOnReload(record, keepStore)) continue;
+    if (abandonedUsageStillPending(record, creditStore)) continue;
     await store.delete(record.id);
     keepStore.clear(record.id);
     creditStore.clear(record.id);
     clearAbandonedPhotoBackup(record.id);
     removed.push(record.id);
+  }
+  if (typeof localStorage !== 'undefined') {
+    const backupIds: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(ABANDONED_PHOTO_BACKUP_PREFIX)) {
+        backupIds.push(key.slice(ABANDONED_PHOTO_BACKUP_PREFIX.length));
+      }
+    }
+    for (const id of backupIds) {
+      if (retain.has(id) || removed.includes(id)) continue;
+      const backup = readAbandonedPhotoBackup(id);
+      if (!backup || backup.eventId !== eventId) continue;
+      if (abandonedPhotoShouldKeepOnReload(backup, keepStore)) continue;
+      if (abandonedUsageStillPending(backup, creditStore)) continue;
+      await store.delete(id);
+      keepStore.clear(id);
+      creditStore.clear(id);
+      clearAbandonedPhotoBackup(id);
+      removed.push(id);
+    }
   }
   return removed;
 }
@@ -496,6 +550,32 @@ export async function loadAbandonedRegeneratePhotos(
     }
   }
   return recovered;
+}
+
+export async function loadAbandonedUsageRetryPhotos(
+  eventId: string,
+  store: AbandonedSaveStore = getAbandonedSaveStore(),
+  creditStore: AbandonedDurableFlagStore = getAbandonedCreditReceiptStore(),
+): Promise<AbandonedRegenerateRecord[]> {
+  const records = await store.listByEvent(eventId);
+  const pending: AbandonedRegenerateRecord[] = [];
+  const seen = new Set<string>();
+  for (const record of records) {
+    if (!abandonedUsageStillPending(record, creditStore)) continue;
+    pending.push(applyAbandonedCreditReceipt(record, creditStore));
+    seen.add(record.id);
+  }
+  if (typeof localStorage !== 'undefined') {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(ABANDONED_PHOTO_BACKUP_PREFIX)) continue;
+      const backup = readAbandonedPhotoBackup(key.slice(ABANDONED_PHOTO_BACKUP_PREFIX.length));
+      if (!backup || backup.eventId !== eventId || seen.has(backup.id)) continue;
+      if (!abandonedUsageStillPending(backup, creditStore)) continue;
+      pending.push(applyAbandonedCreditReceipt(backup, creditStore));
+    }
+  }
+  return pending;
 }
 
 export async function loadAbandonedRegeneratePhoto(
@@ -790,6 +870,10 @@ export async function savePersistedAbandonedPhoto(
 
   const saved = savedIdsFromProgress(progress);
   if (!saved) return null;
+  if (abandonedUsageStillPending(record, deps.creditReceipts || getAbandonedCreditReceiptStore())) {
+    await checkpoint(record, deps);
+    return saved;
+  }
   progress.saveCompleted = true;
   record.saved = true;
   await checkpoint(record, deps);

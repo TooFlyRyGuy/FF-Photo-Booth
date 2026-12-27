@@ -23,6 +23,9 @@ import {
   markAbandonedPhotoKeepOnReload,
   cleanupUnkeptAbandonedPhotos,
   persistAbandonedPhotoDurably,
+  abandonedUsageStillPending,
+  writeAbandonedPhotoBackup,
+  readAbandonedPhotoBackup,
   type AbandonedRegenerateRecord,
   type ResumeAbandonedSaveDeps,
 } from './abandonedRegenerateSave.ts';
@@ -481,6 +484,61 @@ test('reload recovery deletes unkept photo copies and keeps regenerated ones', a
   const recovered = await loadAbandonedRegeneratePhotos('event-1', store, keep, receipts);
   assert.equal(recovered.length, 1);
   assert.equal(recovered[0].id, kept.id);
+});
+
+test('a failed unlimited log keeps the saved photo until a later retry logs it', async () => {
+  const store = createMemoryAbandonedSaveStore(new Map());
+  const receipts = createMemoryDurableFlagStore(new Set());
+  const record = sampleRecord({ unlimitedCredits: true, keepOnReload: true });
+  const { deps, counts } = countingDeps(store);
+  deps.creditReceipts = receipts;
+  let logs = 0;
+  deps.logUnlimitedUsage = async () => {
+    logs += 1;
+    return logs > 1;
+  };
+  const first = await savePersistedAbandonedPhoto(record, deps);
+  assert.equal(first?.generatedImageId, 'img-1');
+  assert.equal(record.progress.saveCompleted, undefined);
+  assert.equal(abandonedUsageStillPending(record, receipts), true);
+  assert.equal(counts.uploads, 1);
+  const second = await savePersistedAbandonedPhoto(record, deps);
+  assert.equal(second?.generatedImageId, 'img-1');
+  assert.equal(counts.uploads, 1);
+  assert.equal(logs, 2);
+  assert.equal(record.progress.creditConsumed, true);
+  assert.equal(record.progress.saveCompleted, true);
+});
+
+test('reload cleanup also removes an unkept localStorage backup', async () => {
+  const memory = new Map<string, string>();
+  const localStorageMock = {
+    get length() { return memory.size; },
+    key(index: number) { return [...memory.keys()][index] ?? null; },
+    getItem(key: string) { return memory.get(key) ?? null; },
+    setItem(key: string, value: string) { memory.set(key, value); },
+    removeItem(key: string) { memory.delete(key); },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: localStorageMock, configurable: true });
+  const store = createMemoryAbandonedSaveStore(new Map());
+  const keep = createMemoryDurableFlagStore(new Set());
+  const receipts = createMemoryDurableFlagStore(new Set());
+  const unkept = sampleRecord({ keepOnReload: false });
+  receipts.mark(unkept.id);
+  assert.equal(writeAbandonedPhotoBackup(unkept), true);
+  const removed = await cleanupUnkeptAbandonedPhotos('event-1', { store, keepStore: keep, creditStore: receipts });
+  assert.equal(removed.includes(unkept.id), true);
+  assert.equal(readAbandonedPhotoBackup(unkept.id), null);
+  assert.equal(receipts.has(unkept.id), false);
+  delete (globalThis as { localStorage?: unknown }).localStorage;
+});
+
+test('a late persist retry keeps a photo that was already marked kept', async () => {
+  const store = createMemoryAbandonedSaveStore(new Map());
+  const stale = sampleRecord({ keepOnReload: false });
+  await persistAbandonedRegeneratePhoto({ ...stale, keepOnReload: true }, store);
+  await persistAbandonedPhotoDurably(stale, store);
+  assert.equal((await store.get(stale.id))?.keepOnReload, true);
 });
 
 test('a failed first photo write is retried before giving up', async () => {
