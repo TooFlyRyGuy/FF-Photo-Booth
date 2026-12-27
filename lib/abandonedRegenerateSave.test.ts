@@ -12,6 +12,7 @@ import {
   resolveAbandonedPersistId,
   resolveAbandonedPersistImage,
   retryAbandonedPhotoSave,
+  retryAbandonedUsageSettlement,
   savePersistedAbandonedPhoto,
   shouldApplyAbandonedSaveAfterFailedRegenerate,
   shouldChargeAbandonedCredit,
@@ -539,6 +540,77 @@ test('a late persist retry keeps a photo that was already marked kept', async ()
   await persistAbandonedRegeneratePhoto({ ...stale, keepOnReload: true }, store);
   await persistAbandonedPhotoDurably(stale, store);
   assert.equal((await store.get(stale.id))?.keepOnReload, true);
+});
+
+test('each persist attempt re-reads the keep flag', async () => {
+  let puts = 0;
+  const inner = createMemoryAbandonedSaveStore(new Map());
+  const stale = sampleRecord({ keepOnReload: false });
+  const store = {
+    ...inner,
+    async put(record: AbandonedRegenerateRecord) {
+      puts += 1;
+      if (puts === 1) {
+        await inner.put({ ...stale, keepOnReload: true });
+        throw new Error('indexeddb unavailable');
+      }
+      await inner.put(record);
+    },
+    async get(id: string) {
+      return inner.get(id);
+    },
+  };
+  assert.equal(await persistAbandonedPhotoDurably(stale, store), true);
+  assert.equal((await inner.get(stale.id))?.keepOnReload, true);
+});
+
+test('a usage retry logs or charges without saving the gallery photo again', async () => {
+  const receipts = createMemoryDurableFlagStore(new Set());
+  const record = sampleRecord({
+    unlimitedCredits: true,
+    keepOnReload: false,
+    progress: {
+      shareUrl: 'https://cdn.example/photo.jpg',
+      generatedImageId: 'img-1',
+    },
+  });
+  let logs = 0;
+  const logged = await retryAbandonedUsageSettlement(record, {
+    creditReceipts: receipts,
+    logUnlimitedUsage: async () => {
+      logs += 1;
+      return true;
+    },
+  });
+  assert.equal(logged, true);
+  assert.equal(logs, 1);
+  assert.equal(record.progress.creditConsumed, true);
+  const again = await retryAbandonedUsageSettlement(record, {
+    creditReceipts: receipts,
+    logUnlimitedUsage: async () => {
+      logs += 1;
+      return true;
+    },
+  });
+  assert.equal(again, true);
+  assert.equal(logs, 1);
+});
+
+test('a failed account charge stays pending so reload can retry it', () => {
+  const record = sampleRecord({ unlimitedCredits: false, progress: {} });
+  assert.equal(abandonedUsageStillPending(record, createMemoryDurableFlagStore(new Set())), true);
+});
+
+test('kiosk retries the usage log itself instead of the joinable gallery save', () => {
+  const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
+  const abandonedStart = kiosk.indexOf('const saveAbandonedPendingPhoto');
+  const abandonedBody = kiosk.slice(abandonedStart, kiosk.indexOf('\n  };', abandonedStart));
+  assert.match(abandonedBody, /retryAbandonedUsageSettlement/);
+  assert.equal(abandonedBody.includes('void pending.run();'), false);
+  const resumeStart = kiosk.indexOf('If the kiosk reloads while a previous Guest Regenerate photo is still unsaved');
+  const resumeBody = kiosk.slice(resumeStart, kiosk.indexOf('Could not resume the previous Guest Regenerate photo save', resumeStart));
+  assert.match(resumeBody, /retryAbandonedUsageSettlement/);
+  assert.equal(resumeBody.includes('if (!record.discarded || !abandonedUsageStillPending(record)) continue;'), false);
 });
 
 test('a failed first photo write is retried before giving up', async () => {

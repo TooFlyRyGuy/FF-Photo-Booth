@@ -465,16 +465,51 @@ export async function persistAbandonedPhotoDurably(
   record: AbandonedRegenerateRecord,
   store: AbandonedSaveStore = getAbandonedSaveStore(),
 ): Promise<boolean> {
-  const toWrite = await recordForDurableWrite(record, store);
   try {
-    await retryAsync(() => persistAbandonedRegeneratePhoto(toWrite, store), { attempts: 3, baseDelayMs: 150 });
+    await retryAsync(async () => {
+      const toWrite = await recordForDurableWrite(record, store);
+      await persistAbandonedRegeneratePhoto(toWrite, store);
+    }, { attempts: 3, baseDelayMs: 150 });
     clearAbandonedPhotoBackup(record.id);
     return true;
   } catch (err) {
     console.warn('Could not keep the deferred photo in IndexedDB:', err);
-    const latest = await recordForDurableWrite(toWrite, store);
+    const latest = await recordForDurableWrite(record, store);
     return writeAbandonedPhotoBackup(latest);
   }
+}
+
+/** Retry a failed account charge or unlimited usage log without saving the gallery photo again. */
+export async function retryAbandonedUsageSettlement(
+  record: AbandonedRegenerateRecord,
+  deps: {
+    consumeCredit?: (userId: string, amount: number) => Promise<unknown>;
+    logUnlimitedUsage?: (eventId: string, amount: number) => Promise<unknown>;
+    persistProgress?: (record: AbandonedRegenerateRecord) => Promise<void>;
+    creditReceipts?: AbandonedDurableFlagStore;
+  } = {},
+): Promise<boolean> {
+  const receipts = deps.creditReceipts || getAbandonedCreditReceiptStore();
+  applyAbandonedCreditReceipt(record, receipts);
+  if (!abandonedUsageStillPending(record, receipts)) return true;
+  const settled = await settleGenerationCredit({
+    chargeId: record.id,
+    userId: record.userId,
+    amount: record.creditCost,
+    unlimitedCredits: record.unlimitedCredits,
+    eventId: record.eventId,
+    progress: record.progress,
+    consumeCredit: deps.consumeCredit,
+    logUnlimitedUsage: deps.logUnlimitedUsage,
+    receipts,
+  });
+  record.progress = {
+    ...(record.progress || {}),
+    creditConsumed: settled.creditConsumed,
+    creditConsumeStarted: settled.creditConsumeStarted,
+  };
+  if (deps.persistProgress) await deps.persistProgress(record);
+  return settled.creditConsumed;
 }
 
 export async function cleanupUnkeptAbandonedPhotos(

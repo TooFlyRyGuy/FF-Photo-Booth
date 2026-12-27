@@ -79,6 +79,7 @@ import {
   resolveAbandonedPersistId,
   resolveAbandonedPersistImage,
   retryAbandonedPhotoSave,
+  retryAbandonedUsageSettlement,
   savePersistedAbandonedPhoto,
   settleGenerationCredit,
   shouldApplyAbandonedSaveAfterFailedRegenerate,
@@ -1233,13 +1234,17 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           pending.retryRounds = (pending.retryRounds ?? 0) + 1;
           if (pending.retryRounds < 3) {
             window.setTimeout(() => {
-              if (abandonedUsageStillPending({
-                id: pending.persistId!,
-                progress: pending.checkpoint?.progress,
-                unlimitedCredits: eventHasUnlimitedCredits(event),
-              })) {
-                void pending.run();
-              }
+              void (async () => {
+                if (!pending.persistId) return;
+                const record = await loadAbandonedRegeneratePhotoById(pending.persistId);
+                if (!record || !abandonedUsageStillPending(record)) return;
+                const logged = await retryAbandonedUsageSettlement(record, {
+                  consumeCredit: (userId, amount) => consumeCredit(userId, amount),
+                  logUnlimitedUsage: logBypassedEventCreditUsage,
+                  persistProgress: async (next) => { await persistAbandonedPhotoDurably(next); },
+                });
+                if (logged) await clearAbandonedRegeneratePhoto(pending.persistId);
+              })();
             }, 2500);
           }
         }
@@ -3256,19 +3261,19 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
         const pendingUsage = await loadAbandonedUsageRetryPhotos(event.id);
         for (const record of pendingUsage) {
-          if (!record.discarded || !abandonedUsageStillPending(record)) continue;
-          const settled = await settleGenerationCredit({
-            chargeId: record.id,
-            userId: record.userId,
-            amount: record.creditCost,
-            unlimitedCredits: record.unlimitedCredits,
-            eventId: record.eventId,
-            progress: record.progress,
+          if (!abandonedUsageStillPending(record)) continue;
+          const logged = await retryAbandonedUsageSettlement(record, {
             consumeCredit: (userId, amount) => consumeCredit(userId, amount),
             logUnlimitedUsage: logBypassedEventCreditUsage,
+            persistProgress: async (next) => { await persistAbandonedPhotoDurably(next); },
           });
-          if (settled.creditConsumed) await clearAbandonedRegeneratePhoto(record.id);
+          if (!logged) continue;
+          const galleryAlreadySaved = !!(record.progress?.shareUrl && record.progress?.generatedImageId);
+          if (record.discarded || galleryAlreadySaved || record.keepOnReload === false) {
+            await clearAbandonedRegeneratePhoto(record.id);
+          }
         }
+        await cleanupUnkeptAbandonedPhotos(event.id);
       } catch (err) {
         console.warn('Could not resume the previous Guest Regenerate photo save:', err);
       }
