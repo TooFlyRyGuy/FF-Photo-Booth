@@ -160,6 +160,16 @@ test('Skip / Start Over discards an unsaved try so nothing is written', () => {
   assert.equal(session.shareUrl, null);
 });
 
+test('Start Over during regeneration saves the previous photo instead of discarding it', () => {
+  let session = onGenerationReady(createDeferredPhotoSession({ allowGuestRegenerate: true }));
+  session = onSkipOrStartOver(session, { regenerateInFlight: true });
+  assert.equal(session.status, 'committed');
+  assert.equal(session.saveCount, 1);
+  assert.equal(session.creditSettleCount, 1);
+  assert.deepEqual(session.savedGenerations, [1]);
+  assert.deepEqual(session.discardedGenerations, []);
+});
+
 test('Download commits an unsaved Guest Regenerate photo once, then later shares reuse it', () => {
   let session = onGenerationReady(createDeferredPhotoSession({ allowGuestRegenerate: true }));
   assert.equal(shouldCommitBeforeDispatch({
@@ -412,14 +422,19 @@ test('kiosk wires deferred save, Show QR, skip discard, timeout commit, and down
   const regenStart = kiosk.indexOf('const handleGuestRegenerate');
   const regenBody = kiosk.slice(regenStart, kiosk.indexOf('\n  };', regenStart));
   assert.match(regenBody, /canRegenerateDuringDeferredSave\(deferredSaveStatusRef\.current\)/);
+  assert.match(regenBody, /persistCurrentAbandonedPhoto\(previous\)/);
+  assert.match(regenBody, /void saveAbandonedPendingPhoto\(previous, deliveryEpochRef\.current\)/);
   assert.match(kiosk, /disabled=\{regenerateInFlight \|\| !guestRegenerateVisible \|\| !canRegenerateDuringDeferredSave\(deferredSaveStatus\)\}/);
   assert.match(kiosk, /shouldSaveAbandonedRegeneratePhoto/);
-  assert.match(kiosk, /void saveAbandonedPendingPhoto\(previous, epochAtAbandonedSave\)/);
+  assert.match(kiosk, /loadAbandonedRegeneratePhoto\(event\.id\)/);
+  assert.match(kiosk, /pagehide/);
   assert.equal(kiosk.includes('settleDiscardedPendingSave(previousPendingSaveRef.current)'), false);
 
   const abandonedStart = kiosk.indexOf('const saveAbandonedPendingPhoto');
   const abandonedBody = kiosk.slice(abandonedStart, kiosk.indexOf('\n  };', abandonedStart));
+  assert.match(abandonedBody, /retryAbandonedPhotoSave/);
   assert.match(abandonedBody, /pending\.run\(\)/);
+  assert.match(abandonedBody, /shouldKeepAbandonedPhotoUntilSaved/);
   assert.match(abandonedBody, /shouldApplyAbandonedRegenerateSaveToCurrentPhoto/);
   assert.match(abandonedBody, /pendingSaveRef\.current === pending/);
   assert.equal(abandonedBody.includes('shareUrlRef.current ='), false);
@@ -428,6 +443,7 @@ test('kiosk wires deferred save, Show QR, skip discard, timeout commit, and down
 
   const skipStart = kiosk.indexOf('const handleSkipOrStartOver');
   const skipBody = kiosk.slice(skipStart, kiosk.indexOf('\n  };', skipStart));
+  assert.match(skipBody, /shouldDiscardPendingOnStartOver/);
+  assert.match(skipBody, /saveAbandonedPendingPhoto/);
   assert.match(skipBody, /discardPendingPhoto/);
-  assert.equal(skipBody.includes('saveAbandonedPendingPhoto'), false);
 });

@@ -213,8 +213,21 @@ export function shouldApplyAbandonedRegenerateSaveToCurrentPhoto(input: {
   });
 }
 
-/** Skip / Start Over drops any unsaved pending photo so nothing is written. */
-export function onSkipOrStartOver(session: DeferredPhotoSession): DeferredPhotoSession {
+/**
+ * Skip / Start Over drops any unsaved pending photo so nothing is written.
+ * During regeneration the previous photo is being saved, so Start Over must
+ * not discard it.
+ */
+export function onSkipOrStartOver(
+  session: DeferredPhotoSession,
+  opts: { regenerateInFlight?: boolean } = {},
+): DeferredPhotoSession {
+  if (opts.regenerateInFlight) {
+    if (session.status === 'pending' && shouldDeferPhotoSave(session.allowGuestRegenerate)) {
+      return applySave(session);
+    }
+    return cloneSession(session);
+  }
   if (session.status === 'pending') return discardPending(session);
   const next = cloneSession(session);
   next.qrRevealed = false;

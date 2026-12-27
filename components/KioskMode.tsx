@@ -63,6 +63,17 @@ import {
   type SavedPhotoIds,
 } from '../lib/deferredPhotoSave';
 import {
+  abandonedRegenerateRecordId,
+  clearAbandonedRegeneratePhoto,
+  loadAbandonedRegeneratePhoto,
+  persistAbandonedRegeneratePhoto,
+  retryAbandonedPhotoSave,
+  savePersistedAbandonedPhoto,
+  shouldApplyAbandonedSaveAfterFailedRegenerate,
+  shouldDiscardPendingOnStartOver,
+  shouldKeepAbandonedPhotoUntilSaved,
+} from '../lib/abandonedRegenerateSave';
+import {
   getFontCssFamily,
   getGuestButtonStyle,
   getGuestLogoHeightClass,
@@ -309,6 +320,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     creditCost: number;
     committing?: boolean;
     saved?: boolean;
+    savedIds?: SavedPhotoIds | null;
+    persistId?: string | null;
+    retryRounds?: number;
   } | null>(null);
   const previousPendingSaveRef = useRef<{
     run: () => Promise<SavedPhotoIds | null>;
@@ -316,8 +330,40 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     creditCost: number;
     committing?: boolean;
     saved?: boolean;
+    savedIds?: SavedPhotoIds | null;
+    persistId?: string | null;
+    retryRounds?: number;
   } | null>(null);
   const previousAbandonedEpochRef = useRef<number | null>(null);
+  const abandonedPendingSaveRef = useRef<{
+    run: () => Promise<SavedPhotoIds | null>;
+    reservationId: string | null;
+    creditCost: number;
+    committing?: boolean;
+    saved?: boolean;
+    savedIds?: SavedPhotoIds | null;
+    persistId?: string | null;
+    retryRounds?: number;
+  } | null>(null);
+  const abandonedSaveResultRef = useRef<SavedPhotoIds | null>(null);
+  const restoredAbandonedPhotoRef = useRef(false);
+  const abandonedPersistRecordRef = useRef<{
+    id: string;
+    eventId: string;
+    eventName: string;
+    promptId: string;
+    promptName: string;
+    finalImage: string;
+    capturedImage: string | null;
+    reservationId: string | null;
+    creditCost: number;
+    userId: string | null;
+    unlimitedCredits: boolean;
+    smugmugGalleryKey: string | null;
+    retentionDays: number;
+    saved: boolean;
+    createdAt: number;
+  } | null>(null);
   const commitPromiseRef = useRef<Promise<SavedPhotoIds | null> | null>(null);
   const commitEpochRef = useRef<number | null>(null);
   const timeoutSaveInFlightRef = useRef(false);
@@ -1051,33 +1097,137 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     }
   };
 
+  const applyAbandonedSaveToRestoredPhoto = (saved: SavedPhotoIds) => {
+    if (!shouldApplyAbandonedSaveAfterFailedRegenerate({
+      restoredPreviousPhoto: restoredAbandonedPhotoRef.current,
+      regenerateInFlight: regenerateInFlightRef.current,
+    })) {
+      return;
+    }
+    shareUrlRef.current = saved.shareUrl;
+    generatedImageIdRef.current = saved.generatedImageId;
+    bucketPhotoIdRef.current = saved.photoRecordId;
+    setShareUrl(saved.shareUrl);
+    setGeneratedImageId(saved.generatedImageId);
+    setBucketPhotoId(saved.photoRecordId);
+    setDeferredStatus('committed');
+    if (pendingSaveRef.current?.savedIds === saved || pendingSaveRef.current?.saved) {
+      pendingSaveRef.current = null;
+    }
+  };
+
   // Regenerating leaves the previous try. Save it once through its own pipeline
-  // (gallery, SmugMug, and credit settlement). Do not write its IDs onto the new
-  // try, and do not discard-settle a reservation that save will finish.
+  // (gallery, SmugMug, and credit settlement). Retry a failed save, keep the
+  // photo until it lands, and never write its IDs onto the new try.
   const saveAbandonedPendingPhoto = async (pending: {
     run: () => Promise<SavedPhotoIds | null>;
     committing?: boolean;
     saved?: boolean;
+    savedIds?: SavedPhotoIds | null;
+    persistId?: string | null;
+    retryRounds?: number;
   }, epochAtAbandonedSave: number) => {
-    if (pending.committing || pending.saved) return;
+    if (pending.saved && pending.savedIds) {
+      abandonedSaveResultRef.current = pending.savedIds;
+      applyAbandonedSaveToRestoredPhoto(pending.savedIds);
+      return pending.savedIds;
+    }
+    if (pending.committing) return pending.savedIds ?? null;
     pending.committing = true;
     try {
-      const saved = await pending.run();
-      if (saved?.shareUrl && saved.generatedImageId) pending.saved = true;
-      else pending.committing = false;
+      const originalRun = pending.run;
+      pending.run = async () => {
+        if (pending.savedIds) return pending.savedIds;
+        const result = await originalRun();
+        if (result?.shareUrl && result.generatedImageId) pending.savedIds = result;
+        return result;
+      };
+      const saved = await retryAbandonedPhotoSave(() => pending.run(), {
+        onRetry: (attempt, reason) => console.warn(`Retrying previous Guest Regenerate photo save (attempt ${attempt}):`, reason),
+      });
+      if (saved?.shareUrl && saved.generatedImageId) {
+        pending.saved = true;
+        pending.savedIds = saved;
+        abandonedSaveResultRef.current = saved;
+        abandonedPersistRecordRef.current = null;
+        if (pending.persistId) void clearAbandonedRegeneratePhoto(event.id);
+        applyAbandonedSaveToRestoredPhoto(saved);
+      } else {
+        pending.committing = false;
+        // Keep the photo after a failed attempt so a later retry or reload can still save it.
+        if (shouldKeepAbandonedPhotoUntilSaved({ saved: pending.saved })) {
+          abandonedPendingSaveRef.current = pending;
+          pending.retryRounds = (pending.retryRounds ?? 0) + 1;
+          if (pending.retryRounds < 3) {
+            window.setTimeout(() => {
+              if (!pending.saved && !pending.committing) {
+                void saveAbandonedPendingPhoto(pending, epochAtAbandonedSave);
+              }
+            }, 2500);
+          }
+        }
+      }
       // The new try already owns the sharing screen. A late result from the
       // photo the guest left must not replace the new pending save or IDs.
       if (!shouldApplyAbandonedRegenerateSaveToCurrentPhoto({
         epochAtAbandonedSave,
         currentEpoch: deliveryEpochRef.current,
       })) {
-        return;
+        return saved;
       }
       if (pendingSaveRef.current === pending) pendingSaveRef.current = null;
+      return saved;
     } catch (err) {
       console.error('Could not save the photo left behind by Regenerate:', err);
       pending.committing = false;
+      if (shouldKeepAbandonedPhotoUntilSaved({ saved: pending.saved })) {
+        abandonedPendingSaveRef.current = pending;
+        pending.retryRounds = (pending.retryRounds ?? 0) + 1;
+        if (pending.retryRounds < 3) {
+          window.setTimeout(() => {
+            if (!pending.saved && !pending.committing) {
+              void saveAbandonedPendingPhoto(pending, epochAtAbandonedSave);
+            }
+          }, 2500);
+        }
+      }
+      return null;
     }
+  };
+
+  const persistCurrentAbandonedPhoto = (pending: {
+    reservationId: string | null;
+    creditCost: number;
+    persistId?: string | null;
+  } | null) => {
+    const persistId = abandonedRegenerateRecordId(event.id);
+    if (pending) pending.persistId = persistId;
+    const snapshot = abandonedPersistRecordRef.current;
+    const image = snapshot?.finalImage || finalImage;
+    const promptId = snapshot?.promptId || selectedPrompt?.id;
+    const promptName = snapshot?.promptName || selectedPrompt?.name;
+    if (!image || !promptId || !promptName) return;
+    const record = {
+      id: persistId,
+      eventId: event.id,
+      eventName: event.name,
+      promptId,
+      promptName,
+      finalImage: image,
+      capturedImage: snapshot?.capturedImage ?? capturedImage,
+      reservationId: pending?.reservationId ?? snapshot?.reservationId ?? null,
+      creditCost: pending?.creditCost ?? snapshot?.creditCost ?? 0,
+      userId: event.userId ?? null,
+      unlimitedCredits: eventHasUnlimitedCredits(event),
+      smugmugGalleryKey: event.smugmugGalleryKey ?? null,
+      retentionDays: event.photoRetentionDays ?? 30,
+      saved: false,
+      createdAt: snapshot?.createdAt ?? Date.now(),
+    };
+    abandonedPersistRecordRef.current = record;
+    void persistAbandonedRegeneratePhoto(record).catch((err) => {
+      console.warn('Could not keep the previous Guest Regenerate photo for reload:', err);
+    });
   };
 
   const commitPendingPhotoIfNeeded = async (): Promise<SavedPhotoIds | null> => {
@@ -1741,22 +1891,20 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
       if (deferPhotoSave) {
         if (isCurrentGeneration()) {
-          if (isRegenerate && previousPendingSaveRef.current) {
-            const previous = previousPendingSaveRef.current;
+          if (isRegenerate && (abandonedPendingSaveRef.current || previousPendingSaveRef.current)) {
+            const previous = abandonedPendingSaveRef.current || previousPendingSaveRef.current;
             previousPendingSaveRef.current = null;
-            // A keep-save already running, or a photo Download/share already saved,
-            // must not run the pipeline again or settle the same credit twice.
-            if (shouldSaveAbandonedRegeneratePhoto({
+            // Save already started on the Regenerate tap. Only start it here if
+            // that first attempt never ran. A keep-save or an already saved
+            // photo must not run the pipeline again or settle the credit twice.
+            if (previous && shouldSaveAbandonedRegeneratePhoto({
               allowGuestRegenerate: event.allowGuestRegenerate,
               hasPendingSave: true,
               committing: previous.committing,
               saved: previous.saved,
             })) {
               const epochAtAbandonedSave = previousAbandonedEpochRef.current ?? deliveryEpochRef.current;
-              previousAbandonedEpochRef.current = null;
               void saveAbandonedPendingPhoto(previous, epochAtAbandonedSave);
-            } else {
-              previousAbandonedEpochRef.current = null;
             }
           }
           pendingSaveRef.current = {
@@ -2122,24 +2270,29 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     regenerateRunRef.current = false;
     const prev = previousResultRef.current;
     previousResultRef.current = null;
-    if (previousPendingSaveRef.current) {
-      pendingSaveRef.current = previousPendingSaveRef.current;
+    restoredAbandonedPhotoRef.current = true;
+    const previousPending = previousPendingSaveRef.current || abandonedPendingSaveRef.current;
+    if (previousPending) {
+      pendingSaveRef.current = previousPending;
       previousPendingSaveRef.current = null;
       previousAbandonedEpochRef.current = null;
-      if (shouldDeferPhotoSave(event.allowGuestRegenerate) && !prev?.shareUrl) {
+      if (previousPending.saved && previousPending.savedIds) {
+        setDeferredStatus('committed');
+      } else if (shouldDeferPhotoSave(event.allowGuestRegenerate) && !prev?.shareUrl) {
         setDeferredStatus('pending');
       }
     }
+    const savedAbandoned = abandonedSaveResultRef.current || previousPending?.savedIds || null;
     if (prev) {
       setFinalImage(prev.finalImage);
       setGeneratedImageUrl(prev.generatedImageUrl);
-      setGeneratedImageId(prev.generatedImageId);
-      setShareUrl(prev.shareUrl);
-      localShareUrlRef.current = prev.shareUrl;
-      shareUrlRef.current = prev.shareUrl;
-      generatedImageIdRef.current = prev.generatedImageId;
-      setBucketPhotoId(prev.bucketPhotoId);
-      bucketPhotoIdRef.current = prev.bucketPhotoId;
+      setGeneratedImageId(savedAbandoned?.generatedImageId || prev.generatedImageId);
+      setShareUrl(savedAbandoned?.shareUrl || prev.shareUrl);
+      localShareUrlRef.current = savedAbandoned?.shareUrl || prev.shareUrl;
+      shareUrlRef.current = savedAbandoned?.shareUrl || prev.shareUrl;
+      generatedImageIdRef.current = savedAbandoned?.generatedImageId || prev.generatedImageId;
+      setBucketPhotoId(savedAbandoned?.photoRecordId || prev.bucketPhotoId);
+      bucketPhotoIdRef.current = savedAbandoned?.photoRecordId || prev.bucketPhotoId;
     }
     setUploadProgress('');
     setDeliveryCountdown(sharingTimeout);
@@ -2208,6 +2361,19 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     };
     previousPendingSaveRef.current = pendingSaveRef.current;
     previousAbandonedEpochRef.current = deliveryEpochRef.current;
+    abandonedPendingSaveRef.current = pendingSaveRef.current;
+    abandonedSaveResultRef.current = null;
+    restoredAbandonedPhotoRef.current = false;
+    const previous = pendingSaveRef.current;
+    if (previous && shouldSaveAbandonedRegeneratePhoto({
+      allowGuestRegenerate: event.allowGuestRegenerate,
+      hasPendingSave: true,
+      committing: previous.committing,
+      saved: previous.saved,
+    })) {
+      persistCurrentAbandonedPhoto(previous);
+      void saveAbandonedPendingPhoto(previous, deliveryEpochRef.current);
+    }
     setActiveSheet(null);
     setDeliveryCountdown(sharingTimeout);
     void handleGenerate(true).finally(() => {
@@ -2368,6 +2534,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     pendingSaveRef.current = null;
     previousPendingSaveRef.current = null;
     previousAbandonedEpochRef.current = null;
+    restoredAbandonedPhotoRef.current = false;
     commitPromiseRef.current = null;
     commitEpochRef.current = null;
     timeoutSaveInFlightRef.current = false;
@@ -2381,6 +2548,22 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   };
 
   const handleSkipOrStartOver = () => {
+    if (!shouldDiscardPendingOnStartOver({ regenerateInFlight: regenerateInFlightRef.current })) {
+      // Regeneration is running: keep and finish saving the previous photo.
+      const previous = abandonedPendingSaveRef.current || previousPendingSaveRef.current || pendingSaveRef.current;
+      if (previous && shouldSaveAbandonedRegeneratePhoto({
+        allowGuestRegenerate: event.allowGuestRegenerate,
+        hasPendingSave: true,
+        committing: previous.committing,
+        saved: previous.saved,
+      })) {
+        persistCurrentAbandonedPhoto(previous);
+        void saveAbandonedPendingPhoto(previous, previousAbandonedEpochRef.current ?? deliveryEpochRef.current);
+      }
+      deliveryEpochRef.current += 1;
+      resetKiosk();
+      return;
+    }
     discardPendingPhoto();
     resetKiosk();
   };
@@ -2691,6 +2874,63 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     };
     loadSettings();
   }, [event.userId, onLoaded]);
+
+  // If the kiosk reloads while a previous Guest Regenerate photo is still unsaved,
+  // finish that save from the kept copy.
+  useEffect(() => {
+    let cancelled = false;
+    const resume = async () => {
+      try {
+        const record = await loadAbandonedRegeneratePhoto(event.id);
+        if (!record || cancelled) return;
+        const saved = await retryAbandonedPhotoSave(() => savePersistedAbandonedPhoto(record, {
+          uploadGeneratedPhoto,
+          saveEventPhotoRecord: (eventId, promptId, storagePath, publicUrl, retentionDays) =>
+            saveEventPhotoRecord(eventId, promptId, storagePath, publicUrl, null, {
+              overlayStoragePath: storagePath,
+              overlayPublicUrl: publicUrl,
+              originalStoragePath: null,
+              originalPublicUrl: null,
+            }, retentionDays),
+          saveGeneratedImage: (eventId, promptId, generatedImageUrl) =>
+            saveGeneratedImage(eventId, promptId, null, generatedImageUrl, null, 'completed'),
+          uploadToSmugMug: event.smugmugGalleryKey
+            ? (galleryKey, image, fileName, photoId) =>
+              uploadToSmugMug(galleryKey, image, fileName, import.meta.env.VITE_SUPABASE_ANON_KEY, photoId)
+            : undefined,
+          consumeCredit: async (userId, amount) => {
+            await consumeCredit(userId, amount);
+          },
+          finishReservation: finishEventCreditReservation,
+          logUnlimitedUsage: logBypassedEventCreditUsage,
+        }));
+        if (saved?.shareUrl && saved.generatedImageId) {
+          await clearAbandonedRegeneratePhoto(event.id);
+        }
+      } catch (err) {
+        console.warn('Could not resume the previous Guest Regenerate photo save:', err);
+      }
+    };
+    void resume();
+    return () => {
+      cancelled = true;
+    };
+  }, [event.id, event.smugmugGalleryKey]);
+
+  useEffect(() => {
+    const keepAbandonedPhoto = () => {
+      const pending = abandonedPendingSaveRef.current;
+      if (!pending || pending.saved) return;
+      persistCurrentAbandonedPhoto(pending);
+    };
+    // Re-write the snapshot taken when Regenerate was tapped, not the new try.
+    window.addEventListener('pagehide', keepAbandonedPhoto);
+    window.addEventListener('beforeunload', keepAbandonedPhoto);
+    return () => {
+      window.removeEventListener('pagehide', keepAbandonedPhoto);
+      window.removeEventListener('beforeunload', keepAbandonedPhoto);
+    };
+  }, [event.id, finalImage, selectedPrompt, capturedImage]);
 
   // Handle cleanup on unmount
   useEffect(() => {
