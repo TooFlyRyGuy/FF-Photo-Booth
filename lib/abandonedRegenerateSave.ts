@@ -187,10 +187,9 @@ export function creditConsumeSucceeded(result: unknown): boolean {
 }
 
 export function shouldChargeAbandonedCredit(progress: AbandonedSaveProgress | null | undefined): boolean {
-  if (progress?.creditConsumed) return false;
-  // A charge may already have landed even if the success checkpoint did not.
-  if (progress?.creditConsumeStarted) return false;
-  return true;
+  // Skip only a charge that already succeeded. A started-but-unfinished charge
+  // may never have landed, so a retry or reload must be allowed to charge.
+  return progress?.creditConsumed !== true;
 }
 
 export function stableAbandonedPhotoFileName(recordId: string, kind: 'final' | 'original' = 'final'): string {
@@ -495,9 +494,15 @@ export async function savePersistedAbandonedPhoto(
       await deps.logUnlimitedUsage?.(record.eventId, record.creditCost);
       progress.creditConsumed = true;
     } else if (record.userId && deps.consumeCredit) {
-      const consumed = await deps.consumeCredit(record.userId, record.creditCost);
-      if (creditConsumeSucceeded(consumed)) progress.creditConsumed = true;
-      else progress.creditConsumeStarted = false;
+      try {
+        const consumed = await deps.consumeCredit(record.userId, record.creditCost);
+        if (creditConsumeSucceeded(consumed)) progress.creditConsumed = true;
+        else progress.creditConsumeStarted = false;
+      } catch (err) {
+        progress.creditConsumeStarted = false;
+        await checkpoint(record, deps);
+        throw err;
+      }
     } else {
       progress.creditConsumed = true;
     }

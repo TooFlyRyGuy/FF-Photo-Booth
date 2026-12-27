@@ -1664,12 +1664,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             bucketUrl = saveCheckpoint.progress.publicUrl;
             bucketPath = saveCheckpoint.progress.storagePath || bucketPath;
           } else {
-          const bucketResult = await retryAsync(() => uploadGeneratedPhoto(
-            cleanImage,
-            event.id,
-            saveCheckpoint.persistId ? stableAbandonedPhotoFileName(saveCheckpoint.persistId, 'final') : undefined,
-            saveCheckpoint.persistId ? { upsert: true } : undefined,
-          ), {
+          const bucketResult = await retryAsync(() => uploadGeneratedPhoto(cleanImage, event.id, saveCheckpoint.persistId ? stableAbandonedPhotoFileName(saveCheckpoint.persistId, 'final') : undefined, saveCheckpoint.persistId ? { upsert: true } : undefined), {
             isSuccess: (r) => !r.error,
             onRetry: (n, why) => console.warn(`Clean photo upload failed (attempt ${n}), retrying:`, why),
           });
@@ -1696,9 +1691,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             bucketUrl = overlayUrl;
             bucketPath = overlayPath;
           } else {
-          const overlayResult = await retryAsync(() => saveCheckpoint.persistId
-            ? uploadGeneratedPhoto(finalComposite, event.id, stableAbandonedPhotoFileName(saveCheckpoint.persistId, 'final'), { upsert: true })
-            : uploadGeneratedPhoto(finalComposite, event.id), {
+          const overlayResult = await retryAsync(() => uploadGeneratedPhoto(finalComposite, event.id, saveCheckpoint.persistId ? stableAbandonedPhotoFileName(saveCheckpoint.persistId, 'final') : undefined, saveCheckpoint.persistId ? { upsert: true } : undefined), {
             isSuccess: (r) => !r.error,
             onRetry: (n, why) => console.warn(`Overlay photo upload failed (attempt ${n}), retrying:`, why),
           });
@@ -1875,12 +1868,19 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             void logBypassedEventCreditUsage(event.id, creditCost);
             saveCheckpoint.progress.creditConsumed = true;
           } else {
-            const consumed = await consumeCredit(event.userId, creditCost);
-            if (creditConsumeSucceeded(consumed)) {
-              saveCheckpoint.progress.creditConsumed = true;
-            } else {
-              console.error('Failed to consume credit, but image was generated');
+            try {
+              const consumed = await consumeCredit(event.userId, creditCost);
+              if (creditConsumeSucceeded(consumed)) {
+                saveCheckpoint.progress.creditConsumed = true;
+              } else {
+                console.error('Failed to consume credit, but image was generated');
+                saveCheckpoint.progress.creditConsumeStarted = false;
+              }
+            } catch (creditErr) {
+              console.error('Failed to consume credit, but image was generated', creditErr);
               saveCheckpoint.progress.creditConsumeStarted = false;
+              await persistSaveCheckpoint();
+              throw creditErr;
             }
           }
           await persistSaveCheckpoint();
@@ -3074,9 +3074,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             uploadToDropbox: record.dropboxEnabled
               ? (input) => uploadImageToDropbox(input)
               : undefined,
-            consumeCredit: async (userId, amount) => {
-              await consumeCredit(userId, amount);
-            },
+            consumeCredit: (userId, amount) => consumeCredit(userId, amount),
             finishReservation: finishEventCreditReservation,
             logUnlimitedUsage: logBypassedEventCreditUsage,
             persistProgress: persistAbandonedRegeneratePhoto,

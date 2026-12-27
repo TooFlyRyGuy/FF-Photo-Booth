@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   abandonedRegenerateRecordId,
   clearAbandonedRegeneratePhoto,
@@ -156,11 +157,86 @@ test('two regenerates through the kiosk persist path keep each previous photo se
 
 test('a charged credit is not charged again if the success checkpoint was missed', () => {
   assert.equal(shouldChargeAbandonedCredit({}), true);
-  assert.equal(shouldChargeAbandonedCredit({ creditConsumeStarted: true }), false);
+  assert.equal(shouldChargeAbandonedCredit({ creditConsumeStarted: true }), true);
   assert.equal(shouldChargeAbandonedCredit({ creditConsumed: true }), false);
   assert.equal(creditConsumeSucceeded({ success: true }), true);
   assert.equal(creditConsumeSucceeded({ success: false }), false);
   assert.equal(creditConsumeSucceeded({}), false);
+  assert.equal(creditConsumeSucceeded(undefined), false);
+});
+
+test('a successful reload charge is not repeated on retry', async () => {
+  const store = createMemoryAbandonedSaveStore(new Map());
+  const record = sampleRecord();
+  const { deps, counts } = countingDeps(store);
+  let reservationAttempts = 0;
+  deps.finishReservation = async () => {
+    reservationAttempts += 1;
+    if (reservationAttempts === 1) throw new Error('reservation finish failed');
+  };
+  await assert.rejects(() => savePersistedAbandonedPhoto(record, deps));
+  assert.equal(counts.credits, 1);
+  assert.equal(record.progress.creditConsumed, true);
+  const saved = await savePersistedAbandonedPhoto(record, deps);
+  assert.equal(saved?.generatedImageId, 'img-1');
+  assert.equal(counts.credits, 1);
+  assert.equal(counts.uploads, 1);
+  assert.equal(counts.inserts, 1);
+});
+
+test('reload recovery returns the credit charge result so a later retry does not charge again', async () => {
+  const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
+  const resumeStart = kiosk.indexOf('If the kiosk reloads while a previous Guest Regenerate photo is still unsaved');
+  const resumeBody = kiosk.slice(resumeStart, kiosk.indexOf('Could not resume the previous Guest Regenerate photo save', resumeStart));
+  assert.match(resumeBody, /consumeCredit:\s*\(userId,\s*amount\)\s*=>\s*consumeCredit\(userId,\s*amount\)/);
+  assert.equal(resumeBody.includes('await consumeCredit(userId, amount);'), false);
+
+  const store = createMemoryAbandonedSaveStore(new Map());
+  const record = sampleRecord();
+  const { deps, counts } = countingDeps(store);
+  const reloadConsumeCredit = async (userId: string, amount: number) => {
+    counts.credits += 1;
+    return { success: true, consumed_from: 'event', userId, amount };
+  };
+  deps.consumeCredit = reloadConsumeCredit;
+  let reservationAttempts = 0;
+  deps.finishReservation = async () => {
+    reservationAttempts += 1;
+    if (reservationAttempts === 1) throw new Error('reservation finish failed');
+  };
+  await assert.rejects(() => savePersistedAbandonedPhoto(record, deps));
+  assert.equal(counts.credits, 1);
+  assert.equal(record.progress.creditConsumed, true);
+  const saved = await savePersistedAbandonedPhoto(record, deps);
+  assert.equal(saved?.generatedImageId, 'img-1');
+  assert.equal(counts.credits, 1);
+});
+
+test('a thrown or unfinished credit charge is retried instead of skipped forever', async () => {
+  const store = createMemoryAbandonedSaveStore(new Map());
+  const record = sampleRecord({ progress: { creditConsumeStarted: true } });
+  const { deps, counts } = countingDeps(store);
+  const saved = await savePersistedAbandonedPhoto(record, deps);
+  assert.equal(saved?.generatedImageId, 'img-1');
+  assert.equal(counts.credits, 1);
+  assert.equal(record.progress.creditConsumed, true);
+
+  const throwRecord = sampleRecord({ id: abandonedRegenerateRecordId('event-1', 'photo-throw') });
+  const throwDeps = countingDeps(store);
+  let attempts = 0;
+  throwDeps.deps.consumeCredit = async () => {
+    attempts += 1;
+    throwDeps.counts.credits += 1;
+    if (attempts === 1) throw new Error('charge failed');
+    return { success: true };
+  };
+  await assert.rejects(() => savePersistedAbandonedPhoto(throwRecord, throwDeps.deps));
+  assert.equal(throwRecord.progress.creditConsumeStarted, false);
+  assert.equal(throwRecord.progress.creditConsumed, undefined);
+  const retried = await savePersistedAbandonedPhoto(throwRecord, throwDeps.deps);
+  assert.equal(retried?.generatedImageId, 'img-1');
+  assert.equal(throwDeps.counts.credits, 2);
+  assert.equal(throwRecord.progress.creditConsumed, true);
 });
 
 test('Start Over during regeneration does not discard the previous photo', () => {
