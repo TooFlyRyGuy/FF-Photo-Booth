@@ -58,6 +58,7 @@ test('consume_credit stays callable by the kiosk and is made safe', () => {
   // The kiosk and Prompt Library still call it with the same arguments.
   const credit = readFileSync(join(root, 'services/creditService.ts'), 'utf8');
   assert.match(credit, /rpc\('consume_credit', \{\s+p_user_id: userId,\s+p_amount: amount,/);
+  assert.match(credit, /\.\.\.\(imageId \? \{ p_image_id: imageId \} : \{\}\)/);
 });
 
 test('users can no longer update their own balance', () => {

@@ -1240,7 +1240,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                 const record = await loadAbandonedRegeneratePhotoById(pending.persistId);
                 if (!record || !abandonedUsageStillPending(record)) return;
                 const logged = await retryAbandonedUsageSettlement(record, {
-                  consumeCredit: (userId, amount) => consumeCredit(userId, amount),
+                  consumeCredit: (userId, amount, imageId) => consumeCredit(userId, amount, imageId),
                   logUnlimitedUsage: logBypassedEventCreditUsage,
                   persistProgress: async (next) => { await persistAbandonedPhotoDurably(next); },
                 });
@@ -3231,7 +3231,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             uploadToDropbox: record.dropboxEnabled
               ? (input) => uploadImageToDropbox(input)
               : undefined,
-            consumeCredit: (userId, amount) => consumeCredit(userId, amount),
+            consumeCredit: (userId, amount, imageId) => consumeCredit(userId, amount, imageId),
             finishReservation: finishEventCreditReservation,
             logUnlimitedUsage: logBypassedEventCreditUsage,
             persistProgress: persistAbandonedRegeneratePhoto,
@@ -3250,7 +3250,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                 }, retentionDays),
               saveGeneratedImage: (eventId, promptId, generatedImageUrl) =>
                 saveGeneratedImage(eventId, promptId, null, generatedImageUrl, null, 'completed'),
-              consumeCredit: (userId, amount) => consumeCredit(userId, amount),
+              consumeCredit: (userId, amount, imageId) => consumeCredit(userId, amount, imageId),
               finishReservation: finishEventCreditReservation,
               logUnlimitedUsage: logBypassedEventCreditUsage,
               persistProgress: persistAbandonedRegeneratePhoto,
@@ -3264,7 +3264,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         for (const record of pendingUsage) {
           if (!abandonedUsageStillPending(record)) continue;
           const logged = await retryAbandonedUsageSettlement(record, {
-            consumeCredit: (userId, amount) => consumeCredit(userId, amount),
+            consumeCredit: (userId, amount, imageId) => consumeCredit(userId, amount, imageId),
             logUnlimitedUsage: logBypassedEventCreditUsage,
             persistProgress: async (next) => { await persistAbandonedPhotoDurably(next); },
           });

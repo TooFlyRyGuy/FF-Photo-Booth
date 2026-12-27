@@ -201,7 +201,7 @@ test('reload recovery returns the credit charge result so a later retry does not
   const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
   const resumeStart = kiosk.indexOf('If the kiosk reloads while a previous Guest Regenerate photo is still unsaved');
   const resumeBody = kiosk.slice(resumeStart, kiosk.indexOf('Could not resume the previous Guest Regenerate photo save', resumeStart));
-  assert.match(resumeBody, /consumeCredit:\s*\(userId,\s*amount\)\s*=>\s*consumeCredit\(userId,\s*amount\)/);
+  assert.match(resumeBody, /consumeCredit:\s*\(userId,\s*amount,\s*imageId\)\s*=>\s*consumeCredit\(userId,\s*amount,\s*imageId\)/);
   assert.equal(resumeBody.includes('await consumeCredit(userId, amount);'), false);
 
   const store = createMemoryAbandonedSaveStore(new Map());
@@ -355,8 +355,10 @@ test('Download or share after a failed regeneration joins the previous save alre
 test('a successful generation charge is not repeated after a crash before the IndexedDB checkpoint', async () => {
   const receipts = createMemoryDurableFlagStore(new Set());
   let charges = 0;
-  const consume = async () => {
+  const seen: Array<string | undefined> = [];
+  const consume = async (_userId: string, _amount: number, imageId?: string) => {
     charges += 1;
+    seen.push(imageId);
     return { success: true };
   };
   const first = await settleGenerationCredit({
@@ -377,6 +379,7 @@ test('a successful generation charge is not repeated after a crash before the In
   });
   assert.equal(reload.creditConsumed, true);
   assert.equal(charges, 1);
+  assert.deepEqual(seen, ['gen-1']);
 });
 
 test('a failed generation charge stays retryable and is not treated as consumed', async () => {
@@ -408,8 +411,10 @@ test('a failed generation charge stays retryable and is not treated as consumed'
 test('unlimited-credit generations log usage once', async () => {
   const receipts = createMemoryDurableFlagStore(new Set());
   let logs = 0;
-  const logUnlimitedUsage = async () => {
+  const seen: Array<string | undefined> = [];
+  const logUnlimitedUsage = async (_eventId: string, _amount: number, imageId?: string) => {
     logs += 1;
+    seen.push(imageId);
     return true;
   };
   await settleGenerationCredit({
@@ -429,6 +434,7 @@ test('unlimited-credit generations log usage once', async () => {
     receipts,
   });
   assert.equal(logs, 1);
+  assert.deepEqual(seen, ['gen-unlimited']);
 });
 
 test('a failed unlimited usage log stays retryable and is not treated as done', async () => {

@@ -336,8 +336,8 @@ export async function settleGenerationCredit(input: {
   unlimitedCredits?: boolean;
   eventId?: string;
   progress?: AbandonedSaveProgress | null;
-  consumeCredit?: (userId: string, amount: number) => Promise<unknown>;
-  logUnlimitedUsage?: (eventId: string, amount: number) => Promise<unknown>;
+  consumeCredit?: (userId: string, amount: number, imageId?: string) => Promise<unknown>;
+  logUnlimitedUsage?: (eventId: string, amount: number, imageId?: string) => Promise<unknown>;
   receipts?: AbandonedDurableFlagStore;
 }): Promise<{ creditConsumed: boolean; creditConsumeStarted: boolean }> {
   const receipts = input.receipts || getAbandonedCreditReceiptStore();
@@ -349,14 +349,14 @@ export async function settleGenerationCredit(input: {
   try {
     if (input.unlimitedCredits) {
       if (input.eventId && input.logUnlimitedUsage) {
-        const logged = await input.logUnlimitedUsage(input.eventId, input.amount);
+        const logged = await input.logUnlimitedUsage(input.eventId, input.amount, input.chargeId);
         if (logged === false) return { creditConsumed: false, creditConsumeStarted: false };
       }
       markAbandonedCreditConsumed(input.chargeId, receipts);
       return { creditConsumed: true, creditConsumeStarted: true };
     }
     if (input.userId && input.consumeCredit) {
-      const consumed = await input.consumeCredit(input.userId, input.amount);
+      const consumed = await input.consumeCredit(input.userId, input.amount, input.chargeId);
       if (creditConsumeSucceeded(consumed)) {
         markAbandonedCreditConsumed(input.chargeId, receipts);
         return { creditConsumed: true, creditConsumeStarted: true };
@@ -492,8 +492,8 @@ export async function persistAbandonedPhotoDurably(
 export async function retryAbandonedUsageSettlement(
   record: AbandonedRegenerateRecord,
   deps: {
-    consumeCredit?: (userId: string, amount: number) => Promise<unknown>;
-    logUnlimitedUsage?: (eventId: string, amount: number) => Promise<unknown>;
+    consumeCredit?: (userId: string, amount: number, imageId?: string) => Promise<unknown>;
+    logUnlimitedUsage?: (eventId: string, amount: number, imageId?: string) => Promise<unknown>;
     persistProgress?: (record: AbandonedRegenerateRecord) => Promise<void>;
     creditReceipts?: AbandonedDurableFlagStore;
   } = {},
@@ -730,9 +730,9 @@ export interface ResumeAbandonedSaveDeps {
     imageType: 'original' | 'generated';
     promptName: string;
   }) => Promise<unknown>;
-  consumeCredit?: (userId: string, amount: number) => Promise<unknown>;
+  consumeCredit?: (userId: string, amount: number, imageId?: string) => Promise<unknown>;
   finishReservation?: (reservationId: string, success: boolean) => Promise<unknown>;
-  logUnlimitedUsage?: (eventId: string, amount: number) => Promise<unknown>;
+  logUnlimitedUsage?: (eventId: string, amount: number, imageId?: string) => Promise<unknown>;
   persistProgress?: (record: AbandonedRegenerateRecord) => Promise<void>;
   creditReceipts?: AbandonedDurableFlagStore;
 }
@@ -877,7 +877,7 @@ export async function savePersistedAbandonedPhoto(
     const receipts = deps.creditReceipts || getAbandonedCreditReceiptStore();
     if (record.unlimitedCredits) {
       const logged = deps.logUnlimitedUsage
-        ? await deps.logUnlimitedUsage(record.eventId, record.creditCost)
+        ? await deps.logUnlimitedUsage(record.eventId, record.creditCost, record.id)
         : true;
       if (logged === false) {
         progress.creditConsumeStarted = false;
@@ -887,7 +887,7 @@ export async function savePersistedAbandonedPhoto(
       }
     } else if (record.userId && deps.consumeCredit) {
       try {
-        const consumed = await deps.consumeCredit(record.userId, record.creditCost);
+        const consumed = await deps.consumeCredit(record.userId, record.creditCost, record.id);
         if (creditConsumeSucceeded(consumed)) {
           // Synchronous receipt so a crash before the IndexedDB checkpoint
           // cannot charge this photo again on reload.

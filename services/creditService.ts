@@ -115,7 +115,7 @@ export const getCreditBalance = async (userId: string): Promise<CreditBalance> =
   };
 };
 
-export const consumeCredit = async (userId: string, amount: number = 1): Promise<{
+export const consumeCredit = async (userId: string, amount: number = 1, imageId?: string | null): Promise<{
   success: boolean;
   consumed_from?: string;
   balance_after?: number;
@@ -125,6 +125,7 @@ export const consumeCredit = async (userId: string, amount: number = 1): Promise
   const { data, error } = await supabase.rpc('consume_credit', {
     p_user_id: userId,
     p_amount: amount,
+    ...(imageId ? { p_image_id: imageId } : {}),
   });
 
   if (error) {
@@ -353,11 +354,12 @@ export const finishEventCreditReservation = async (reservationId: string, succes
 };
 
 /** Usage log for events marked unlimited_credits. Returns false when the log did not land. */
-export const logBypassedEventCreditUsage = async (eventId: string, amount: number): Promise<boolean> => {
+export const logBypassedEventCreditUsage = async (eventId: string, amount: number, imageId?: string | null): Promise<boolean> => {
   try {
     const { error } = await supabase.rpc('log_bypassed_event_credit_usage', {
       p_event_id: eventId,
       p_amount: amount,
+      ...(imageId ? { p_image_id: imageId } : {}),
     });
     if (error) {
       console.warn('Bypassed credit usage was not logged (RPC may not exist yet):', error.message);
