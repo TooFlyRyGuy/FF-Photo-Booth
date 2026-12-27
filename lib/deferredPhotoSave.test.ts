@@ -422,11 +422,13 @@ test('kiosk wires deferred save, Show QR, skip discard, timeout commit, and down
   const regenStart = kiosk.indexOf('const handleGuestRegenerate');
   const regenBody = kiosk.slice(regenStart, kiosk.indexOf('\n  };', regenStart));
   assert.match(regenBody, /canRegenerateDuringDeferredSave\(deferredSaveStatusRef\.current\)/);
-  assert.match(regenBody, /persistCurrentAbandonedPhoto\(previous\)/);
+  assert.match(regenBody, /await persistCurrentAbandonedPhoto\(previous\)/);
   assert.match(regenBody, /void saveAbandonedPendingPhoto\(previous, deliveryEpochRef\.current\)/);
   assert.match(kiosk, /disabled=\{regenerateInFlight \|\| !guestRegenerateVisible \|\| !canRegenerateDuringDeferredSave\(deferredSaveStatus\)\}/);
   assert.match(kiosk, /shouldSaveAbandonedRegeneratePhoto/);
-  assert.match(kiosk, /loadAbandonedRegeneratePhoto\(event\.id\)/);
+  assert.match(kiosk, /loadAbandonedRegeneratePhotos\(event\.id\)/);
+  assert.match(kiosk, /createJoinablePhotoSave/);
+  assert.match(kiosk, /pending\.savePromise/);
   assert.match(kiosk, /pagehide/);
   assert.equal(kiosk.includes('settleDiscardedPendingSave(previousPendingSaveRef.current)'), false);
 
@@ -434,7 +436,9 @@ test('kiosk wires deferred save, Show QR, skip discard, timeout commit, and down
   const abandonedBody = kiosk.slice(abandonedStart, kiosk.indexOf('\n  };', abandonedStart));
   assert.match(abandonedBody, /retryAbandonedPhotoSave/);
   assert.match(abandonedBody, /pending\.run\(\)/);
+  assert.match(abandonedBody, /pending\.savePromise/);
   assert.match(abandonedBody, /shouldKeepAbandonedPhotoUntilSaved/);
+  assert.match(abandonedBody, /await clearAbandonedRegeneratePhoto\(pending\.persistId\)/);
   assert.match(abandonedBody, /shouldApplyAbandonedRegenerateSaveToCurrentPhoto/);
   assert.match(abandonedBody, /pendingSaveRef\.current === pending/);
   assert.equal(abandonedBody.includes('shareUrlRef.current ='), false);

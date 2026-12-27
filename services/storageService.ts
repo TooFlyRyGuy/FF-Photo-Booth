@@ -143,7 +143,8 @@ export async function uploadImageToStorage(
 export async function uploadGeneratedPhoto(
   base64Image: string,
   eventId: string,
-  fileName?: string
+  fileName?: string,
+  options?: { upsert?: boolean }
 ): Promise<UploadImageResult> {
   try {
     const blob = await base64ToBlob(base64Image);
@@ -159,7 +160,7 @@ export async function uploadGeneratedPhoto(
       .from('event-photos')
       .upload(filePath, blob, {
         contentType,
-        upsert: false,
+        upsert: options?.upsert === true,
       });
 
     if (error) {

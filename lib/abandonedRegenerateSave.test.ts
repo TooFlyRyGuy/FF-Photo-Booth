@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   abandonedRegenerateRecordId,
   clearAbandonedRegeneratePhoto,
+  createJoinablePhotoSave,
   createMemoryAbandonedSaveStore,
   loadAbandonedRegeneratePhoto,
+  loadAbandonedRegeneratePhotos,
   persistAbandonedRegeneratePhoto,
   retryAbandonedPhotoSave,
   savePersistedAbandonedPhoto,
@@ -12,13 +14,14 @@ import {
   shouldDiscardPendingOnStartOver,
   shouldKeepAbandonedPhotoUntilSaved,
   type AbandonedRegenerateRecord,
+  type ResumeAbandonedSaveDeps,
 } from './abandonedRegenerateSave.ts';
 
 const noSleep = async () => {};
 
 function sampleRecord(overrides: Partial<AbandonedRegenerateRecord> = {}): AbandonedRegenerateRecord {
   return {
-    id: abandonedRegenerateRecordId('event-1'),
+    id: abandonedRegenerateRecordId('event-1', 'photo-a'),
     eventId: 'event-1',
     eventName: 'Holiday',
     promptId: 'prompt-1',
@@ -30,11 +33,49 @@ function sampleRecord(overrides: Partial<AbandonedRegenerateRecord> = {}): Aband
     userId: 'user-1',
     unlimitedCredits: false,
     smugmugGalleryKey: 'gal-1',
+    dropboxEnabled: true,
     retentionDays: 30,
     saved: false,
     createdAt: 1,
+    progress: {},
     ...overrides,
   };
+}
+
+function countingDeps(store = createMemoryAbandonedSaveStore(new Map())): {
+  deps: ResumeAbandonedSaveDeps;
+  counts: { uploads: number; inserts: number; images: number; credits: number; originals: number; dropbox: number };
+} {
+  const counts = { uploads: 0, inserts: 0, images: 0, credits: 0, originals: 0, dropbox: 0 };
+  const deps: ResumeAbandonedSaveDeps = {
+    uploadGeneratedPhoto: async () => {
+      counts.uploads += 1;
+      return { url: 'https://cdn.example/photo.jpg', path: 'event-1/photo.jpg' };
+    },
+    uploadOriginalPhoto: async () => {
+      counts.originals += 1;
+      return { url: 'https://cdn.example/orig.jpg', path: 'event-1/originals/orig.jpg' };
+    },
+    findEventPhotoByStoragePath: async () => null,
+    saveEventPhotoRecord: async () => {
+      counts.inserts += 1;
+      return 'photo-1';
+    },
+    saveGeneratedImage: async () => {
+      counts.images += 1;
+      return 'img-1';
+    },
+    uploadToSmugMug: async () => {},
+    uploadToDropbox: async () => {
+      counts.dropbox += 1;
+    },
+    consumeCredit: async () => {
+      counts.credits += 1;
+    },
+    finishReservation: async () => {},
+    persistProgress: (record) => persistAbandonedRegeneratePhoto(record, store),
+  };
+  return { deps, counts };
 }
 
 test('Regenerate tap keeps the previous photo so a close or reload can still save it', async () => {
@@ -44,8 +85,23 @@ test('Regenerate tap keeps the previous photo so a close or reload can still sav
   assert.ok(loaded);
   assert.equal(loaded.finalImage, 'data:image/jpeg;base64,abc');
   assert.equal(loaded.saved, false);
-  await clearAbandonedRegeneratePhoto('event-1', store);
+  await clearAbandonedRegeneratePhoto(loaded.id, store);
   assert.equal(await loadAbandonedRegeneratePhoto('event-1', store), null);
+});
+
+test('a later abandoned photo does not overwrite an earlier unsaved one', async () => {
+  const store = createMemoryAbandonedSaveStore(new Map());
+  await persistAbandonedRegeneratePhoto(sampleRecord({ id: abandonedRegenerateRecordId('event-1', 'first') }), store);
+  await persistAbandonedRegeneratePhoto(sampleRecord({
+    id: abandonedRegenerateRecordId('event-1', 'second'),
+    finalImage: 'data:image/jpeg;base64,second',
+  }), store);
+  const loaded = await loadAbandonedRegeneratePhotos('event-1', store);
+  assert.equal(loaded.length, 2);
+  await clearAbandonedRegeneratePhoto(abandonedRegenerateRecordId('event-1', 'second'), store);
+  const remaining = await loadAbandonedRegeneratePhotos('event-1', store);
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].id, abandonedRegenerateRecordId('event-1', 'first'));
 });
 
 test('Start Over during regeneration does not discard the previous photo', () => {
@@ -68,33 +124,84 @@ test('a failed previous-photo save is retried and the photo is kept until it sav
 });
 
 test('reload recovery saves the persisted previous photo to the gallery and SmugMug once', async () => {
-  const uploads: string[] = [];
-  const smugmug: string[] = [];
-  let credits = 0;
-  let reservationSuccess: boolean | null = null;
-  const saved = await savePersistedAbandonedPhoto(sampleRecord(), {
-    uploadGeneratedPhoto: async (image) => {
-      uploads.push(image);
-      return { url: 'https://cdn.example/photo.jpg', path: 'event-1/photo.jpg' };
-    },
-    saveEventPhotoRecord: async () => 'photo-1',
-    saveGeneratedImage: async () => 'img-1',
-    uploadToSmugMug: async (_gallery, _image, _name, photoId) => {
-      smugmug.push(photoId || '');
-    },
-    consumeCredit: async () => {
-      credits += 1;
-    },
-    finishReservation: async (_id, success) => {
-      reservationSuccess = success;
-    },
-  });
-  assert.deepEqual(uploads, ['data:image/jpeg;base64,abc']);
-  assert.deepEqual(smugmug, ['photo-1']);
-  assert.equal(credits, 1);
-  assert.equal(reservationSuccess, true);
+  const store = createMemoryAbandonedSaveStore(new Map());
+  const { deps, counts } = countingDeps(store);
+  const saved = await savePersistedAbandonedPhoto(sampleRecord(), deps);
+  assert.equal(counts.uploads, 1);
+  assert.equal(counts.inserts, 1);
+  assert.equal(counts.credits, 1);
+  assert.equal(counts.originals, 1);
+  assert.equal(counts.dropbox, 2);
   assert.equal(saved?.generatedImageId, 'img-1');
   assert.equal(saved?.photoRecordId, 'photo-1');
+});
+
+test('a reload racing the in-session save continues from checkpoints and does not charge twice', async () => {
+  const store = createMemoryAbandonedSaveStore(new Map());
+  const record = sampleRecord({
+    progress: {
+      storagePath: 'event-1/photo.jpg',
+      publicUrl: 'https://cdn.example/photo.jpg',
+      photoRecordId: 'photo-1',
+      generatedImageId: 'img-1',
+      shareUrl: 'https://cdn.example/photo.jpg',
+      creditConsumed: true,
+      reservationFinished: true,
+    },
+  });
+  await persistAbandonedRegeneratePhoto(record, store);
+  const { deps, counts } = countingDeps(store);
+  const saved = await savePersistedAbandonedPhoto(record, deps);
+  assert.equal(counts.uploads, 0);
+  assert.equal(counts.inserts, 0);
+  assert.equal(counts.images, 0);
+  assert.equal(counts.credits, 0);
+  assert.equal(saved?.generatedImageId, 'img-1');
+  assert.equal(saved?.photoRecordId, 'photo-1');
+});
+
+test('a retry after a partial save does not upload or insert the gallery row again', async () => {
+  const store = createMemoryAbandonedSaveStore(new Map());
+  const record = sampleRecord();
+  const { deps, counts } = countingDeps(store);
+  let imageAttempts = 0;
+  deps.saveGeneratedImage = async () => {
+    imageAttempts += 1;
+    counts.images += 1;
+    if (imageAttempts === 1) throw new Error('record failed');
+    return 'img-1';
+  };
+  const first = await savePersistedAbandonedPhoto(record, deps);
+  assert.equal(first, null);
+  assert.equal(counts.uploads, 1);
+  assert.equal(counts.inserts, 1);
+  const second = await savePersistedAbandonedPhoto(record, deps);
+  assert.equal(second?.generatedImageId, 'img-1');
+  assert.equal(counts.uploads, 1);
+  assert.equal(counts.inserts, 1);
+  assert.equal(counts.images, 2);
+  assert.equal(counts.credits, 1);
+});
+
+test('Download or share after a failed regeneration joins the previous save already running', async () => {
+  let pipelineRuns = 0;
+  let release: (value: { shareUrl: string; generatedImageId: string; photoRecordId: string }) => void = () => {};
+  const joinable = createJoinablePhotoSave(() => {
+    pipelineRuns += 1;
+    return new Promise((resolve) => {
+      release = resolve;
+    });
+  });
+  const abandonedSave = joinable.run();
+  const downloadOrShare = joinable.run();
+  assert.equal(pipelineRuns, 1);
+  release({ shareUrl: 'https://photo.example/1', generatedImageId: 'img-1', photoRecordId: 'p-1' });
+  const [first, second] = await Promise.all([abandonedSave, downloadOrShare]);
+  assert.equal(pipelineRuns, 1);
+  assert.deepEqual(first, second);
+  const third = await joinable.run();
+  assert.equal(pipelineRuns, 1);
+  assert.equal(third?.generatedImageId, 'img-1');
 });
 
 test('a failed regenerate restore may apply the previous photo save; a new try may not', () => {

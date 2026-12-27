@@ -1,9 +1,9 @@
 /**
  * Keep and finish the previous Guest Regenerate photo when the guest leaves it.
  *
- * The save starts as soon as Regenerate is tapped, the photo is kept in
- * IndexedDB so a close or reload can still save it, Start Over during
- * regeneration does not discard it, and a failed save is retried.
+ * The save starts as soon as Regenerate is tapped, progress is checkpointed so
+ * a retry or reload continues from what already landed, and concurrent callers
+ * join the same in-flight save instead of starting the pipeline again.
  */
 
 import { retryAsync } from './retry.ts';
@@ -12,6 +12,22 @@ import type { SavedPhotoIds } from './deferredPhotoSave.ts';
 export const ABANDONED_REGENERATE_SAVE_ATTEMPTS = 3;
 export const ABANDONED_REGENERATE_DB = 'ff-kiosk-abandoned-regenerate';
 export const ABANDONED_REGENERATE_STORE = 'photos';
+
+export interface AbandonedSaveProgress {
+  storagePath?: string | null;
+  publicUrl?: string | null;
+  originalStoragePath?: string | null;
+  originalPublicUrl?: string | null;
+  photoRecordId?: string | null;
+  generatedImageId?: string | null;
+  shareUrl?: string | null;
+  smugmugUploaded?: boolean;
+  dropboxGeneratedUploaded?: boolean;
+  dropboxOriginalUploaded?: boolean;
+  creditConsumed?: boolean;
+  reservationFinished?: boolean;
+  saveCompleted?: boolean;
+}
 
 export interface AbandonedRegenerateRecord {
   id: string;
@@ -26,32 +42,45 @@ export interface AbandonedRegenerateRecord {
   userId: string | null;
   unlimitedCredits: boolean;
   smugmugGalleryKey: string | null;
+  dropboxEnabled?: boolean;
   retentionDays: number;
   saved: boolean;
   createdAt: number;
+  progress: AbandonedSaveProgress;
 }
 
 export interface AbandonedSaveStore {
   put(record: AbandonedRegenerateRecord): Promise<void>;
   get(id: string): Promise<AbandonedRegenerateRecord | null>;
   delete(id: string): Promise<void>;
+  listByEvent(eventId: string): Promise<AbandonedRegenerateRecord[]>;
 }
 
 const memoryRecords = new Map<string, AbandonedRegenerateRecord>();
+
+function cloneRecord(record: AbandonedRegenerateRecord): AbandonedRegenerateRecord {
+  return {
+    ...record,
+    progress: { ...(record.progress || {}) },
+  };
+}
 
 export function createMemoryAbandonedSaveStore(
   records: Map<string, AbandonedRegenerateRecord> = memoryRecords,
 ): AbandonedSaveStore {
   return {
     async put(record) {
-      records.set(record.id, { ...record });
+      records.set(record.id, cloneRecord(record));
     },
     async get(id) {
       const record = records.get(id);
-      return record ? { ...record } : null;
+      return record ? cloneRecord(record) : null;
     },
     async delete(id) {
       records.delete(id);
+    },
+    async listByEvent(eventId) {
+      return [...records.values()].filter((record) => record.eventId === eventId).map(cloneRecord);
     },
   };
 }
@@ -83,7 +112,7 @@ export function createIndexedDbAbandonedSaveStore(): AbandonedSaveStore {
       const db = await openAbandonedDb();
       try {
         const tx = db.transaction(ABANDONED_REGENERATE_STORE, 'readwrite');
-        await idbRequest(tx.objectStore(ABANDONED_REGENERATE_STORE).put(record));
+        await idbRequest(tx.objectStore(ABANDONED_REGENERATE_STORE).put(cloneRecord(record)));
       } finally {
         db.close();
       }
@@ -93,7 +122,7 @@ export function createIndexedDbAbandonedSaveStore(): AbandonedSaveStore {
       try {
         const tx = db.transaction(ABANDONED_REGENERATE_STORE, 'readonly');
         const record = await idbRequest(tx.objectStore(ABANDONED_REGENERATE_STORE).get(id));
-        return (record as AbandonedRegenerateRecord | undefined) ?? null;
+        return record ? cloneRecord(record as AbandonedRegenerateRecord) : null;
       } finally {
         db.close();
       }
@@ -107,6 +136,18 @@ export function createIndexedDbAbandonedSaveStore(): AbandonedSaveStore {
         db.close();
       }
     },
+    async listByEvent(eventId) {
+      const db = await openAbandonedDb();
+      try {
+        const tx = db.transaction(ABANDONED_REGENERATE_STORE, 'readonly');
+        const records = await idbRequest(tx.objectStore(ABANDONED_REGENERATE_STORE).getAll());
+        return ((records || []) as AbandonedRegenerateRecord[])
+          .filter((record) => record.eventId === eventId)
+          .map(cloneRecord);
+      } finally {
+        db.close();
+      }
+    },
   };
 }
 
@@ -115,8 +156,23 @@ export function getAbandonedSaveStore(): AbandonedSaveStore {
   return createIndexedDbAbandonedSaveStore();
 }
 
-export function abandonedRegenerateRecordId(eventId: string): string {
-  return `abandoned-regenerate:${eventId}`;
+export function abandonedRegenerateRecordId(eventId: string, uniquePart?: string): string {
+  const suffix = uniquePart || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  return `abandoned-regenerate:${eventId}:${suffix}`;
+}
+
+export function stableAbandonedPhotoFileName(recordId: string, kind: 'final' | 'original' = 'final'): string {
+  const safe = recordId.replace(/[^a-zA-Z0-9._-]+/g, '-');
+  return kind === 'original' ? `${safe}-original.jpg` : `${safe}-final.jpg`;
+}
+
+export function savedIdsFromProgress(progress: AbandonedSaveProgress | null | undefined): SavedPhotoIds | null {
+  if (!progress?.shareUrl || !progress.generatedImageId) return null;
+  return {
+    shareUrl: progress.shareUrl,
+    generatedImageId: progress.generatedImageId,
+    photoRecordId: progress.photoRecordId ?? null,
+  };
 }
 
 /** Start Over discards an unsaved photo only when regeneration is not running. */
@@ -144,23 +200,33 @@ export async function persistAbandonedRegeneratePhoto(
   record: AbandonedRegenerateRecord,
   store: AbandonedSaveStore = getAbandonedSaveStore(),
 ): Promise<void> {
-  await store.put({ ...record, saved: false });
+  await store.put({
+    ...cloneRecord(record),
+    saved: record.progress?.saveCompleted === true,
+  });
+}
+
+export async function loadAbandonedRegeneratePhotos(
+  eventId: string,
+  store: AbandonedSaveStore = getAbandonedSaveStore(),
+): Promise<AbandonedRegenerateRecord[]> {
+  const records = await store.listByEvent(eventId);
+  return records.filter((record) => !record.saved && record.progress?.saveCompleted !== true);
 }
 
 export async function loadAbandonedRegeneratePhoto(
   eventId: string,
   store: AbandonedSaveStore = getAbandonedSaveStore(),
 ): Promise<AbandonedRegenerateRecord | null> {
-  const record = await store.get(abandonedRegenerateRecordId(eventId));
-  if (!record || record.saved) return null;
-  return record;
+  const records = await loadAbandonedRegeneratePhotos(eventId, store);
+  return records[0] ?? null;
 }
 
 export async function clearAbandonedRegeneratePhoto(
-  eventId: string,
+  recordId: string,
   store: AbandonedSaveStore = getAbandonedSaveStore(),
 ): Promise<void> {
-  await store.delete(abandonedRegenerateRecordId(eventId));
+  await store.delete(recordId);
 }
 
 export async function retryAbandonedPhotoSave(
@@ -179,80 +245,220 @@ export async function retryAbandonedPhotoSave(
   });
 }
 
+export interface JoinablePhotoSave {
+  run: () => Promise<SavedPhotoIds | null>;
+  inFlight: () => Promise<SavedPhotoIds | null> | null;
+  savedIds: () => SavedPhotoIds | null;
+}
+
+/** Concurrent callers share one pipeline run and reuse the successful result. */
+export function createJoinablePhotoSave(
+  run: () => Promise<SavedPhotoIds | null>,
+): JoinablePhotoSave {
+  let inFlight: Promise<SavedPhotoIds | null> | null = null;
+  let savedIds: SavedPhotoIds | null = null;
+  return {
+    savedIds: () => savedIds,
+    inFlight: () => inFlight,
+    run: async () => {
+      if (savedIds) return savedIds;
+      if (inFlight) return inFlight;
+      inFlight = (async () => {
+        const result = await run();
+        if (result?.shareUrl && result.generatedImageId) savedIds = result;
+        return result;
+      })().finally(() => {
+        inFlight = null;
+      });
+      return inFlight;
+    },
+  };
+}
+
 export interface ResumeAbandonedSaveDeps {
-  uploadGeneratedPhoto: (image: string, eventId: string) => Promise<{ url: string; path: string; error?: string }>;
+  uploadGeneratedPhoto: (
+    image: string,
+    eventId: string,
+    fileName?: string,
+    options?: { upsert?: boolean },
+  ) => Promise<{ url: string; path: string; error?: string }>;
+  uploadOriginalPhoto?: (image: string, eventId: string) => Promise<{ url: string; path: string; error?: string }>;
+  findEventPhotoByStoragePath?: (eventId: string, storagePath: string) => Promise<string | null>;
   saveEventPhotoRecord: (
     eventId: string,
     promptId: string,
     storagePath: string,
     publicUrl: string,
     retentionDays: number,
+    archive?: {
+      originalStoragePath: string | null;
+      originalPublicUrl: string | null;
+    },
   ) => Promise<string | null>;
   saveGeneratedImage: (eventId: string, promptId: string, generatedImageUrl: string | null) => Promise<string>;
   uploadToSmugMug?: (galleryKey: string, image: string, fileName: string, photoId: string | null) => Promise<unknown>;
+  uploadToDropbox?: (input: {
+    userId: string;
+    eventId: string;
+    eventName: string;
+    imageBase64: string;
+    imageType: 'original' | 'generated';
+    promptName: string;
+  }) => Promise<unknown>;
   consumeCredit?: (userId: string, amount: number) => Promise<unknown>;
   finishReservation?: (reservationId: string, success: boolean) => Promise<unknown>;
   logUnlimitedUsage?: (eventId: string, amount: number) => Promise<unknown>;
+  persistProgress?: (record: AbandonedRegenerateRecord) => Promise<void>;
 }
 
-/** Rebuild a gallery/SmugMug save after reload, when the original in-memory pipeline is gone. */
+async function checkpoint(
+  record: AbandonedRegenerateRecord,
+  deps: ResumeAbandonedSaveDeps,
+): Promise<void> {
+  if (deps.persistProgress) await deps.persistProgress(record);
+}
+
+/** Rebuild a gallery/SmugMug save after reload, continuing from checkpointed progress. */
 export async function savePersistedAbandonedPhoto(
   record: AbandonedRegenerateRecord,
   deps: ResumeAbandonedSaveDeps,
 ): Promise<SavedPhotoIds | null> {
-  const uploaded = await deps.uploadGeneratedPhoto(record.finalImage, record.eventId);
-  if (uploaded.error || !uploaded.url || !uploaded.path) return null;
+  const progress = record.progress || {};
+  record.progress = progress;
 
-  const photoRecordId = await deps.saveEventPhotoRecord(
-    record.eventId,
-    record.promptId,
-    uploaded.path,
-    uploaded.url,
-    record.retentionDays,
-  );
-  if (!photoRecordId) return null;
+  const alreadySaved = savedIdsFromProgress(progress);
+  if (progress.saveCompleted && alreadySaved) return alreadySaved;
 
-  let imageId: string;
-  try {
-    imageId = await deps.saveGeneratedImage(record.eventId, record.promptId, uploaded.url);
-  } catch {
-    if (record.reservationId && deps.finishReservation) {
-      await deps.finishReservation(record.reservationId, false);
-    }
-    return null;
-  }
-  if (!imageId) {
-    if (record.reservationId && deps.finishReservation) {
-      await deps.finishReservation(record.reservationId, false);
-    }
-    return null;
+  if (!progress.publicUrl || !progress.storagePath) {
+    const uploaded = await deps.uploadGeneratedPhoto(
+      record.finalImage,
+      record.eventId,
+      stableAbandonedPhotoFileName(record.id, 'final'),
+      { upsert: true },
+    );
+    if (uploaded.error || !uploaded.url || !uploaded.path) return null;
+    progress.storagePath = uploaded.path;
+    progress.publicUrl = uploaded.url;
+    progress.shareUrl = uploaded.url;
+    await checkpoint(record, deps);
   }
 
-  if (record.smugmugGalleryKey && deps.uploadToSmugMug) {
+  if (record.capturedImage && deps.uploadOriginalPhoto && !progress.originalPublicUrl) {
+    try {
+      const original = await deps.uploadOriginalPhoto(record.capturedImage, record.eventId);
+      if (!original.error && original.url && original.path) {
+        progress.originalStoragePath = original.path;
+        progress.originalPublicUrl = original.url;
+        await checkpoint(record, deps);
+      }
+    } catch {
+      // Original archive is best effort and must not block the AI photo save.
+    }
+  }
+
+  if (!progress.photoRecordId) {
+    const existingId = progress.storagePath && deps.findEventPhotoByStoragePath
+      ? await deps.findEventPhotoByStoragePath(record.eventId, progress.storagePath)
+      : null;
+    const photoRecordId = existingId || await deps.saveEventPhotoRecord(
+      record.eventId,
+      record.promptId,
+      progress.storagePath || '',
+      progress.publicUrl || '',
+      record.retentionDays,
+      {
+        originalStoragePath: progress.originalStoragePath ?? null,
+        originalPublicUrl: progress.originalPublicUrl ?? null,
+      },
+    );
+    if (!photoRecordId) return null;
+    progress.photoRecordId = photoRecordId;
+    await checkpoint(record, deps);
+  }
+
+  if (!progress.generatedImageId) {
+    let imageId: string;
+    try {
+      imageId = await deps.saveGeneratedImage(record.eventId, record.promptId, progress.publicUrl || null);
+    } catch {
+      return null;
+    }
+    if (!imageId) return null;
+    progress.generatedImageId = imageId;
+    progress.shareUrl = progress.shareUrl || progress.publicUrl || null;
+    await checkpoint(record, deps);
+  }
+
+  if (record.smugmugGalleryKey && deps.uploadToSmugMug && !progress.smugmugUploaded) {
     try {
       await deps.uploadToSmugMug(
         record.smugmugGalleryKey,
         record.finalImage,
         `${record.eventName}-${record.promptName}-generated.jpg`,
-        photoRecordId,
+        progress.photoRecordId || null,
       );
+      progress.smugmugUploaded = true;
+      await checkpoint(record, deps);
     } catch {
       // Gallery row is already saved; SmugMug can fail without dropping the photo.
     }
   }
 
-  if (record.unlimitedCredits) {
-    await deps.logUnlimitedUsage?.(record.eventId, record.creditCost);
-  } else if (record.userId && deps.consumeCredit) {
-    await deps.consumeCredit(record.userId, record.creditCost);
-  }
-  if (record.reservationId && deps.finishReservation) {
-    await deps.finishReservation(record.reservationId, true);
+  if (record.dropboxEnabled && record.userId && deps.uploadToDropbox) {
+    if (!progress.dropboxGeneratedUploaded) {
+      try {
+        await deps.uploadToDropbox({
+          userId: record.userId,
+          eventId: record.eventId,
+          eventName: record.eventName,
+          imageBase64: record.finalImage,
+          imageType: 'generated',
+          promptName: record.promptName,
+        });
+        progress.dropboxGeneratedUploaded = true;
+        await checkpoint(record, deps);
+      } catch {
+        // Dropbox is best effort.
+      }
+    }
+    if (record.capturedImage && !progress.dropboxOriginalUploaded) {
+      try {
+        await deps.uploadToDropbox({
+          userId: record.userId,
+          eventId: record.eventId,
+          eventName: record.eventName,
+          imageBase64: record.capturedImage,
+          imageType: 'original',
+          promptName: record.promptName,
+        });
+        progress.dropboxOriginalUploaded = true;
+        await checkpoint(record, deps);
+      } catch {
+        // Dropbox is best effort.
+      }
+    }
   }
 
-  return {
-    shareUrl: uploaded.url,
-    generatedImageId: imageId,
-    photoRecordId,
-  };
+  if (!progress.creditConsumed) {
+    if (record.unlimitedCredits) {
+      await deps.logUnlimitedUsage?.(record.eventId, record.creditCost);
+    } else if (record.userId && deps.consumeCredit) {
+      await deps.consumeCredit(record.userId, record.creditCost);
+    }
+    progress.creditConsumed = true;
+    await checkpoint(record, deps);
+  }
+
+  if (record.reservationId && deps.finishReservation && !progress.reservationFinished) {
+    await deps.finishReservation(record.reservationId, true);
+    progress.reservationFinished = true;
+    await checkpoint(record, deps);
+  }
+
+  const saved = savedIdsFromProgress(progress);
+  if (!saved) return null;
+  progress.saveCompleted = true;
+  record.saved = true;
+  await checkpoint(record, deps);
+  return saved;
 }

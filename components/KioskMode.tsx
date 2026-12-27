@@ -4,7 +4,7 @@ import { RefreshCw, WifiOff, Smartphone, Send, Download, Check, ArrowRight, Swit
 import { QRCodeSVG } from 'qrcode.react';
 import { Event, Prompt, GeneratedImage, UserSettings, GlobalSettings, PromptCustomField } from '../types';
 import { generateBoothImage, substitutePromptVariables, resolveCustomFields, expandCustomFieldWithAi } from '../services/geminiService';
-import { sendSms, sendEmail, saveGeneratedImage, saveEventPhotoRecord, fetchEventPhotoShareMeta, getUserSettingsByUserId, getGlobalSettings, checkDeviceLimit, incrementDeviceUsage, getPromptTranslationsBatch, getKioskTextOverrides, saveDisclaimerAcknowledgment } from '../services/backendService';
+import { sendSms, sendEmail, saveGeneratedImage, saveEventPhotoRecord, findEventPhotoByStoragePath, fetchEventPhotoShareMeta, getUserSettingsByUserId, getGlobalSettings, checkDeviceLimit, incrementDeviceUsage, getPromptTranslationsBatch, getKioskTextOverrides, saveDisclaimerAcknowledgment } from '../services/backendService';
 import { uploadImageToDropbox } from '../services/dropboxService';
 import { uploadToSmugMug } from '../services/smugmugService';
 import { resolveOverlayForPrompt } from '../lib/overlayResolve';
@@ -65,13 +65,15 @@ import {
 import {
   abandonedRegenerateRecordId,
   clearAbandonedRegeneratePhoto,
-  loadAbandonedRegeneratePhoto,
+  createJoinablePhotoSave,
+  loadAbandonedRegeneratePhotos,
   persistAbandonedRegeneratePhoto,
   retryAbandonedPhotoSave,
   savePersistedAbandonedPhoto,
   shouldApplyAbandonedSaveAfterFailedRegenerate,
   shouldDiscardPendingOnStartOver,
   shouldKeepAbandonedPhotoUntilSaved,
+  type AbandonedSaveProgress,
 } from '../lib/abandonedRegenerateSave';
 import {
   getFontCssFamily,
@@ -323,6 +325,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     savedIds?: SavedPhotoIds | null;
     persistId?: string | null;
     retryRounds?: number;
+    savePromise?: Promise<SavedPhotoIds | null> | null;
+    checkpoint?: { persistId: string | null; progress: AbandonedSaveProgress };
   } | null>(null);
   const previousPendingSaveRef = useRef<{
     run: () => Promise<SavedPhotoIds | null>;
@@ -333,6 +337,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     savedIds?: SavedPhotoIds | null;
     persistId?: string | null;
     retryRounds?: number;
+    savePromise?: Promise<SavedPhotoIds | null> | null;
+    checkpoint?: { persistId: string | null; progress: AbandonedSaveProgress };
   } | null>(null);
   const previousAbandonedEpochRef = useRef<number | null>(null);
   const abandonedPendingSaveRef = useRef<{
@@ -344,6 +350,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     savedIds?: SavedPhotoIds | null;
     persistId?: string | null;
     retryRounds?: number;
+    savePromise?: Promise<SavedPhotoIds | null> | null;
+    checkpoint?: { persistId: string | null; progress: AbandonedSaveProgress };
   } | null>(null);
   const abandonedSaveResultRef = useRef<SavedPhotoIds | null>(null);
   const restoredAbandonedPhotoRef = useRef(false);
@@ -360,9 +368,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     userId: string | null;
     unlimitedCredits: boolean;
     smugmugGalleryKey: string | null;
+    dropboxEnabled?: boolean;
     retentionDays: number;
     saved: boolean;
     createdAt: number;
+    progress: AbandonedSaveProgress;
   } | null>(null);
   const commitPromiseRef = useRef<Promise<SavedPhotoIds | null> | null>(null);
   const commitEpochRef = useRef<number | null>(null);
@@ -1126,22 +1136,19 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     savedIds?: SavedPhotoIds | null;
     persistId?: string | null;
     retryRounds?: number;
+    savePromise?: Promise<SavedPhotoIds | null> | null;
+    checkpoint?: { persistId: string | null; progress: AbandonedSaveProgress };
   }, epochAtAbandonedSave: number) => {
     if (pending.saved && pending.savedIds) {
       abandonedSaveResultRef.current = pending.savedIds;
       applyAbandonedSaveToRestoredPhoto(pending.savedIds);
       return pending.savedIds;
     }
+    if (pending.savePromise) return pending.savePromise;
     if (pending.committing) return pending.savedIds ?? null;
     pending.committing = true;
+    const savePromise = (async () => {
     try {
-      const originalRun = pending.run;
-      pending.run = async () => {
-        if (pending.savedIds) return pending.savedIds;
-        const result = await originalRun();
-        if (result?.shareUrl && result.generatedImageId) pending.savedIds = result;
-        return result;
-      };
       const saved = await retryAbandonedPhotoSave(() => pending.run(), {
         onRetry: (attempt, reason) => console.warn(`Retrying previous Guest Regenerate photo save (attempt ${attempt}):`, reason),
       });
@@ -1150,7 +1157,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         pending.savedIds = saved;
         abandonedSaveResultRef.current = saved;
         abandonedPersistRecordRef.current = null;
-        if (pending.persistId) void clearAbandonedRegeneratePhoto(event.id);
+        if (pending.persistId) await clearAbandonedRegeneratePhoto(pending.persistId);
         applyAbandonedSaveToRestoredPhoto(saved);
       } else {
         pending.committing = false;
@@ -1193,15 +1200,26 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       }
       return null;
     }
+    })();
+    pending.savePromise = savePromise;
+    try {
+      return await savePromise;
+    } finally {
+      if (pending.savePromise === savePromise) pending.savePromise = null;
+    }
   };
 
-  const persistCurrentAbandonedPhoto = (pending: {
+  const persistCurrentAbandonedPhoto = async (pending: {
     reservationId: string | null;
     creditCost: number;
     persistId?: string | null;
+    checkpoint?: { persistId: string | null; progress: AbandonedSaveProgress };
   } | null) => {
-    const persistId = abandonedRegenerateRecordId(event.id);
-    if (pending) pending.persistId = persistId;
+    const persistId = pending?.persistId || pending?.checkpoint?.persistId || abandonedPersistRecordRef.current?.id || abandonedRegenerateRecordId(event.id);
+    if (pending) {
+      pending.persistId = persistId;
+      if (pending.checkpoint) pending.checkpoint.persistId = persistId;
+    }
     const snapshot = abandonedPersistRecordRef.current;
     const image = snapshot?.finalImage || finalImage;
     const promptId = snapshot?.promptId || selectedPrompt?.id;
@@ -1220,14 +1238,18 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       userId: event.userId ?? null,
       unlimitedCredits: eventHasUnlimitedCredits(event),
       smugmugGalleryKey: event.smugmugGalleryKey ?? null,
+      dropboxEnabled: !!(userSettings?.dropboxEnabled && userSettings?.dropboxAccessToken),
       retentionDays: event.photoRetentionDays ?? 30,
       saved: false,
       createdAt: snapshot?.createdAt ?? Date.now(),
+      progress: { ...(pending?.checkpoint?.progress || snapshot?.progress || {}) },
     };
     abandonedPersistRecordRef.current = record;
-    void persistAbandonedRegeneratePhoto(record).catch((err) => {
+    try {
+      await persistAbandonedRegeneratePhoto(record);
+    } catch (err) {
       console.warn('Could not keep the previous Guest Regenerate photo for reload:', err);
-    });
+    }
   };
 
   const commitPendingPhotoIfNeeded = async (): Promise<SavedPhotoIds | null> => {
@@ -1244,6 +1266,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     }
     const pending = pendingSaveRef.current;
     if (!pending) return null;
+    if (pending.saved && pending.savedIds) return pending.savedIds;
+    if (pending.savePromise) return pending.savePromise;
 
     const epochAtCommit = deliveryEpochRef.current;
     pending.committing = true;
@@ -1529,12 +1553,23 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       eventCreditReservationId = null;
       let reservationSettled = false;
       const isCurrentPhoto = () => deliveryEpochRef.current === sendEpoch;
+      const saveCheckpoint = { persistId: null as string | null, progress: {} as AbandonedSaveProgress };
+      const persistSaveCheckpoint = async () => {
+        const record = abandonedPersistRecordRef.current;
+        if (!saveCheckpoint.persistId || !record || record.id !== saveCheckpoint.persistId) return;
+        record.progress = { ...saveCheckpoint.progress };
+        try {
+          await persistAbandonedRegeneratePhoto(record);
+        } catch (err) {
+          console.warn('Could not checkpoint the previous Guest Regenerate photo save:', err);
+        }
+      };
 
       const savePhotoInBackground = async (): Promise<SavedPhotoIds | null> => {
-        let bucketUrl = cleanImage;
-        let bucketPath = '';
-        let photoRecordId: string | null = null;
-        let compositedHttpsUrl: string | null = null;
+        let bucketUrl = saveCheckpoint.progress.publicUrl || cleanImage;
+        let bucketPath = saveCheckpoint.progress.storagePath || '';
+        let photoRecordId: string | null = saveCheckpoint.progress.photoRecordId ?? null;
+        let compositedHttpsUrl: string | null = saveCheckpoint.progress.publicUrl ?? null;
         // The overlaid version is archived for every photo; when no overlay (or card frame)
         // was applied it is identical to the clean copy and shares its storage paths.
         const compositeDiffers = finalComposite !== cleanImage;
@@ -1570,6 +1605,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
         // 1. Archive the bare AI generation (no overlay).
         if (archivePlan.uploadClean) {
+          if (saveCheckpoint.progress.publicUrl) {
+            bucketUrl = saveCheckpoint.progress.publicUrl;
+            bucketPath = saveCheckpoint.progress.storagePath || bucketPath;
+          } else {
           const bucketResult = await retryAsync(() => uploadGeneratedPhoto(cleanImage, event.id), {
             isSuccess: (r) => !r.error,
             onRetry: (n, why) => console.warn(`Clean photo upload failed (attempt ${n}), retrying:`, why),
@@ -1585,10 +1624,18 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             }
             console.log('✅ Uploaded clean AI image (no overlay) to event-photos bucket:', bucketUrl);
           }
+          }
         }
 
         // 2. Archive the overlaid version (the guest share copy) for every photo.
         if (archivePlan.uploadFinal) {
+          if (saveCheckpoint.progress.publicUrl) {
+            overlayUrl = saveCheckpoint.progress.publicUrl;
+            overlayPath = saveCheckpoint.progress.storagePath || overlayPath;
+            compositedHttpsUrl = overlayUrl;
+            bucketUrl = overlayUrl;
+            bucketPath = overlayPath;
+          } else {
           const overlayResult = await retryAsync(() => uploadGeneratedPhoto(finalComposite, event.id), {
             isSuccess: (r) => !r.error,
             onRetry: (n, why) => console.warn(`Overlay photo upload failed (attempt ${n}), retrying:`, why),
@@ -1606,15 +1653,36 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             }
             console.log('✅ Uploaded overlaid image to event-photos bucket:', overlayUrl);
           }
+          }
+        }
+
+        if ((overlayPath || bucketPath) && (overlayUrl || bucketUrl).startsWith('https')) {
+          saveCheckpoint.progress.storagePath = shouldSkipClean ? overlayPath : bucketPath;
+          saveCheckpoint.progress.publicUrl = overlayUrl || bucketUrl;
+          saveCheckpoint.progress.shareUrl = overlayUrl || bucketUrl;
+          await persistSaveCheckpoint();
         }
 
         // 3. Link the guest's original camera photo (best effort; a failed original never blocks the AI save).
-        const archivedOriginal = await originalArchivePromise;
+        const archivedOriginal = saveCheckpoint.progress.originalPublicUrl
+          ? { path: saveCheckpoint.progress.originalStoragePath || '', url: saveCheckpoint.progress.originalPublicUrl }
+          : await originalArchivePromise;
         originalPath = archivedOriginal.path;
         originalUrl = archivedOriginal.url;
+        if (originalUrl) {
+          saveCheckpoint.progress.originalStoragePath = originalPath;
+          saveCheckpoint.progress.originalPublicUrl = originalUrl;
+          await persistSaveCheckpoint();
+        }
 
         // 4. One record holds all three versions for the future gallery app.
-        photoRecordId = await retryAsync(() => saveEventPhotoRecord(
+        if (!photoRecordId) {
+          const existingPath = shouldSkipClean ? overlayPath : bucketPath;
+          if (existingPath) {
+            photoRecordId = await findEventPhotoByStoragePath(event.id, existingPath);
+          }
+        }
+        if (!photoRecordId) photoRecordId = await retryAsync(() => saveEventPhotoRecord(
           event.id,
           selectedPrompt.id,
           shouldSkipClean ? overlayPath : bucketPath,
@@ -1628,6 +1696,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           },
           retentionDays
         ), { isSuccess: (id) => !!id });
+        if (photoRecordId) {
+          saveCheckpoint.progress.photoRecordId = photoRecordId;
+          await persistSaveCheckpoint();
+        }
         if (isCurrentPhoto()) {
           setBucketPhotoId(photoRecordId);
           bucketPhotoIdRef.current = photoRecordId;
@@ -1685,9 +1757,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
         // Save analytics record. The print URL is the composited photo the guest is looking at.
         // Events with printing off still store a null URL, same as before.
-        let imageId: string | null = null;
+        let imageId: string | null = saveCheckpoint.progress.generatedImageId ?? null;
         try {
-          imageId = await retryAsync(() => saveGeneratedImage(
+          if (!imageId) imageId = await retryAsync(() => saveGeneratedImage(
             event.id,
             selectedPrompt.id,
             null,
@@ -1717,6 +1789,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           }
           return null;
         }
+        saveCheckpoint.progress.generatedImageId = imageId;
+        await persistSaveCheckpoint();
 
         if (isCurrentPhoto()) {
           setGeneratedImageId(imageId);
@@ -1732,19 +1806,25 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         // Background uploads (SmugMug, Dropbox) - same as before, they start once the photo is saved.
         startGalleryUploads(photoRecordId, bucketUrl);
 
-        if (eventHasUnlimitedCredits(event)) {
-          void logBypassedEventCreditUsage(event.id, creditCost);
-        } else {
-          const consumed = await consumeCredit(event.userId, creditCost);
-          if (!consumed) {
-            console.error('Failed to consume credit, but image was generated');
+        if (!saveCheckpoint.progress.creditConsumed) {
+          if (eventHasUnlimitedCredits(event)) {
+            void logBypassedEventCreditUsage(event.id, creditCost);
+          } else {
+            const consumed = await consumeCredit(event.userId, creditCost);
+            if (!consumed) {
+              console.error('Failed to consume credit, but image was generated');
+            }
           }
+          saveCheckpoint.progress.creditConsumed = true;
+          await persistSaveCheckpoint();
         }
 
-        if (backgroundReservationId) {
+        if (backgroundReservationId && !saveCheckpoint.progress.reservationFinished) {
           const reservationId = backgroundReservationId;
           reservationSettled = true;
           await finishEventCreditReservation(reservationId, true).catch(() => false);
+          saveCheckpoint.progress.reservationFinished = true;
+          await persistSaveCheckpoint();
         }
 
         try {
@@ -1766,9 +1846,16 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           }
         }
 
-        const savedShareUrl = guestShareUrl || shareUrlRef.current;
-        if (!savedShareUrl || !imageId) return null;
-        return { shareUrl: savedShareUrl, generatedImageId: imageId, photoRecordId };
+        const savedShareUrl = guestShareUrl || shareableLocalUrl || shareUrlRef.current;
+        if (savedShareUrl) {
+          saveCheckpoint.progress.shareUrl = savedShareUrl;
+        }
+        if (savedShareUrl && imageId) {
+          saveCheckpoint.progress.saveCompleted = true;
+          await persistSaveCheckpoint();
+          return { shareUrl: savedShareUrl, generatedImageId: imageId, photoRecordId };
+        }
+        return null;
       };
 
       const startGalleryUploads = (photoRecordId: string | null, bucketUrl: string) => {
@@ -1908,9 +1995,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             }
           }
           pendingSaveRef.current = {
-            run: runSavePhotoInBackground,
+            run: createJoinablePhotoSave(runSavePhotoInBackground).run,
             reservationId: backgroundReservationId,
             creditCost,
+            checkpoint: saveCheckpoint,
           };
           deferredSaveStatusRef.current = 'pending';
           setDeferredSaveStatus('pending');
@@ -2365,21 +2453,25 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     abandonedSaveResultRef.current = null;
     restoredAbandonedPhotoRef.current = false;
     const previous = pendingSaveRef.current;
-    if (previous && shouldSaveAbandonedRegeneratePhoto({
-      allowGuestRegenerate: event.allowGuestRegenerate,
-      hasPendingSave: true,
-      committing: previous.committing,
-      saved: previous.saved,
-    })) {
-      persistCurrentAbandonedPhoto(previous);
-      void saveAbandonedPendingPhoto(previous, deliveryEpochRef.current);
-    }
     setActiveSheet(null);
     setDeliveryCountdown(sharingTimeout);
-    void handleGenerate(true).finally(() => {
-      regenerateInFlightRef.current = false;
-      setRegenerateInFlight(false);
-    });
+    void (async () => {
+      if (previous && shouldSaveAbandonedRegeneratePhoto({
+        allowGuestRegenerate: event.allowGuestRegenerate,
+        hasPendingSave: true,
+        committing: previous.committing,
+        saved: previous.saved,
+      })) {
+        await persistCurrentAbandonedPhoto(previous);
+        void saveAbandonedPendingPhoto(previous, deliveryEpochRef.current);
+      }
+      try {
+        await handleGenerate(true);
+      } finally {
+        regenerateInFlightRef.current = false;
+        setRegenerateInFlight(false);
+      }
+    })();
   };
 
   const releaseHeldQueuedSend = () => {
@@ -2557,7 +2649,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         committing: previous.committing,
         saved: previous.saved,
       })) {
-        persistCurrentAbandonedPhoto(previous);
+        void persistCurrentAbandonedPhoto(previous);
         void saveAbandonedPendingPhoto(previous, previousAbandonedEpochRef.current ?? deliveryEpochRef.current);
       }
       deliveryEpochRef.current += 1;
@@ -2881,31 +2973,39 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     let cancelled = false;
     const resume = async () => {
       try {
-        const record = await loadAbandonedRegeneratePhoto(event.id);
-        if (!record || cancelled) return;
-        const saved = await retryAbandonedPhotoSave(() => savePersistedAbandonedPhoto(record, {
-          uploadGeneratedPhoto,
-          saveEventPhotoRecord: (eventId, promptId, storagePath, publicUrl, retentionDays) =>
-            saveEventPhotoRecord(eventId, promptId, storagePath, publicUrl, null, {
-              overlayStoragePath: storagePath,
-              overlayPublicUrl: publicUrl,
-              originalStoragePath: null,
-              originalPublicUrl: null,
-            }, retentionDays),
-          saveGeneratedImage: (eventId, promptId, generatedImageUrl) =>
-            saveGeneratedImage(eventId, promptId, null, generatedImageUrl, null, 'completed'),
-          uploadToSmugMug: event.smugmugGalleryKey
-            ? (galleryKey, image, fileName, photoId) =>
-              uploadToSmugMug(galleryKey, image, fileName, import.meta.env.VITE_SUPABASE_ANON_KEY, photoId)
-            : undefined,
-          consumeCredit: async (userId, amount) => {
-            await consumeCredit(userId, amount);
-          },
-          finishReservation: finishEventCreditReservation,
-          logUnlimitedUsage: logBypassedEventCreditUsage,
-        }));
-        if (saved?.shareUrl && saved.generatedImageId) {
-          await clearAbandonedRegeneratePhoto(event.id);
+        const records = await loadAbandonedRegeneratePhotos(event.id);
+        if (cancelled) return;
+        for (const record of records) {
+          const saved = await retryAbandonedPhotoSave(() => savePersistedAbandonedPhoto(record, {
+            uploadGeneratedPhoto,
+            uploadOriginalPhoto,
+            findEventPhotoByStoragePath,
+            saveEventPhotoRecord: (eventId, promptId, storagePath, publicUrl, retentionDays, archive) =>
+              saveEventPhotoRecord(eventId, promptId, storagePath, publicUrl, null, {
+                overlayStoragePath: storagePath,
+                overlayPublicUrl: publicUrl,
+                originalStoragePath: archive?.originalStoragePath ?? null,
+                originalPublicUrl: archive?.originalPublicUrl ?? null,
+              }, retentionDays),
+            saveGeneratedImage: (eventId, promptId, generatedImageUrl) =>
+              saveGeneratedImage(eventId, promptId, null, generatedImageUrl, null, 'completed'),
+            uploadToSmugMug: event.smugmugGalleryKey
+              ? (galleryKey, image, fileName, photoId) =>
+                uploadToSmugMug(galleryKey, image, fileName, import.meta.env.VITE_SUPABASE_ANON_KEY, photoId)
+              : undefined,
+            uploadToDropbox: record.dropboxEnabled
+              ? (input) => uploadImageToDropbox(input)
+              : undefined,
+            consumeCredit: async (userId, amount) => {
+              await consumeCredit(userId, amount);
+            },
+            finishReservation: finishEventCreditReservation,
+            logUnlimitedUsage: logBypassedEventCreditUsage,
+            persistProgress: persistAbandonedRegeneratePhoto,
+          }));
+          if (saved?.shareUrl && saved.generatedImageId) {
+            await clearAbandonedRegeneratePhoto(record.id);
+          }
         }
       } catch (err) {
         console.warn('Could not resume the previous Guest Regenerate photo save:', err);
@@ -2921,7 +3021,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     const keepAbandonedPhoto = () => {
       const pending = abandonedPendingSaveRef.current;
       if (!pending || pending.saved) return;
-      persistCurrentAbandonedPhoto(pending);
+      void persistCurrentAbandonedPhoto(pending);
     };
     // Re-write the snapshot taken when Regenerate was tapped, not the new try.
     window.addEventListener('pagehide', keepAbandonedPhoto);
