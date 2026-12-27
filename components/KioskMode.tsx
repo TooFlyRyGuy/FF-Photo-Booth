@@ -63,16 +63,20 @@ import {
   type SavedPhotoIds,
 } from '../lib/deferredPhotoSave';
 import {
+  abandonedCreditWasConsumed,
   abandonedRegenerateRecordId,
   clearAbandonedRegeneratePhoto,
   createJoinablePhotoSave,
   loadAbandonedRegeneratePhotoById,
   loadAbandonedRegeneratePhotos,
+  markAbandonedCreditConsumed,
+  markAbandonedPhotoKeepOnReload,
   persistAbandonedRegeneratePhoto,
   resolveAbandonedPersistId,
   resolveAbandonedPersistImage,
   retryAbandonedPhotoSave,
   savePersistedAbandonedPhoto,
+  settleGenerationCredit,
   shouldApplyAbandonedSaveAfterFailedRegenerate,
   shouldChargeAbandonedCredit,
   shouldDiscardPendingOnStartOver,
@@ -1098,25 +1102,36 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setDeferredSaveStatus(status);
   };
 
-  // Discarded regenerations still used the AI, so settle credits without writing the photo.
+  // A discarded photo already used the AI. Charge any source that did not settle
+  // when the image returned, and keep the event reservation consumed.
   const settleDiscardedPendingSave = async (pending: {
     reservationId: string | null;
     creditCost: number;
+    persistId?: string | null;
+    checkpoint?: { persistId: string | null; progress: AbandonedSaveProgress };
   }) => {
+    const chargeId = pending.persistId || pending.checkpoint?.persistId || abandonedRegenerateRecordId(event.id);
     try {
-      if (eventHasUnlimitedCredits(event)) {
-        void logBypassedEventCreditUsage(event.id, pending.creditCost);
-      } else if (event.userId) {
-        const consumed = await consumeCredit(event.userId, pending.creditCost);
-        if (!consumed) console.error('Failed to consume credit for a discarded regeneration');
+      if (!pending.checkpoint?.progress.creditConsumed && !abandonedCreditWasConsumed(chargeId)) {
+        const settled = await settleGenerationCredit({
+          chargeId,
+          userId: event.userId,
+          amount: pending.creditCost,
+          unlimitedCredits: eventHasUnlimitedCredits(event),
+          eventId: event.id,
+          progress: pending.checkpoint?.progress,
+          consumeCredit,
+          logUnlimitedUsage: logBypassedEventCreditUsage,
+        });
+        if (!settled.creditConsumed) console.error('Failed to consume credit for a discarded generation');
       }
-      if (pending.reservationId) {
+      if (pending.reservationId && !pending.checkpoint?.progress.reservationFinished) {
         await finishEventCreditReservation(pending.reservationId, true).catch(() => false);
       }
     } catch (err) {
       console.error('Could not settle credits for a discarded photo:', err);
       if (pending.reservationId) {
-        await finishEventCreditReservation(pending.reservationId, false).catch(() => false);
+        await finishEventCreditReservation(pending.reservationId, true).catch(() => false);
       }
     }
   };
@@ -1130,6 +1145,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     commitEpochRef.current = null;
     if (pending && deferredSaveStatusRef.current !== 'committed' && deferredSaveStatusRef.current !== 'committing') {
       void settleDiscardedPendingSave(pending);
+      if (pending.persistId) void clearAbandonedRegeneratePhoto(pending.persistId);
       setDeferredStatus('discarded');
     } else if (deferredSaveStatusRef.current === 'pending') {
       setDeferredStatus('discarded');
@@ -1250,7 +1266,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     abandonedCapturedImage?: string | null;
     abandonedPromptId?: string | null;
     abandonedPromptName?: string | null;
-  } | null) => {
+  } | null, options: { keepOnReload?: boolean } = {}) => {
+    const keepOnReload = options.keepOnReload !== false;
     const persistId = resolveAbandonedPersistId({
       eventId: event.id,
       pendingPersistId: pending?.persistId,
@@ -1286,7 +1303,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       saved: false,
       createdAt: existing?.createdAt ?? Date.now(),
       progress: { ...(pending?.checkpoint?.progress || existing?.progress || {}) },
+      keepOnReload: keepOnReload || existing?.keepOnReload === true,
     };
+    if (keepOnReload) markAbandonedPhotoKeepOnReload(persistId);
+    if (abandonedCreditWasConsumed(persistId)) record.progress.creditConsumed = true;
     abandonedPersistRecordRef.current = record;
     try {
       await persistAbandonedRegeneratePhoto(record);
@@ -1330,6 +1350,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
         if (saved?.shareUrl && saved.generatedImageId) {
           if (pendingSaveRef.current === pending) pendingSaveRef.current = null;
+          if (pending.persistId) void clearAbandonedRegeneratePhoto(pending.persistId);
           shareUrlRef.current = saved.shareUrl;
           generatedImageIdRef.current = saved.generatedImageId;
           bucketPhotoIdRef.current = saved.photoRecordId;
@@ -1554,8 +1575,63 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       const printSettings = readEventPrintSettings(event);
       const autoPrint = shouldAutoPrint(printSettings);
       const deferPhotoSave = shouldDeferPhotoSave(event.allowGuestRegenerate);
+      const saveCheckpoint = { persistId: abandonedRegenerateRecordId(event.id) as string | null, progress: {} as AbandonedSaveProgress };
+      let generationReservationId: string | null = null;
 
-      // 4. Show the photo now. Saving it, the analytics record and credits finish in the background
+      // Every returned AI image is charged once from each credit source it draws on,
+      // whether or not the photo is later saved, shared, or discarded.
+      try {
+        const settled = await settleGenerationCredit({
+          chargeId: saveCheckpoint.persistId!,
+          userId: event.userId,
+          amount: creditCost,
+          unlimitedCredits: eventHasUnlimitedCredits(event),
+          eventId: event.id,
+          progress: saveCheckpoint.progress,
+          consumeCredit,
+          logUnlimitedUsage: logBypassedEventCreditUsage,
+        });
+        saveCheckpoint.progress.creditConsumed = settled.creditConsumed;
+        saveCheckpoint.progress.creditConsumeStarted = settled.creditConsumeStarted;
+      } catch (creditErr) {
+        console.error('Failed to consume credit, but image was generated', creditErr);
+        saveCheckpoint.progress.creditConsumeStarted = false;
+      }
+      if (eventCreditReservationId) {
+        const reservationId = eventCreditReservationId;
+        eventCreditReservationId = null;
+        await finishEventCreditReservation(reservationId, true).catch(() => false);
+        saveCheckpoint.progress.reservationFinished = true;
+        generationReservationId = reservationId;
+      }
+      if (deferPhotoSave && saveCheckpoint.persistId && selectedPrompt) {
+        try {
+          await persistAbandonedRegeneratePhoto({
+            id: saveCheckpoint.persistId,
+            eventId: event.id,
+            eventName: event.name,
+            promptId: selectedPrompt.id,
+            promptName: selectedPrompt.name,
+            finalImage: finalComposite,
+            capturedImage,
+            reservationId: generationReservationId,
+            creditCost,
+            userId: event.userId ?? null,
+            unlimitedCredits: eventHasUnlimitedCredits(event),
+            smugmugGalleryKey: event.smugmugGalleryKey ?? null,
+            dropboxEnabled: !!(userSettings?.dropboxEnabled && userSettings?.dropboxAccessToken),
+            retentionDays: event.photoRetentionDays ?? 30,
+            saved: false,
+            createdAt: Date.now(),
+            progress: { ...saveCheckpoint.progress },
+            keepOnReload: false,
+          });
+        } catch (persistErr) {
+          console.warn('Could not keep the deferred photo for reload:', persistErr);
+        }
+      }
+
+      // 4. Show the photo now. Saving it and the analytics record finish in the background
       //    unless Guest Regenerate is on: then the photo stays in memory until the guest keeps it
       //    or regenerates, which saves the try they are leaving.
       //    Sharing waits on its own: SMS/email/QR/WhatsApp need shareUrl, and SMS/email/print also need
@@ -1590,19 +1666,21 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
       }
 
-      // The background save owns the reservation from here, so the catch below can't refund a photo
-      // the guest is already looking at.
-      const backgroundReservationId = eventCreditReservationId;
-      eventCreditReservationId = null;
-      let reservationSettled = false;
+      // The reservation was already kept when the image returned. A later save
+      // failure must not refund a generation that succeeded.
+      const backgroundReservationId = generationReservationId;
+      let reservationSettled = !!saveCheckpoint.progress.reservationFinished;
       const isCurrentPhoto = () => deliveryEpochRef.current === sendEpoch;
-      const saveCheckpoint = { persistId: null as string | null, progress: {} as AbandonedSaveProgress };
       const persistSaveCheckpoint = async () => {
         if (!saveCheckpoint.persistId) return;
         try {
           const record = await loadAbandonedRegeneratePhotoById(saveCheckpoint.persistId);
           if (!record) return;
           record.progress = { ...saveCheckpoint.progress };
+          if (abandonedCreditWasConsumed(saveCheckpoint.persistId)) {
+            record.progress.creditConsumed = true;
+            saveCheckpoint.progress.creditConsumed = true;
+          }
           await persistAbandonedRegeneratePhoto(record);
         } catch (err) {
           console.warn('Could not checkpoint the previous Guest Regenerate photo save:', err);
@@ -1829,11 +1907,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
 
         if (!imageId) {
-          // Same rule as before: no saved record, no charge. Give the event its credits back and tell the
-          // guest sharing and printing are unavailable for this photo (download still works).
-          if (backgroundReservationId) {
+          // The image already came back, so the generation stays charged even if
+          // the photo record cannot be saved. Sharing and printing stay unavailable.
+          if (backgroundReservationId && !saveCheckpoint.progress.reservationFinished) {
             reservationSettled = true;
-            await finishEventCreditReservation(backgroundReservationId, false).catch(() => false);
+            await finishEventCreditReservation(backgroundReservationId, true).catch(() => false);
+            saveCheckpoint.progress.reservationFinished = true;
           }
           if (isCurrentPhoto()) {
             setErrorMsg(t('kiosk.photoSaveFailed'));
@@ -1861,27 +1940,29 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         // Background uploads (SmugMug, Dropbox) - same as before, they start once the photo is saved.
         startGalleryUploads(photoRecordId, bucketUrl);
 
-        if (shouldChargeAbandonedCredit(saveCheckpoint.progress)) {
-          saveCheckpoint.progress.creditConsumeStarted = true;
-          await persistSaveCheckpoint();
-          if (eventHasUnlimitedCredits(event)) {
-            void logBypassedEventCreditUsage(event.id, creditCost);
-            saveCheckpoint.progress.creditConsumed = true;
-          } else {
-            try {
-              const consumed = await consumeCredit(event.userId, creditCost);
-              if (creditConsumeSucceeded(consumed)) {
-                saveCheckpoint.progress.creditConsumed = true;
-              } else {
-                console.error('Failed to consume credit, but image was generated');
-                saveCheckpoint.progress.creditConsumeStarted = false;
-              }
-            } catch (creditErr) {
-              console.error('Failed to consume credit, but image was generated', creditErr);
-              saveCheckpoint.progress.creditConsumeStarted = false;
-              await persistSaveCheckpoint();
-              throw creditErr;
-            }
+        if (saveCheckpoint.persistId && abandonedCreditWasConsumed(saveCheckpoint.persistId)) {
+          saveCheckpoint.progress.creditConsumed = true;
+        }
+        if (shouldChargeAbandonedCredit(saveCheckpoint.progress) && saveCheckpoint.persistId) {
+          try {
+            const settled = await settleGenerationCredit({
+              chargeId: saveCheckpoint.persistId,
+              userId: event.userId,
+              amount: creditCost,
+              unlimitedCredits: eventHasUnlimitedCredits(event),
+              eventId: event.id,
+              progress: saveCheckpoint.progress,
+              consumeCredit,
+              logUnlimitedUsage: logBypassedEventCreditUsage,
+            });
+            saveCheckpoint.progress.creditConsumed = settled.creditConsumed;
+            saveCheckpoint.progress.creditConsumeStarted = settled.creditConsumeStarted;
+            if (!settled.creditConsumed) console.error('Failed to consume credit, but image was generated');
+          } catch (creditErr) {
+            console.error('Failed to consume credit, but image was generated', creditErr);
+            saveCheckpoint.progress.creditConsumeStarted = false;
+            await persistSaveCheckpoint();
+            throw creditErr;
           }
           await persistSaveCheckpoint();
         }
@@ -2033,11 +2114,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       };
 
       const runSavePhotoInBackground = () => savePhotoInBackground().catch(async (saveErr) => {
-        // Nothing above should throw, but if it does, never leave the event's credits held.
+        // The image already returned, so keep the event reservation consumed.
         console.error('Background photo save failed:', saveErr);
         if (backgroundReservationId && !reservationSettled) {
           reservationSettled = true;
-          await finishEventCreditReservation(backgroundReservationId, false).catch(() => false);
+          await finishEventCreditReservation(backgroundReservationId, true).catch(() => false);
         }
         if (isCurrentPhoto()) setErrorMsg(t('kiosk.photoSaveFailed'));
         return null;
@@ -2066,20 +2147,29 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             reservationId: backgroundReservationId,
             creditCost,
             checkpoint: saveCheckpoint,
+            persistId: saveCheckpoint.persistId || abandonedRegenerateRecordId(event.id),
+            abandonedImage: finalComposite,
+            abandonedCapturedImage: capturedImage,
+            abandonedPromptId: selectedPrompt?.id ?? null,
+            abandonedPromptName: selectedPrompt?.name ?? null,
           };
+          saveCheckpoint.persistId = pendingSaveRef.current.persistId;
+          // Keep a durable copy as soon as the deferred photo is shown, so a
+          // later Regenerate tap does not depend on a pagehide rewrite.
+          void persistCurrentAbandonedPhoto(pendingSaveRef.current, { keepOnReload: false });
           deferredSaveStatusRef.current = 'pending';
           setDeferredSaveStatus('pending');
         } else if (backgroundReservationId && !reservationSettled) {
           reservationSettled = true;
-          void finishEventCreditReservation(backgroundReservationId, false).catch(() => false);
+          void finishEventCreditReservation(backgroundReservationId, true).catch(() => false);
         }
       } else {
         void savePhotoInBackground().catch(async (saveErr) => {
-          // Nothing above should throw, but if it does, never leave the event's credits held.
+          // The image already returned, so keep the event reservation consumed.
           console.error('Background photo save failed:', saveErr);
           if (backgroundReservationId && !reservationSettled) {
             reservationSettled = true;
-            await finishEventCreditReservation(backgroundReservationId, false).catch(() => false);
+            await finishEventCreditReservation(backgroundReservationId, true).catch(() => false);
           }
           if (isCurrentPhoto()) setErrorMsg(t('kiosk.photoSaveFailed'));
         });
@@ -2525,6 +2615,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       previous.abandonedCapturedImage = capturedImage;
       previous.abandonedPromptId = selectedPrompt?.id ?? null;
       previous.abandonedPromptName = selectedPrompt?.name ?? null;
+      previous.persistId = resolveAbandonedPersistId({
+        eventId: event.id,
+        pendingPersistId: previous.persistId,
+        checkpointPersistId: previous.checkpoint?.persistId,
+      });
+      if (previous.checkpoint) previous.checkpoint.persistId = previous.persistId;
+      // Synchronous keep flag: a reload during regeneration can recover the
+      // copy stored when the photo was shown, even if IndexedDB is still writing.
+      markAbandonedPhotoKeepOnReload(previous.persistId);
       if (!abandonedPendingSavesRef.current.includes(previous)) {
         abandonedPendingSavesRef.current.push(previous);
       }
@@ -2538,7 +2637,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         committing: previous.committing,
         saved: previous.saved,
       })) {
-        await persistCurrentAbandonedPhoto(previous);
+        await persistCurrentAbandonedPhoto(previous, { keepOnReload: true });
         void saveAbandonedPendingPhoto(previous, deliveryEpochRef.current);
       }
       try {
@@ -2726,7 +2825,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           committing: previous.committing,
           saved: previous.saved,
         })) {
-          await persistCurrentAbandonedPhoto(previous);
+          markAbandonedPhotoKeepOnReload(previous.persistId || '');
+          await persistCurrentAbandonedPhoto(previous, { keepOnReload: true });
           void saveAbandonedPendingPhoto(previous, previousAbandonedEpochRef.current ?? deliveryEpochRef.current);
         }
         deliveryEpochRef.current += 1;
@@ -3097,7 +3197,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     const keepAbandonedPhoto = () => {
       void (async () => {
         for (const pending of abandonedPendingSavesRef.current) {
-          if (!pending.saved) await persistCurrentAbandonedPhoto(pending);
+          if (!pending.saved) {
+            if (pending.persistId) markAbandonedPhotoKeepOnReload(pending.persistId);
+            await persistCurrentAbandonedPhoto(pending, { keepOnReload: true });
+          }
         }
       })();
     };

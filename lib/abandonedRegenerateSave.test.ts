@@ -18,15 +18,20 @@ import {
   shouldDiscardPendingOnStartOver,
   shouldKeepAbandonedPhotoUntilSaved,
   creditConsumeSucceeded,
+  settleGenerationCredit,
+  createMemoryDurableFlagStore,
+  markAbandonedPhotoKeepOnReload,
   type AbandonedRegenerateRecord,
   type ResumeAbandonedSaveDeps,
 } from './abandonedRegenerateSave.ts';
 
 const noSleep = async () => {};
 
+let sampleRecordSeq = 0;
 function sampleRecord(overrides: Partial<AbandonedRegenerateRecord> = {}): AbandonedRegenerateRecord {
+  sampleRecordSeq += 1;
   return {
-    id: abandonedRegenerateRecordId('event-1', 'photo-a'),
+    id: abandonedRegenerateRecordId('event-1', `photo-${sampleRecordSeq}`),
     eventId: 'event-1',
     eventName: 'Holiday',
     promptId: 'prompt-1',
@@ -337,6 +342,111 @@ test('Download or share after a failed regeneration joins the previous save alre
   const third = await joinable.run();
   assert.equal(pipelineRuns, 1);
   assert.equal(third?.generatedImageId, 'img-1');
+});
+
+test('a successful generation charge is not repeated after a crash before the IndexedDB checkpoint', async () => {
+  const receipts = createMemoryDurableFlagStore(new Set());
+  let charges = 0;
+  const consume = async () => {
+    charges += 1;
+    return { success: true };
+  };
+  const first = await settleGenerationCredit({
+    chargeId: 'gen-1',
+    userId: 'user-1',
+    amount: 1,
+    consumeCredit: consume,
+    receipts,
+  });
+  assert.equal(first.creditConsumed, true);
+  assert.equal(charges, 1);
+  const reload = await settleGenerationCredit({
+    chargeId: 'gen-1',
+    userId: 'user-1',
+    amount: 1,
+    consumeCredit: consume,
+    receipts,
+  });
+  assert.equal(reload.creditConsumed, true);
+  assert.equal(charges, 1);
+});
+
+test('a failed generation charge stays retryable and is not treated as consumed', async () => {
+  const receipts = createMemoryDurableFlagStore(new Set());
+  let charges = 0;
+  const consume = async () => {
+    charges += 1;
+    return charges === 1 ? { success: false } : { success: true };
+  };
+  const first = await settleGenerationCredit({
+    chargeId: 'gen-fail',
+    userId: 'user-1',
+    amount: 1,
+    consumeCredit: consume,
+    receipts,
+  });
+  assert.equal(first.creditConsumed, false);
+  const second = await settleGenerationCredit({
+    chargeId: 'gen-fail',
+    userId: 'user-1',
+    amount: 1,
+    consumeCredit: consume,
+    receipts,
+  });
+  assert.equal(second.creditConsumed, true);
+  assert.equal(charges, 2);
+});
+
+test('unlimited-credit generations log usage once', async () => {
+  const receipts = createMemoryDurableFlagStore(new Set());
+  let logs = 0;
+  const logUnlimitedUsage = async () => {
+    logs += 1;
+  };
+  await settleGenerationCredit({
+    chargeId: 'gen-unlimited',
+    amount: 2,
+    unlimitedCredits: true,
+    eventId: 'event-1',
+    logUnlimitedUsage,
+    receipts,
+  });
+  await settleGenerationCredit({
+    chargeId: 'gen-unlimited',
+    amount: 2,
+    unlimitedCredits: true,
+    eventId: 'event-1',
+    logUnlimitedUsage,
+    receipts,
+  });
+  assert.equal(logs, 1);
+});
+
+test('a deferred photo is kept for reload only after Regenerate marks it', async () => {
+  const store = createMemoryAbandonedSaveStore(new Map());
+  const keep = createMemoryDurableFlagStore(new Set());
+  const pending = sampleRecord({ keepOnReload: false });
+  await persistAbandonedRegeneratePhoto(pending, store);
+  assert.equal((await loadAbandonedRegeneratePhotos('event-1', store, keep)).length, 0);
+  markAbandonedPhotoKeepOnReload(pending.id, keep);
+  const recovered = await loadAbandonedRegeneratePhotos('event-1', store, keep);
+  assert.equal(recovered.length, 1);
+  assert.equal(recovered[0].id, pending.id);
+});
+
+test('kiosk charges every returned image before save, including deferred regenerations', () => {
+  const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
+  const gen = kiosk.slice(kiosk.indexOf('const handleGenerate'), kiosk.indexOf('// --- SMS LOGIC ---'));
+  const imageBack = gen.indexOf('generateBoothImage(');
+  const charged = gen.indexOf('settleGenerationCredit(');
+  const shown = gen.indexOf("setView('result')");
+  assert.ok(charged > imageBack && charged < shown);
+  assert.match(gen, /finishEventCreditReservation\(reservationId, true\)/);
+  assert.match(gen, /keepOnReload: false/);
+  const discard = kiosk.slice(kiosk.indexOf('const settleDiscardedPendingSave'), kiosk.indexOf('const discardPendingPhoto'));
+  assert.match(discard, /settleGenerationCredit/);
+  assert.match(discard, /finishEventCreditReservation\(pending.reservationId, true\)/);
+  assert.equal(discard.includes('finishEventCreditReservation(pending.reservationId, false)'), false);
 });
 
 test('a failed regenerate restore may apply the previous photo save; a new try may not', () => {

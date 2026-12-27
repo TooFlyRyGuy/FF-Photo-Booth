@@ -422,7 +422,7 @@ test('kiosk wires deferred save, Show QR, skip discard, timeout commit, and down
   const regenStart = kiosk.indexOf('const handleGuestRegenerate');
   const regenBody = kiosk.slice(regenStart, kiosk.indexOf('\n  };', regenStart));
   assert.match(regenBody, /canRegenerateDuringDeferredSave\(deferredSaveStatusRef\.current\)/);
-  assert.match(regenBody, /await persistCurrentAbandonedPhoto\(previous\)/);
+  assert.match(regenBody, /await persistCurrentAbandonedPhoto\(previous, \{ keepOnReload: true \}\)/);
   assert.match(regenBody, /void saveAbandonedPendingPhoto\(previous, deliveryEpochRef\.current\)/);
   assert.match(kiosk, /disabled=\{regenerateInFlight \|\| !guestRegenerateVisible \|\| !canRegenerateDuringDeferredSave\(deferredSaveStatus\)\}/);
   assert.match(kiosk, /shouldSaveAbandonedRegeneratePhoto/);
@@ -433,7 +433,7 @@ test('kiosk wires deferred save, Show QR, skip discard, timeout commit, and down
   assert.match(kiosk, /resolveAbandonedPersistId/);
   assert.match(kiosk, /resolveAbandonedPersistImage/);
   assert.equal(kiosk.includes('abandonedPersistRecordRef.current?.id || abandonedRegenerateRecordId'), false);
-  assert.match(kiosk, /await persistCurrentAbandonedPhoto\(previous\)/);
+  assert.match(kiosk, /await persistCurrentAbandonedPhoto\(previous, \{ keepOnReload: true \}\)/);
   assert.equal(kiosk.includes('settleDiscardedPendingSave(previousPendingSaveRef.current)'), false);
 
   const abandonedStart = kiosk.indexOf('const saveAbandonedPendingPhoto');
@@ -453,6 +453,6 @@ test('kiosk wires deferred save, Show QR, skip discard, timeout commit, and down
   const skipBody = kiosk.slice(skipStart, kiosk.indexOf('\n  };', skipStart));
   assert.match(skipBody, /shouldDiscardPendingOnStartOver/);
   assert.match(skipBody, /saveAbandonedPendingPhoto/);
-  assert.match(skipBody, /await persistCurrentAbandonedPhoto\(previous\)/);
+  assert.match(skipBody, /await persistCurrentAbandonedPhoto\(previous, \{ keepOnReload: true \}\)/);
   assert.match(skipBody, /discardPendingPhoto/);
 });
