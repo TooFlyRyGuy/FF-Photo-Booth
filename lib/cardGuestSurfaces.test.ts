@@ -50,8 +50,8 @@ test('the kiosk shows, saves, uploads and shares the single-card preview; the sh
 
 test('every guest surface is fed from the preview: result and download, bucket/gallery, private link, SmugMug, Dropbox, SMS and email', () => {
   const save = between(gen, 'const savePhotoInBackground', 'void savePhotoInBackground()');
-  assert.match(save, /uploadGeneratedPhoto\(cleanImage, event\.id\)/); // clean copy in the event gallery and the share link
-  assert.match(save, /uploadGeneratedPhoto\(finalComposite, event\.id\)/); // private sharing link
+  assert.match(save, /uploadGeneratedPhoto\(\s*cleanImage,\s*event\.id/); // clean copy in the event gallery and the share link
+  assert.match(save, /uploadGeneratedPhoto\(\s*finalComposite,\s*event\.id/); // private sharing link
   assert.match(gen, /compressForUpload\(finalComposite, 1920/); // SmugMug
   assert.match(gen, /imageBase64: finalComposite/); // Dropbox
   // SMS / email send the share link (which points at the preview), never the print URL

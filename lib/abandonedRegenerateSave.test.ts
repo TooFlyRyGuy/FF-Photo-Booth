@@ -8,11 +8,15 @@ import {
   loadAbandonedRegeneratePhoto,
   loadAbandonedRegeneratePhotos,
   persistAbandonedRegeneratePhoto,
+  resolveAbandonedPersistId,
+  resolveAbandonedPersistImage,
   retryAbandonedPhotoSave,
   savePersistedAbandonedPhoto,
   shouldApplyAbandonedSaveAfterFailedRegenerate,
+  shouldChargeAbandonedCredit,
   shouldDiscardPendingOnStartOver,
   shouldKeepAbandonedPhotoUntilSaved,
+  creditConsumeSucceeded,
   type AbandonedRegenerateRecord,
   type ResumeAbandonedSaveDeps,
 } from './abandonedRegenerateSave.ts';
@@ -71,6 +75,7 @@ function countingDeps(store = createMemoryAbandonedSaveStore(new Map())): {
     },
     consumeCredit: async () => {
       counts.credits += 1;
+      return { success: true };
     },
     finishReservation: async () => {},
     persistProgress: (record) => persistAbandonedRegeneratePhoto(record, store),
@@ -102,6 +107,60 @@ test('a later abandoned photo does not overwrite an earlier unsaved one', async 
   const remaining = await loadAbandonedRegeneratePhotos('event-1', store);
   assert.equal(remaining.length, 1);
   assert.equal(remaining[0].id, abandonedRegenerateRecordId('event-1', 'first'));
+});
+
+test('two regenerates through the kiosk persist path keep each previous photo separately', async () => {
+  const store = createMemoryAbandonedSaveStore(new Map());
+  const firstPending: { persistId?: string | null; abandonedImage?: string | null } = {
+    abandonedImage: 'data:image/jpeg;base64,first',
+  };
+  firstPending.persistId = resolveAbandonedPersistId({
+    eventId: 'event-1',
+    pendingPersistId: firstPending.persistId,
+  });
+  await persistAbandonedRegeneratePhoto(sampleRecord({
+    id: firstPending.persistId,
+    finalImage: resolveAbandonedPersistImage({
+      pendingImage: firstPending.abandonedImage,
+      currentFinalImage: 'data:image/jpeg;base64,first',
+    }) || '',
+  }), store);
+
+  const secondPending: { persistId?: string | null; abandonedImage?: string | null } = {
+    abandonedImage: 'data:image/jpeg;base64,second',
+  };
+  secondPending.persistId = resolveAbandonedPersistId({
+    eventId: 'event-1',
+    pendingPersistId: secondPending.persistId,
+  });
+  assert.notEqual(secondPending.persistId, firstPending.persistId);
+  await persistAbandonedRegeneratePhoto(sampleRecord({
+    id: secondPending.persistId,
+    finalImage: resolveAbandonedPersistImage({
+      pendingImage: secondPending.abandonedImage,
+      currentFinalImage: 'data:image/jpeg;base64,second',
+    }) || '',
+  }), store);
+
+  const loaded = await loadAbandonedRegeneratePhotos('event-1', store);
+  assert.equal(loaded.length, 2);
+  assert.equal(loaded.find((record) => record.id === firstPending.persistId)?.finalImage, 'data:image/jpeg;base64,first');
+  assert.equal(loaded.find((record) => record.id === secondPending.persistId)?.finalImage, 'data:image/jpeg;base64,second');
+
+  await clearAbandonedRegeneratePhoto(firstPending.persistId, store);
+  const remaining = await loadAbandonedRegeneratePhotos('event-1', store);
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].id, secondPending.persistId);
+  assert.equal(remaining[0].finalImage, 'data:image/jpeg;base64,second');
+});
+
+test('a charged credit is not charged again if the success checkpoint was missed', () => {
+  assert.equal(shouldChargeAbandonedCredit({}), true);
+  assert.equal(shouldChargeAbandonedCredit({ creditConsumeStarted: true }), false);
+  assert.equal(shouldChargeAbandonedCredit({ creditConsumed: true }), false);
+  assert.equal(creditConsumeSucceeded({ success: true }), true);
+  assert.equal(creditConsumeSucceeded({ success: false }), false);
+  assert.equal(creditConsumeSucceeded({}), false);
 });
 
 test('Start Over during regeneration does not discard the previous photo', () => {

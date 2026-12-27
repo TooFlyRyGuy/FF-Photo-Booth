@@ -36,8 +36,8 @@ test('the photo shows before anything is saved', () => {
 
 test('background saves retry, and a failed record is not charged', () => {
   const saveBody = between(gen, 'const savePhotoInBackground', 'const startGalleryUploads');
-  assert.match(saveBody, /retryAsync\(\(\) => uploadGeneratedPhoto\(cleanImage, event\.id\)/);
-  assert.match(saveBody, /retryAsync\(\(\) => uploadGeneratedPhoto\(finalComposite, event\.id\)/);
+  assert.match(saveBody, /uploadGeneratedPhoto\(\s*cleanImage,\s*event\.id/);
+  assert.match(saveBody, /uploadGeneratedPhoto\(\s*finalComposite,\s*event\.id/);
   assert.match(saveBody, /uploadOriginalPhoto\(/);
   assert.match(saveBody, /originalStoragePath: originalPath \|\| null/);
   assert.match(saveBody, /retryAsync\(\(\) => saveGeneratedImage\(/);

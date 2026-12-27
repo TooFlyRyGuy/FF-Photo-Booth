@@ -25,6 +25,7 @@ export interface AbandonedSaveProgress {
   dropboxGeneratedUploaded?: boolean;
   dropboxOriginalUploaded?: boolean;
   creditConsumed?: boolean;
+  creditConsumeStarted?: boolean;
   reservationFinished?: boolean;
   saveCompleted?: boolean;
 }
@@ -161,6 +162,37 @@ export function abandonedRegenerateRecordId(eventId: string, uniquePart?: string
   return `abandoned-regenerate:${eventId}:${suffix}`;
 }
 
+/** A newly abandoned photo must not reuse another photo's stored record id. */
+export function resolveAbandonedPersistId(input: {
+  eventId: string;
+  pendingPersistId?: string | null;
+  checkpointPersistId?: string | null;
+}): string {
+  return input.pendingPersistId || input.checkpointPersistId || abandonedRegenerateRecordId(input.eventId);
+}
+
+export function resolveAbandonedPersistImage(input: {
+  pendingImage?: string | null;
+  currentFinalImage?: string | null;
+}): string | null {
+  return input.pendingImage || input.currentFinalImage || null;
+}
+
+export function creditConsumeSucceeded(result: unknown): boolean {
+  if (result === true) return true;
+  if (result && typeof result === 'object' && 'success' in result) {
+    return (result as { success?: unknown }).success === true;
+  }
+  return false;
+}
+
+export function shouldChargeAbandonedCredit(progress: AbandonedSaveProgress | null | undefined): boolean {
+  if (progress?.creditConsumed) return false;
+  // A charge may already have landed even if the success checkpoint did not.
+  if (progress?.creditConsumeStarted) return false;
+  return true;
+}
+
 export function stableAbandonedPhotoFileName(recordId: string, kind: 'final' | 'original' = 'final'): string {
   const safe = recordId.replace(/[^a-zA-Z0-9._-]+/g, '-');
   return kind === 'original' ? `${safe}-original.jpg` : `${safe}-final.jpg`;
@@ -220,6 +252,13 @@ export async function loadAbandonedRegeneratePhoto(
 ): Promise<AbandonedRegenerateRecord | null> {
   const records = await loadAbandonedRegeneratePhotos(eventId, store);
   return records[0] ?? null;
+}
+
+export async function loadAbandonedRegeneratePhotoById(
+  recordId: string,
+  store: AbandonedSaveStore = getAbandonedSaveStore(),
+): Promise<AbandonedRegenerateRecord | null> {
+  return store.get(recordId);
 }
 
 export async function clearAbandonedRegeneratePhoto(
@@ -282,7 +321,12 @@ export interface ResumeAbandonedSaveDeps {
     fileName?: string,
     options?: { upsert?: boolean },
   ) => Promise<{ url: string; path: string; error?: string }>;
-  uploadOriginalPhoto?: (image: string, eventId: string) => Promise<{ url: string; path: string; error?: string }>;
+  uploadOriginalPhoto?: (
+    image: string,
+    eventId: string,
+    fileName?: string,
+    options?: { upsert?: boolean },
+  ) => Promise<{ url: string; path: string; error?: string }>;
   findEventPhotoByStoragePath?: (eventId: string, storagePath: string) => Promise<string | null>;
   saveEventPhotoRecord: (
     eventId: string,
@@ -345,7 +389,12 @@ export async function savePersistedAbandonedPhoto(
 
   if (record.capturedImage && deps.uploadOriginalPhoto && !progress.originalPublicUrl) {
     try {
-      const original = await deps.uploadOriginalPhoto(record.capturedImage, record.eventId);
+      const original = await deps.uploadOriginalPhoto(
+        record.capturedImage,
+        record.eventId,
+        stableAbandonedPhotoFileName(record.id, 'original'),
+        { upsert: true },
+      );
       if (!original.error && original.url && original.path) {
         progress.originalStoragePath = original.path;
         progress.originalPublicUrl = original.url;
@@ -439,13 +488,19 @@ export async function savePersistedAbandonedPhoto(
     }
   }
 
-  if (!progress.creditConsumed) {
+  if (shouldChargeAbandonedCredit(progress)) {
+    progress.creditConsumeStarted = true;
+    await checkpoint(record, deps);
     if (record.unlimitedCredits) {
       await deps.logUnlimitedUsage?.(record.eventId, record.creditCost);
+      progress.creditConsumed = true;
     } else if (record.userId && deps.consumeCredit) {
-      await deps.consumeCredit(record.userId, record.creditCost);
+      const consumed = await deps.consumeCredit(record.userId, record.creditCost);
+      if (creditConsumeSucceeded(consumed)) progress.creditConsumed = true;
+      else progress.creditConsumeStarted = false;
+    } else {
+      progress.creditConsumed = true;
     }
-    progress.creditConsumed = true;
     await checkpoint(record, deps);
   }
 

@@ -204,7 +204,9 @@ async function blobFromOriginalSource(imageData: Blob | string): Promise<Blob> {
  */
 export async function uploadOriginalPhoto(
   imageData: Blob | string,
-  eventId: string
+  eventId: string,
+  fileName?: string,
+  options?: { upsert?: boolean }
 ): Promise<UploadImageResult> {
   try {
     const blob = await blobFromOriginalSource(imageData);
@@ -218,13 +220,13 @@ export async function uploadOriginalPhoto(
       }
     }
 
-    const filePath = originalPhotoStoragePath(eventId, originalPhotoFileName());
+    const filePath = originalPhotoStoragePath(eventId, fileName || originalPhotoFileName());
 
     const { data, error } = await supabase.storage
       .from('event-photos')
       .upload(filePath, jpegBlob, {
         contentType: 'image/jpeg',
-        upsert: false,
+        upsert: options?.upsert === true,
       });
 
     if (error) {
