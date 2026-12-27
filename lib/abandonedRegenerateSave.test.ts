@@ -19,6 +19,7 @@ import {
   shouldDiscardPendingOnStartOver,
   shouldKeepAbandonedPhotoUntilSaved,
   creditConsumeSucceeded,
+  unlimitedUsageLogSucceeded,
   settleGenerationCredit,
   createMemoryDurableFlagStore,
   markAbandonedPhotoKeepOnReload,
@@ -435,6 +436,42 @@ test('unlimited-credit generations log usage once', async () => {
   });
   assert.equal(logs, 1);
   assert.deepEqual(seen, ['gen-unlimited']);
+});
+
+test('a null unlimited usage log result stays pending and is not treated as done', async () => {
+  assert.equal(unlimitedUsageLogSucceeded(null), false);
+  assert.equal(unlimitedUsageLogSucceeded(undefined), false);
+  assert.equal(unlimitedUsageLogSucceeded(false), false);
+  assert.equal(unlimitedUsageLogSucceeded(''), false);
+  assert.equal(unlimitedUsageLogSucceeded(true), true);
+  assert.equal(unlimitedUsageLogSucceeded('11111111-1111-1111-1111-111111111111'), true);
+
+  const receipts = createMemoryDurableFlagStore(new Set());
+  let logs = 0;
+  const logUnlimitedUsage = async () => {
+    logs += 1;
+    return logs === 1 ? null : true;
+  };
+  const first = await settleGenerationCredit({
+    chargeId: 'gen-unlimited-null',
+    amount: 1,
+    unlimitedCredits: true,
+    eventId: 'event-1',
+    logUnlimitedUsage,
+    receipts,
+  });
+  assert.equal(first.creditConsumed, false);
+  assert.equal(receipts.has('gen-unlimited-null'), false);
+  const second = await settleGenerationCredit({
+    chargeId: 'gen-unlimited-null',
+    amount: 1,
+    unlimitedCredits: true,
+    eventId: 'event-1',
+    logUnlimitedUsage,
+    receipts,
+  });
+  assert.equal(second.creditConsumed, true);
+  assert.equal(logs, 2);
 });
 
 test('a failed unlimited usage log stays retryable and is not treated as done', async () => {

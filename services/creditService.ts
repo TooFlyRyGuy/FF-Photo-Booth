@@ -1,5 +1,6 @@
 import { supabase, supabasePublic } from '../lib/supabase';
 import { decideCreditCheck, CREDIT_CHECK_TIMEOUT_MS, type CreditCheckStatus, type CreditRpcOutcome } from '../lib/creditCheck';
+import { unlimitedUsageLogSucceeded } from '../lib/abandonedRegenerateSave';
 import {
   fetchTotalCreditsResult,
   sendLowCreditWarningIfNeeded,
@@ -356,7 +357,7 @@ export const finishEventCreditReservation = async (reservationId: string, succes
 /** Usage log for events marked unlimited_credits. Returns false when the log did not land. */
 export const logBypassedEventCreditUsage = async (eventId: string, amount: number, imageId?: string | null): Promise<boolean> => {
   try {
-    const { error } = await supabase.rpc('log_bypassed_event_credit_usage', {
+    const { data, error } = await supabase.rpc('log_bypassed_event_credit_usage', {
       p_event_id: eventId,
       p_amount: amount,
       ...(imageId ? { p_image_id: imageId } : {}),
@@ -365,7 +366,8 @@ export const logBypassedEventCreditUsage = async (eventId: string, amount: numbe
       console.warn('Bypassed credit usage was not logged (RPC may not exist yet):', error.message);
       return false;
     }
-    return true;
+    // The function returns a usage id on success and null when it refused to log.
+    return unlimitedUsageLogSucceeded(data);
   } catch (err) {
     console.warn('Bypassed credit usage was not logged:', err);
     return false;

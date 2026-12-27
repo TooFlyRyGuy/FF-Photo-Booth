@@ -57,6 +57,8 @@ test('the booth sends the returned image id with every generation charge', () =>
   assert.match(settle, /logUnlimitedUsage\(record\.eventId, record\.creditCost, record\.id\)/);
   assert.match(kiosk, /consumeCredit\(userId, amount, imageId\)/);
   assert.match(credit, /logBypassedEventCreditUsage = async \(eventId: string, amount: number, imageId/);
+  assert.match(credit, /unlimitedUsageLogSucceeded\(data\)/);
+  assert.equal(credit.includes('return true;\n  } catch (err) {\n    console.warn(\'Bypassed credit usage was not logged:\''), false);
 });
 
 test('event credit reservations are left unchanged because a second finish cannot settle twice', () => {

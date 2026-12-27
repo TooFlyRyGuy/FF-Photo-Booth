@@ -191,6 +191,12 @@ export function creditConsumeSucceeded(result: unknown): boolean {
   return false;
 }
 
+/** The unlimited usage log succeeds only with an explicit true or a returned usage id. */
+export function unlimitedUsageLogSucceeded(result: unknown): boolean {
+  if (result === true) return true;
+  return typeof result === 'string' && result.trim().length > 0;
+}
+
 export function shouldChargeAbandonedCredit(progress: AbandonedSaveProgress | null | undefined): boolean {
   // Skip only a charge that already succeeded. A started-but-unfinished charge
   // may never have landed, so a retry or reload must be allowed to charge.
@@ -350,7 +356,7 @@ export async function settleGenerationCredit(input: {
     if (input.unlimitedCredits) {
       if (input.eventId && input.logUnlimitedUsage) {
         const logged = await input.logUnlimitedUsage(input.eventId, input.amount, input.chargeId);
-        if (logged === false) return { creditConsumed: false, creditConsumeStarted: false };
+        if (!unlimitedUsageLogSucceeded(logged)) return { creditConsumed: false, creditConsumeStarted: false };
       }
       markAbandonedCreditConsumed(input.chargeId, receipts);
       return { creditConsumed: true, creditConsumeStarted: true };
@@ -879,7 +885,7 @@ export async function savePersistedAbandonedPhoto(
       const logged = deps.logUnlimitedUsage
         ? await deps.logUnlimitedUsage(record.eventId, record.creditCost, record.id)
         : true;
-      if (logged === false) {
+      if (!unlimitedUsageLogSucceeded(logged)) {
         progress.creditConsumeStarted = false;
       } else {
         markAbandonedCreditConsumed(record.id, receipts);
