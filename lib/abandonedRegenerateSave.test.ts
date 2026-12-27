@@ -21,6 +21,8 @@ import {
   settleGenerationCredit,
   createMemoryDurableFlagStore,
   markAbandonedPhotoKeepOnReload,
+  cleanupUnkeptAbandonedPhotos,
+  persistAbandonedPhotoDurably,
   type AbandonedRegenerateRecord,
   type ResumeAbandonedSaveDeps,
 } from './abandonedRegenerateSave.ts';
@@ -402,6 +404,7 @@ test('unlimited-credit generations log usage once', async () => {
   let logs = 0;
   const logUnlimitedUsage = async () => {
     logs += 1;
+    return true;
   };
   await settleGenerationCredit({
     chargeId: 'gen-unlimited',
@@ -420,6 +423,81 @@ test('unlimited-credit generations log usage once', async () => {
     receipts,
   });
   assert.equal(logs, 1);
+});
+
+test('a failed unlimited usage log stays retryable and is not treated as done', async () => {
+  const receipts = createMemoryDurableFlagStore(new Set());
+  let logs = 0;
+  const logUnlimitedUsage = async () => {
+    logs += 1;
+    return logs > 1;
+  };
+  const first = await settleGenerationCredit({
+    chargeId: 'gen-unlimited-fail',
+    amount: 1,
+    unlimitedCredits: true,
+    eventId: 'event-1',
+    logUnlimitedUsage,
+    receipts,
+  });
+  assert.equal(first.creditConsumed, false);
+  assert.equal(receipts.has('gen-unlimited-fail'), false);
+  const second = await settleGenerationCredit({
+    chargeId: 'gen-unlimited-fail',
+    amount: 1,
+    unlimitedCredits: true,
+    eventId: 'event-1',
+    logUnlimitedUsage,
+    receipts,
+  });
+  assert.equal(second.creditConsumed, true);
+  assert.equal(logs, 2);
+  const third = await settleGenerationCredit({
+    chargeId: 'gen-unlimited-fail',
+    amount: 1,
+    unlimitedCredits: true,
+    eventId: 'event-1',
+    logUnlimitedUsage,
+    receipts,
+  });
+  assert.equal(third.creditConsumed, true);
+  assert.equal(logs, 2);
+});
+
+test('reload recovery deletes unkept photo copies and keeps regenerated ones', async () => {
+  const store = createMemoryAbandonedSaveStore(new Map());
+  const keep = createMemoryDurableFlagStore(new Set());
+  const receipts = createMemoryDurableFlagStore(new Set());
+  const unkept = sampleRecord({ keepOnReload: false });
+  const kept = sampleRecord({ keepOnReload: true });
+  receipts.mark(unkept.id);
+  await persistAbandonedRegeneratePhoto(unkept, store);
+  await persistAbandonedRegeneratePhoto(kept, store);
+  const removed = await cleanupUnkeptAbandonedPhotos('event-1', { store, keepStore: keep, creditStore: receipts });
+  assert.deepEqual(removed, [unkept.id]);
+  assert.equal(await store.get(unkept.id), null);
+  assert.equal(receipts.has(unkept.id), false);
+  assert.equal((await store.get(kept.id))?.id, kept.id);
+  const recovered = await loadAbandonedRegeneratePhotos('event-1', store, keep, receipts);
+  assert.equal(recovered.length, 1);
+  assert.equal(recovered[0].id, kept.id);
+});
+
+test('a failed first photo write is retried before giving up', async () => {
+  let puts = 0;
+  const inner = createMemoryAbandonedSaveStore(new Map());
+  const store = {
+    ...inner,
+    async put(record: AbandonedRegenerateRecord) {
+      puts += 1;
+      if (puts < 3) throw new Error('indexeddb unavailable');
+      await inner.put(record);
+    },
+  };
+  const record = sampleRecord({ keepOnReload: false });
+  assert.equal(await persistAbandonedPhotoDurably(record, store), true);
+  assert.equal(puts, 3);
+  assert.equal((await inner.get(record.id))?.finalImage, record.finalImage);
 });
 
 test('a deferred photo is kept for reload only after Regenerate marks it', async () => {
@@ -443,6 +521,8 @@ test('kiosk charges every returned image before save, including deferred regener
   assert.ok(charged > imageBack && charged < shown);
   assert.match(gen, /finishEventCreditReservation\(reservationId, true\)/);
   assert.match(gen, /keepOnReload: false/);
+  assert.match(gen, /persistAbandonedPhotoDurably/);
+  assert.match(kiosk, /cleanupUnkeptAbandonedPhotos\(event\.id\)/);
   const discard = kiosk.slice(kiosk.indexOf('const settleDiscardedPendingSave'), kiosk.indexOf('const discardPendingPhoto'));
   assert.match(discard, /settleGenerationCredit/);
   assert.match(discard, /finishEventCreditReservation\(pending.reservationId, true\)/);

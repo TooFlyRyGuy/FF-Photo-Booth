@@ -352,8 +352,8 @@ export const finishEventCreditReservation = async (reservationId: string, succes
   return data === true;
 };
 
-/** Best-effort usage log for events marked unlimited_credits. No-ops if Fun has not added the RPC yet. */
-export const logBypassedEventCreditUsage = async (eventId: string, amount: number): Promise<void> => {
+/** Usage log for events marked unlimited_credits. Returns false when the log did not land. */
+export const logBypassedEventCreditUsage = async (eventId: string, amount: number): Promise<boolean> => {
   try {
     const { error } = await supabase.rpc('log_bypassed_event_credit_usage', {
       p_event_id: eventId,
@@ -361,9 +361,12 @@ export const logBypassedEventCreditUsage = async (eventId: string, amount: numbe
     });
     if (error) {
       console.warn('Bypassed credit usage was not logged (RPC may not exist yet):', error.message);
+      return false;
     }
+    return true;
   } catch (err) {
     console.warn('Bypassed credit usage was not logged:', err);
+    return false;
   }
 };
 

@@ -71,7 +71,9 @@ import {
   loadAbandonedRegeneratePhotos,
   markAbandonedCreditConsumed,
   markAbandonedPhotoKeepOnReload,
+  persistAbandonedPhotoDurably,
   persistAbandonedRegeneratePhoto,
+  cleanupUnkeptAbandonedPhotos,
   resolveAbandonedPersistId,
   resolveAbandonedPersistImage,
   retryAbandonedPhotoSave,
@@ -1308,11 +1310,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     if (keepOnReload) markAbandonedPhotoKeepOnReload(persistId);
     if (abandonedCreditWasConsumed(persistId)) record.progress.creditConsumed = true;
     abandonedPersistRecordRef.current = record;
-    try {
-      await persistAbandonedRegeneratePhoto(record);
-    } catch (err) {
-      console.warn('Could not keep the previous Guest Regenerate photo for reload:', err);
-    }
+    const kept = await persistAbandonedPhotoDurably(record);
+    if (!kept) console.warn('Could not keep the previous Guest Regenerate photo for reload');
   };
 
   const commitPendingPhotoIfNeeded = async (): Promise<SavedPhotoIds | null> => {
@@ -1605,29 +1604,30 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         generationReservationId = reservationId;
       }
       if (deferPhotoSave && saveCheckpoint.persistId && selectedPrompt) {
-        try {
-          await persistAbandonedRegeneratePhoto({
-            id: saveCheckpoint.persistId,
-            eventId: event.id,
-            eventName: event.name,
-            promptId: selectedPrompt.id,
-            promptName: selectedPrompt.name,
-            finalImage: finalComposite,
-            capturedImage,
-            reservationId: generationReservationId,
-            creditCost,
-            userId: event.userId ?? null,
-            unlimitedCredits: eventHasUnlimitedCredits(event),
-            smugmugGalleryKey: event.smugmugGalleryKey ?? null,
-            dropboxEnabled: !!(userSettings?.dropboxEnabled && userSettings?.dropboxAccessToken),
-            retentionDays: event.photoRetentionDays ?? 30,
-            saved: false,
-            createdAt: Date.now(),
-            progress: { ...saveCheckpoint.progress },
-            keepOnReload: false,
-          });
-        } catch (persistErr) {
-          console.warn('Could not keep the deferred photo for reload:', persistErr);
+        const deferredRecord = {
+          id: saveCheckpoint.persistId,
+          eventId: event.id,
+          eventName: event.name,
+          promptId: selectedPrompt.id,
+          promptName: selectedPrompt.name,
+          finalImage: finalComposite,
+          capturedImage,
+          reservationId: generationReservationId,
+          creditCost,
+          userId: event.userId ?? null,
+          unlimitedCredits: eventHasUnlimitedCredits(event),
+          smugmugGalleryKey: event.smugmugGalleryKey ?? null,
+          dropboxEnabled: !!(userSettings?.dropboxEnabled && userSettings?.dropboxAccessToken),
+          retentionDays: event.photoRetentionDays ?? 30,
+          saved: false,
+          createdAt: Date.now(),
+          progress: { ...saveCheckpoint.progress },
+          keepOnReload: false,
+        };
+        const kept = await persistAbandonedPhotoDurably(deferredRecord);
+        if (!kept) {
+          console.warn('Could not keep the deferred photo for reload');
+          void persistAbandonedPhotoDurably(deferredRecord);
         }
       }
 
@@ -1681,7 +1681,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             record.progress.creditConsumed = true;
             saveCheckpoint.progress.creditConsumed = true;
           }
-          await persistAbandonedRegeneratePhoto(record);
+          await persistAbandonedPhotoDurably(record);
         } catch (err) {
           console.warn('Could not checkpoint the previous Guest Regenerate photo save:', err);
         }
@@ -3151,6 +3151,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     let cancelled = false;
     const resume = async () => {
       try {
+        await cleanupUnkeptAbandonedPhotos(event.id);
         const records = await loadAbandonedRegeneratePhotos(event.id);
         if (cancelled) return;
         for (const record of records) {

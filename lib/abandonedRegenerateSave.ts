@@ -327,7 +327,10 @@ export async function settleGenerationCredit(input: {
   progress.creditConsumeStarted = true;
   try {
     if (input.unlimitedCredits) {
-      if (input.eventId) await input.logUnlimitedUsage?.(input.eventId, input.amount);
+      if (input.eventId && input.logUnlimitedUsage) {
+        const logged = await input.logUnlimitedUsage(input.eventId, input.amount);
+        if (logged === false) return { creditConsumed: false, creditConsumeStarted: false };
+      }
       markAbandonedCreditConsumed(input.chargeId, receipts);
       return { creditConsumed: true, creditConsumeStarted: true };
     }
@@ -391,6 +394,83 @@ export async function persistAbandonedRegeneratePhoto(
   });
 }
 
+const ABANDONED_PHOTO_BACKUP_PREFIX = 'ff-abandoned-photo:';
+
+function backupKey(recordId: string): string {
+  return `${ABANDONED_PHOTO_BACKUP_PREFIX}${recordId}`;
+}
+
+export function writeAbandonedPhotoBackup(record: AbandonedRegenerateRecord): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    localStorage.setItem(backupKey(record.id), JSON.stringify(cloneRecord(record)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readAbandonedPhotoBackup(recordId: string): AbandonedRegenerateRecord | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(backupKey(recordId));
+    if (!raw) return null;
+    return cloneRecord(JSON.parse(raw) as AbandonedRegenerateRecord);
+  } catch {
+    return null;
+  }
+}
+
+export function clearAbandonedPhotoBackup(recordId: string): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(backupKey(recordId));
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+/** Persist the photo copy, retrying IndexedDB and falling back to localStorage. */
+export async function persistAbandonedPhotoDurably(
+  record: AbandonedRegenerateRecord,
+  store: AbandonedSaveStore = getAbandonedSaveStore(),
+): Promise<boolean> {
+  try {
+    await retryAsync(() => persistAbandonedRegeneratePhoto(record, store), { attempts: 3, baseDelayMs: 150 });
+    clearAbandonedPhotoBackup(record.id);
+    return true;
+  } catch (err) {
+    console.warn('Could not keep the deferred photo in IndexedDB:', err);
+    return writeAbandonedPhotoBackup(record);
+  }
+}
+
+export async function cleanupUnkeptAbandonedPhotos(
+  eventId: string,
+  options: {
+    retainIds?: Iterable<string>;
+    store?: AbandonedSaveStore;
+    keepStore?: AbandonedDurableFlagStore;
+    creditStore?: AbandonedDurableFlagStore;
+  } = {},
+): Promise<string[]> {
+  const store = options.store || getAbandonedSaveStore();
+  const keepStore = options.keepStore || getAbandonedKeepOnReloadStore();
+  const creditStore = options.creditStore || getAbandonedCreditReceiptStore();
+  const retain = new Set(options.retainIds || []);
+  const removed: string[] = [];
+  for (const record of await store.listByEvent(eventId)) {
+    if (retain.has(record.id)) continue;
+    if (abandonedPhotoShouldKeepOnReload(record, keepStore)) continue;
+    await store.delete(record.id);
+    keepStore.clear(record.id);
+    creditStore.clear(record.id);
+    clearAbandonedPhotoBackup(record.id);
+    removed.push(record.id);
+  }
+  return removed;
+}
+
 export async function loadAbandonedRegeneratePhotos(
   eventId: string,
   store: AbandonedSaveStore = getAbandonedSaveStore(),
@@ -399,9 +479,21 @@ export async function loadAbandonedRegeneratePhotos(
 ): Promise<AbandonedRegenerateRecord[]> {
   const records = await store.listByEvent(eventId);
   const recovered: AbandonedRegenerateRecord[] = [];
+  const seen = new Set<string>();
   for (const record of records) {
     if (!abandonedPhotoShouldKeepOnReload(record, keepStore)) continue;
     recovered.push(applyAbandonedCreditReceipt(record, creditStore));
+    seen.add(record.id);
+  }
+  if (typeof localStorage !== 'undefined') {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(ABANDONED_PHOTO_BACKUP_PREFIX)) continue;
+      const backup = readAbandonedPhotoBackup(key.slice(ABANDONED_PHOTO_BACKUP_PREFIX.length));
+      if (!backup || backup.eventId !== eventId || seen.has(backup.id)) continue;
+      if (!abandonedPhotoShouldKeepOnReload(backup, keepStore)) continue;
+      recovered.push(applyAbandonedCreditReceipt(backup, creditStore));
+    }
   }
   return recovered;
 }
@@ -418,7 +510,7 @@ export async function loadAbandonedRegeneratePhotoById(
   recordId: string,
   store: AbandonedSaveStore = getAbandonedSaveStore(),
 ): Promise<AbandonedRegenerateRecord | null> {
-  return store.get(recordId);
+  return (await store.get(recordId)) || readAbandonedPhotoBackup(recordId);
 }
 
 export async function clearAbandonedRegeneratePhoto(
@@ -430,6 +522,7 @@ export async function clearAbandonedRegeneratePhoto(
   await store.delete(recordId);
   keepStore.clear(recordId);
   creditStore.clear(recordId);
+  clearAbandonedPhotoBackup(recordId);
 }
 
 export async function retryAbandonedPhotoSave(
@@ -659,9 +752,15 @@ export async function savePersistedAbandonedPhoto(
     await checkpoint(record, deps);
     const receipts = deps.creditReceipts || getAbandonedCreditReceiptStore();
     if (record.unlimitedCredits) {
-      await deps.logUnlimitedUsage?.(record.eventId, record.creditCost);
-      markAbandonedCreditConsumed(record.id, receipts);
-      progress.creditConsumed = true;
+      const logged = deps.logUnlimitedUsage
+        ? await deps.logUnlimitedUsage(record.eventId, record.creditCost)
+        : true;
+      if (logged === false) {
+        progress.creditConsumeStarted = false;
+      } else {
+        markAbandonedCreditConsumed(record.id, receipts);
+        progress.creditConsumed = true;
+      }
     } else if (record.userId && deps.consumeCredit) {
       try {
         const consumed = await deps.consumeCredit(record.userId, record.creditCost);
