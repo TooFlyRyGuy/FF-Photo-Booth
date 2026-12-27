@@ -308,6 +308,15 @@ export function abandonedUsageStillPending(
   return true;
 }
 
+/** After a usage retry, keep a regenerated photo whose gallery save has not landed. */
+export function shouldClearAbandonedPhotoAfterUsageRetry(
+  record: Pick<AbandonedRegenerateRecord, 'id' | 'keepOnReload' | 'saved' | 'progress' | 'discarded'>,
+  keepStore: AbandonedDurableFlagStore = getAbandonedKeepOnReloadStore(),
+): boolean {
+  if (abandonedPhotoShouldKeepOnReload(record, keepStore)) return false;
+  return true;
+}
+
 export function applyAbandonedCreditReceipt(
   record: AbandonedRegenerateRecord,
   store: AbandonedDurableFlagStore = getAbandonedCreditReceiptStore(),

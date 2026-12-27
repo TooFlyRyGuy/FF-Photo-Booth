@@ -86,6 +86,7 @@ import {
   shouldChargeAbandonedCredit,
   shouldDiscardPendingOnStartOver,
   shouldKeepAbandonedPhotoUntilSaved,
+  shouldClearAbandonedPhotoAfterUsageRetry,
   creditConsumeSucceeded,
   stableAbandonedPhotoFileName,
   type AbandonedSaveProgress,
@@ -3268,12 +3269,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             persistProgress: async (next) => { await persistAbandonedPhotoDurably(next); },
           });
           if (!logged) continue;
-          const galleryAlreadySaved = !!(record.progress?.shareUrl && record.progress?.generatedImageId);
-          if (record.discarded || galleryAlreadySaved || record.keepOnReload === false) {
+          if (shouldClearAbandonedPhotoAfterUsageRetry(record)) {
             await clearAbandonedRegeneratePhoto(record.id);
           }
         }
-        await cleanupUnkeptAbandonedPhotos(event.id);
       } catch (err) {
         console.warn('Could not resume the previous Guest Regenerate photo save:', err);
       }

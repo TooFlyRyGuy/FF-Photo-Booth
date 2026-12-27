@@ -25,6 +25,8 @@ import {
   cleanupUnkeptAbandonedPhotos,
   persistAbandonedPhotoDurably,
   abandonedUsageStillPending,
+  shouldClearAbandonedPhotoAfterUsageRetry,
+  abandonedPhotoShouldKeepOnReload,
   writeAbandonedPhotoBackup,
   readAbandonedPhotoBackup,
   type AbandonedRegenerateRecord,
@@ -601,6 +603,19 @@ test('a failed account charge stays pending so reload can retry it', () => {
   assert.equal(abandonedUsageStillPending(record, createMemoryDurableFlagStore(new Set())), true);
 });
 
+test('a usage retry does not delete a kept photo whose gallery save has not landed', () => {
+  const keep = createMemoryDurableFlagStore(new Set());
+  const kept = sampleRecord({
+    keepOnReload: false,
+    progress: { creditConsumed: true },
+  });
+  keep.mark(kept.id);
+  assert.equal(abandonedPhotoShouldKeepOnReload(kept, keep), true);
+  assert.equal(shouldClearAbandonedPhotoAfterUsageRetry(kept, keep), false);
+  const unkept = sampleRecord({ keepOnReload: false, progress: { creditConsumed: true } });
+  assert.equal(shouldClearAbandonedPhotoAfterUsageRetry(unkept, keep), true);
+});
+
 test('kiosk retries the usage log itself instead of the joinable gallery save', () => {
   const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
   const abandonedStart = kiosk.indexOf('const saveAbandonedPendingPhoto');
@@ -611,6 +626,12 @@ test('kiosk retries the usage log itself instead of the joinable gallery save', 
   const resumeBody = kiosk.slice(resumeStart, kiosk.indexOf('Could not resume the previous Guest Regenerate photo save', resumeStart));
   assert.match(resumeBody, /retryAbandonedUsageSettlement/);
   assert.equal(resumeBody.includes('if (!record.discarded || !abandonedUsageStillPending(record)) continue;'), false);
+  assert.match(resumeBody, /shouldClearAbandonedPhotoAfterUsageRetry/);
+  assert.equal(resumeBody.includes('record.keepOnReload === false'), false);
+  const firstCleanup = resumeBody.indexOf('cleanupUnkeptAbandonedPhotos(event.id)');
+  const secondCleanup = resumeBody.indexOf('cleanupUnkeptAbandonedPhotos(event.id)', firstCleanup + 1);
+  assert.ok(firstCleanup >= 0);
+  assert.equal(secondCleanup, -1);
 });
 
 test('a failed first photo write is retried before giving up', async () => {
