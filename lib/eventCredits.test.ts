@@ -71,7 +71,8 @@ test('kiosk reserves right before generating, keeps on success, refunds on failu
   assert.ok(reserve > 0 && reserve < generate, 'reservation must come right before generation');
   assert.ok(gen.includes("setView('event-limit-reached')"));
   const ok = gen.indexOf('finishEventCreditReservation(reservationId, true)');
-  assert.ok(ok > gen.indexOf('consumeCredit(event.userId, creditCost)'), 'keep credits where the owner is charged');
+  assert.ok(ok > gen.indexOf('settleGenerationCredit('), 'keep event credits once the image returns');
+  assert.ok(gen.indexOf('settleGenerationCredit(') > generate, 'account credits are charged after the image returns');
   const catchBlock = gen.slice(gen.lastIndexOf('} catch (err: any) {'));
   assert.ok(catchBlock.includes('finishEventCreditReservation(reservationId, false)'), 'refund on failure');
 });
@@ -104,7 +105,8 @@ test('kiosk generate skips reserve, consume, and low-credit warning when unlimit
   const gen = between(kiosk, 'const handleGenerate', '// --- SMS LOGIC ---');
   assert.ok(gen.includes('eventHasUnlimitedCredits(event)'));
   assert.ok(gen.includes('reserveEventCredits(event.id, creditCost)'));
-  assert.ok(gen.includes('consumeCredit(event.userId, creditCost)'));
+  assert.ok(gen.includes('consumeCredit'));
+  assert.ok(gen.includes('settleGenerationCredit('));
   assert.ok(gen.includes('maybeSendLowCreditWarning'));
   assert.ok(gen.includes('skip: eventHasUnlimitedCredits(event)'));
   const svc = readFileSync(new URL('../services/creditService.ts', import.meta.url), 'utf8');

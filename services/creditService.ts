@@ -1,5 +1,6 @@
 import { supabase, supabasePublic } from '../lib/supabase';
 import { decideCreditCheck, CREDIT_CHECK_TIMEOUT_MS, type CreditCheckStatus, type CreditRpcOutcome } from '../lib/creditCheck';
+import { unlimitedUsageLogSucceeded } from '../lib/abandonedRegenerateSave';
 import {
   fetchTotalCreditsResult,
   sendLowCreditWarningIfNeeded,
@@ -115,7 +116,7 @@ export const getCreditBalance = async (userId: string): Promise<CreditBalance> =
   };
 };
 
-export const consumeCredit = async (userId: string, amount: number = 1): Promise<{
+export const consumeCredit = async (userId: string, amount: number = 1, imageId?: string | null): Promise<{
   success: boolean;
   consumed_from?: string;
   balance_after?: number;
@@ -125,6 +126,7 @@ export const consumeCredit = async (userId: string, amount: number = 1): Promise
   const { data, error } = await supabase.rpc('consume_credit', {
     p_user_id: userId,
     p_amount: amount,
+    ...(imageId ? { p_image_id: imageId } : {}),
   });
 
   if (error) {
@@ -352,18 +354,23 @@ export const finishEventCreditReservation = async (reservationId: string, succes
   return data === true;
 };
 
-/** Best-effort usage log for events marked unlimited_credits. No-ops if Fun has not added the RPC yet. */
-export const logBypassedEventCreditUsage = async (eventId: string, amount: number): Promise<void> => {
+/** Usage log for events marked unlimited_credits. Returns false when the log did not land. */
+export const logBypassedEventCreditUsage = async (eventId: string, amount: number, imageId?: string | null): Promise<boolean> => {
   try {
-    const { error } = await supabase.rpc('log_bypassed_event_credit_usage', {
+    const { data, error } = await supabase.rpc('log_bypassed_event_credit_usage', {
       p_event_id: eventId,
       p_amount: amount,
+      ...(imageId ? { p_image_id: imageId } : {}),
     });
     if (error) {
       console.warn('Bypassed credit usage was not logged (RPC may not exist yet):', error.message);
+      return false;
     }
+    // The function returns a usage id on success and null when it refused to log.
+    return unlimitedUsageLogSucceeded(data);
   } catch (err) {
     console.warn('Bypassed credit usage was not logged:', err);
+    return false;
   }
 };
 

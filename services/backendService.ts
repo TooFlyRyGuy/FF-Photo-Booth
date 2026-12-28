@@ -1889,6 +1889,25 @@ export const saveEventPhotoRecord = async (
   return data?.id || null;
 };
 
+/** Reuse a gallery row that already landed for this storage object. */
+export const findEventPhotoByStoragePath = async (
+  eventId: string,
+  storagePath: string,
+): Promise<string | null> => {
+  if (!eventId || !storagePath) return null;
+  const { data, error } = await supabasePublic
+    .from('event_photos')
+    .select('id')
+    .eq('event_id', eventId)
+    .eq('storage_path', storagePath)
+    .maybeSingle();
+  if (error) {
+    console.warn('Could not look up an existing event photo:', error.message);
+    return null;
+  }
+  return data?.id || null;
+};
+
 export type EventPhotoShareMeta = {
   shareCode: string | null;
   photoSeq: number | null;

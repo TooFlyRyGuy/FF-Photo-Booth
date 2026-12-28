@@ -27,23 +27,27 @@ test('the photo shows before anything is saved', () => {
   const shown = gen.indexOf("setView('result')");
   assert.ok(shown > gen.indexOf('generateBoothImage('), 'after Gemini');
   assert.ok(shown > gen.indexOf('applyOverlayToImage('), 'after the overlay, so guests see the finished photo');
-  for (const save of ['uploadGeneratedPhoto(', 'uploadOriginalPhoto(', 'saveEventPhotoRecord(', 'saveGeneratedImage(', 'consumeCredit(', 'maybeSendLowCreditWarning(', 'incrementDeviceUsage(', 'resolvePrintableImageUrl(']) {
+  for (const save of ['uploadGeneratedPhoto(', 'uploadOriginalPhoto(', 'saveEventPhotoRecord(', 'saveGeneratedImage(', 'maybeSendLowCreditWarning(', 'incrementDeviceUsage(', 'resolvePrintableImageUrl(']) {
     const at = gen.indexOf(save);
     assert.ok(at > shown, `${save} runs after the result screen`);
   }
   assert.match(gen, /void savePhotoInBackground\(\)/);
+  const charged = gen.indexOf('settleGenerationCredit(');
+  assert.ok(charged > gen.indexOf('generateBoothImage('), 'charge after the AI image returns');
+  assert.ok(charged < shown, 'charge as soon as the image returns, before the result screen');
 });
 
-test('background saves retry, and a failed record is not charged', () => {
+test('background saves retry, and a returned image stays charged if the record fails', () => {
   const saveBody = between(gen, 'const savePhotoInBackground', 'const startGalleryUploads');
-  assert.match(saveBody, /retryAsync\(\(\) => uploadGeneratedPhoto\(cleanImage, event\.id\)/);
-  assert.match(saveBody, /retryAsync\(\(\) => uploadGeneratedPhoto\(finalComposite, event\.id\)/);
+  assert.match(saveBody, /retryAsync\(\(\) => uploadGeneratedPhoto\(cleanImage, event\.id/);
+  assert.match(saveBody, /retryAsync\(\(\) => uploadGeneratedPhoto\(finalComposite, event\.id/);
   assert.match(saveBody, /uploadOriginalPhoto\(/);
   assert.match(saveBody, /originalStoragePath: originalPath \|\| null/);
   assert.match(saveBody, /retryAsync\(\(\) => saveGeneratedImage\(/);
   const failed = saveBody.indexOf('if (!imageId) {');
-  assert.ok(failed > 0 && failed < saveBody.indexOf('consumeCredit('), 'no charge without a record');
-  assert.match(saveBody.slice(failed, saveBody.indexOf('return;', failed)), /finishEventCreditReservation\(backgroundReservationId, false\)/);
+  assert.ok(failed > 0, 'save still reports a missing record');
+  assert.match(saveBody.slice(failed, saveBody.indexOf('return;', failed)), /finishEventCreditReservation\(backgroundReservationId, true\)/);
+  assert.equal(saveBody.slice(failed, saveBody.indexOf('return;', failed)).includes('finishEventCreditReservation(backgroundReservationId, false)'), false);
   assert.match(saveBody, /setErrorMsg\(t\('kiosk\.photoSaveFailed'\)\)/);
 });
 
