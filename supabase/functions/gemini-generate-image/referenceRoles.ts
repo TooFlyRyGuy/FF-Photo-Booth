@@ -86,12 +86,14 @@ const clean = (value: unknown, max: number): string => {
 
 /** Today's per-reference sentence in the AI booth, unchanged. */
 export function boothStyleReferenceText(imageNum: number, strength: number): string {
-  return ` Image ${imageNum} (sent after the source) is a REFERENCE IMAGE. Apply the artistic style from Image ${imageNum} at ${strength}% intensity. Style means colors, lighting, and atmosphere only -- never facial features.`;
+  // Neutral default (Dec 16 2026): the prompt text decides how each reference is used.
+  const k = imageNum - 1;
+  return ` Image ${imageNum} (sent after the source) is REFERENCE IMAGE ${k}. Use it exactly as the prompt text describes for REFERENCE IMAGE ${k}. (Reference strength: ${strength}%.)`;
 }
 
 /** Today's closing line in the AI booth, unchanged. */
 export const BOOTH_STYLE_CLOSING =
-  ` Under no circumstances should the output contain any facial features, face shape, skin tone, or identity from the reference image(s). The reference is for lighting, color, and atmosphere ONLY.`;
+  ` Never copy facial features, face shape, skin tone, or identity from any reference image; the guest's face comes only from the source photo.`;
 
 /** Closing line when at least one reference has a non-style role. The face/identity ban stays. */
 export const ROLE_AWARE_CLOSING =
