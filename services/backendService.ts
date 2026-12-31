@@ -10,6 +10,13 @@ import { ALLOW_PHOTO_UPLOAD_COLUMN, allowPhotoUploadColumn, readAllowPhotoUpload
 import { GUEST_THEME_COLUMN, guestThemeColumnPayload, readGuestThemeFromRow } from '../lib/guestTheme';
 import { EVENT_IMAGE_COLUMNS, EVENT_IMAGE_FIELDS, EVENT_IMAGE_KEYS, EventImageValues, changedEventImageKeys, generateEventId, isInlineImage, pickEventImages } from '../lib/eventAssets';
 import { hostInlineEventImage } from './eventAssets';
+import {
+  firstRpcRow,
+  isMissingFunctionError,
+  isPermissionDeniedError,
+  withOpenedPasscode,
+  withoutColumn,
+} from '../lib/kioskPasscodeLookup';
 import { ensureSmugMugGalleryForEvent } from '../lib/smugmugAutoGallery';
 import { smsMessageOrDefault } from '../lib/smsMessage';
 import {
@@ -151,6 +158,9 @@ const EVENT_SETTINGS_COLUMNS = [
 ];
 const EVENT_IMAGE_COLUMN_LIST = Object.values(EVENT_IMAGE_COLUMNS);
 const EVENT_FULL_COLUMNS = [...EVENT_SETTINGS_COLUMNS, ...EVENT_IMAGE_COLUMN_LIST].join(', ');
+// Same list without passcode. Used only if anon is refused the passcode column (Section C2):
+// anon can no longer read events.passcode, and select('*') would be refused for the same reason.
+const EVENT_FULL_COLUMNS_WITHOUT_PASSCODE = withoutColumn(EVENT_FULL_COLUMNS, 'passcode');
 
 const isMissingColumnError = (error: { code?: string; message?: string } | null | undefined): boolean =>
   Boolean(error) && (error!.code === '42703' || error!.code === 'PGRST204' || /column .* does not exist/i.test(error!.message || ''));
@@ -1019,6 +1029,7 @@ const selectEventRow = async (
   column: 'id' | 'passcode',
   onlyActive = false,
   client: typeof supabase = supabase,
+  anonSafe = false,
 ): Promise<{ data: any; error: any }> => {
   const run = async (columns: string): Promise<{ data: any; error: any }> => {
     let query = client.from('events').select(columns).eq(column, value);
@@ -1028,7 +1039,14 @@ const selectEventRow = async (
   const first = await run(EVENT_FULL_COLUMNS);
   if (isMissingColumnError(first.error)) {
     console.warn('Event column list out of date for this database, falling back to select(*):', first.error?.message);
-    return run('*');
+    const star = await run('*');
+    // select('*') includes passcode. If anon is refused that column, retry without it.
+    if (anonSafe && isPermissionDeniedError(star.error)) return run(EVENT_FULL_COLUMNS_WITHOUT_PASSCODE);
+    return star;
+  }
+  if (anonSafe && isPermissionDeniedError(first.error)) {
+    console.warn('Event passcode column not readable, retrying without it');
+    return run(EVENT_FULL_COLUMNS_WITHOUT_PASSCODE);
   }
   return first;
 };
@@ -1793,16 +1811,33 @@ export const getEventEmailTestSample = async (
 };
 
 export const getEventByPasscode = async (passcode: string): Promise<Event | null> => {
-  const { data: eventData, error } = await selectEventRow(passcode, 'passcode', true, supabasePublic);
-
-  if (error) {
-    console.error('Failed to fetch event by passcode:', error);
+  // New path: the database function get_event_by_passcode (Section C1). Exact match, active events
+  // only, same row shape as the old query, and it still returns the passcode to the kiosk that
+  // already knows it. Works before and after anon loses direct read access to events.passcode (C2).
+  // Uses supabasePublic so guest kiosk entry still does not take the auth lock.
+  let eventData: any = null;
+  const rpc = await supabasePublic.rpc('get_event_by_passcode', { p_passcode: passcode });
+  if (!rpc.error) {
+    eventData = firstRpcRow(rpc.data);
+  } else if (isMissingFunctionError(rpc.error)) {
+    // Function not installed yet: the old query, as before.
+    const legacy = await selectEventRow(passcode, 'passcode', true, supabasePublic, true);
+    if (legacy.error) {
+      console.error('Failed to fetch event by passcode:', legacy.error);
+      return null;
+    }
+    eventData = legacy.data;
+  } else {
+    console.error('Failed to fetch event by passcode:', rpc.error);
     return null;
   }
 
   if (!eventData) {
     return null;
   }
+
+  // enqueue_print_job needs the event passcode; the lookup matched it exactly.
+  eventData = withOpenedPasscode(eventData, passcode);
 
   const prompts = await loadEventPrompts(eventData.id, supabasePublic);
   return mapEventDataToEvent(eventData, prompts);
