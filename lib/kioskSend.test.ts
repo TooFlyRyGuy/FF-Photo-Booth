@@ -229,5 +229,11 @@ test('every guest phone and email input submits SEND on Enter with the matching 
   assert.match(sharingEmail, /void handleSendEmail\(\)/);
 
   assert.equal(kiosk.split('type="tel"').length - 1, 2);
+  // Both phone fields request the digits-only keypad (honored on iPhone/iPad and Android Chrome).
+  kiosk.split('type="tel"').slice(1).forEach((telChunk) => {
+    const attrs = telChunk.slice(0, 300);
+    assert.match(attrs, /inputMode="numeric"/);
+    assert.match(attrs, /pattern="\[0-9\]\*"/);
+  });
   assert.equal(kiosk.split('type="email"').length - 1, 2);
 });

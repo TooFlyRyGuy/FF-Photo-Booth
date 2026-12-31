@@ -5109,6 +5109,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                 <div className="flex items-center gap-2">
                   <input
                     type="tel"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
                     value={phoneNumber}
                     onChange={(e) => { setPhoneNumber(e.target.value); setSmsQueued(false); markQueueActivity(); }}
                     onKeyDown={(e) => {
@@ -5276,7 +5278,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         </label>
         <input
             type="tel"
-            inputMode="tel"
+            inputMode="numeric"
+            pattern="[0-9]*"
             autoComplete="tel"
             value={phoneNumber}
             onChange={(e) => { setPhoneNumber(e.target.value); bumpShareActivity(); }}
