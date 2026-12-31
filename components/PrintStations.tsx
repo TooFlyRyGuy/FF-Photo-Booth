@@ -12,6 +12,8 @@ import {
   loadPrintAdmin,
   refreshStationPairing,
   retryPrintJob,
+  clearAndReprintJob,
+  isReprintGuardHold,
   setStationPausedByOwner,
   unpairStation,
 } from '../services/printStationService';
@@ -687,7 +689,24 @@ const PrintStations: React.FC<PrintStationsProps> = ({ events }) => {
                         {job.error && <p className="text-xs text-red-700">{job.error}</p>}
                       </td>
                       <td className="py-2 text-right whitespace-nowrap">
-                        {job.status === 'failed' && (
+                        {isReprintGuardHold(job) && (
+                          <LoadingButton
+                            type="button"
+                            loadingText="Clearing…"
+                            disabled={busy === job.id}
+                            onClick={() => {
+                              const ok = window.confirm(
+                                'Check the printer output tray first.\n\nClear & reprint lets this job print again. Only continue if the print is NOT in the tray. If it already printed, press Cancel instead so the guest does not get a second copy.\n\nClear and reprint this job?',
+                              );
+                              if (!ok) return;
+                              return run(job.id, () => clearAndReprintJob(job.id));
+                            }}
+                            className="mr-2 text-green-800 font-medium"
+                          >
+                            Clear &amp; reprint
+                          </LoadingButton>
+                        )}
+                        {job.status === 'failed' && !isReprintGuardHold(job) && (
                           <LoadingButton
                             type="button"
                             loadingText="Retrying…"

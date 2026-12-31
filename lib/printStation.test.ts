@@ -277,3 +277,19 @@ test('the kiosk passes the event card media through render, upload and the print
   assert.equal(cutForPaperSize('4x6'), 'none');
   assert.equal(cutForPaperSize('5x7'), 'none');
 });
+
+test('Clear & reprint shows only on jobs the reprint guard stopped, and calls clear then retry', () => {
+  const service = readFileSync(new URL('../services/printStationService.ts', import.meta.url), 'utf8');
+  const ui = readFileSync(new URL('../components/PrintStations.tsx', import.meta.url), 'utf8');
+  // Same prefix the Print Assistant saves (PrintJobWorker.UnconfirmedMessage).
+  assert.match(service, /REPRINT_GUARD_UNCONFIRMED_PREFIX = 'Reprint guard: an earlier attempt'/);
+  assert.match(service, /job\.status === 'failed' && typeof job\.error === 'string' && job\.error\.startsWith\(REPRINT_GUARD_UNCONFIRMED_PREFIX\)/);
+  const clearAt = service.indexOf("rpc('clear_unconfirmed_printed_sheets'");
+  const retryAt = service.indexOf('await retryPrintJob(jobId);', clearAt);
+  assert.ok(clearAt > 0 && retryAt > clearAt, 'clear runs before the retry');
+  assert.match(service, /ReprintGuardUnavailableError\('Clear & reprint is not available yet/);
+  assert.match(ui, /\{isReprintGuardHold\(job\) && \(/);
+  assert.match(ui, /job\.status === 'failed' && !isReprintGuardHold\(job\) && \(/);
+  assert.match(ui, /Check the printer output tray first/);
+  assert.match(ui, /window\.confirm\(/);
+});
