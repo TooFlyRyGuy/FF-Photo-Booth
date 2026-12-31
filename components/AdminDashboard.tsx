@@ -10,7 +10,7 @@ import { EVENT_IMAGE_FIELDS, EventImageKey, generateEventId } from '../lib/event
 import { mergeSavedEventIntoList, sortEventsByDate, EventDateSort } from '../lib/eventList';
 import { DEFAULT_MAX_GUEST_REGENERATIONS, MAX_GUEST_REGENERATIONS, MIN_GUEST_REGENERATIONS, clampMaxGuestRegenerations } from '../lib/guestRegenerate';
 import { uploadEventImageFile } from '../services/eventAssets';
-import { preserveHideFullscreenButton, readHideFullscreenButton, setHideFullscreenButton } from '../lib/guestTheme';
+import { preserveHideFullscreenButton, preserveShowFullscreenExitButton, readHideFullscreenButton, readShowFullscreenExitButton, setHideFullscreenButton, setShowFullscreenExitButton } from '../lib/guestTheme';
 import { DEFAULT_SMS_MESSAGE } from '../lib/smsMessage';
 import { buildQrSignPrintHtml } from '../lib/qrSign';
 import { UserProfile, UserSettings, GlobalSettings, UserCredits, Event, Prompt, ConcurrentEventLimit, EventAccessCode } from '../types';
@@ -2612,7 +2612,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                   value={editingEvent.guestTheme}
                   otherEvents={events}
                   enabledModes={editingEvent.enabledModes}
-                  onChange={(next) => setEditingEvent({ ...editingEvent, guestTheme: preserveHideFullscreenButton(next, editingEvent.guestTheme) })}
+                  onChange={(next) => setEditingEvent({ ...editingEvent, guestTheme: preserveShowFullscreenExitButton(preserveHideFullscreenButton(next, editingEvent.guestTheme), editingEvent.guestTheme) })}
                 />
 
                 {/* Language Settings */}
@@ -2704,6 +2704,26 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                         <span className="text-black font-medium">Hide fullscreen button on kiosk</span>
                         <p className="text-xs text-slate-500 mt-0.5">
                           Hide the fullscreen button from guests on the kiosk screen. The button also hides automatically whenever automatic fullscreen is enabled or the kiosk is already in fullscreen.
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div className="pt-2">
+                    <label className="flex items-center gap-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={!readShowFullscreenExitButton(editingEvent.guestTheme)}
+                        onChange={(e) => setEditingEvent({
+                          ...editingEvent,
+                          guestTheme: setShowFullscreenExitButton(editingEvent.guestTheme, !e.target.checked),
+                        })}
+                        className="w-5 h-5 rounded border-slate-300 bg-slate-50 text-green-700 focus:ring-2 focus:ring-green-700"
+                      />
+                      <div>
+                        <span className="text-black font-medium">Hide fullscreen exit button</span>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Checked by default. Hides the Exit Full Screen button from guests while the kiosk is in fullscreen. Uncheck to show it.
                         </p>
                       </div>
                     </label>

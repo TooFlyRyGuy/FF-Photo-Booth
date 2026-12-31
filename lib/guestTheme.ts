@@ -87,6 +87,12 @@ export interface GuestTheme {
    * custom theme itself is disabled (enabled: false).
    */
   hideFullscreenButton?: boolean;
+  /**
+   * Kiosk control (not a visual style): when true, the kiosk may show the Exit Full Screen
+   * affordance (the toggle button while the kiosk is in fullscreen). Absent = hidden, which is
+   * the checked-by-default admin option. Stored inside guest_theme like hideFullscreenButton.
+   */
+  showFullscreenExitButton?: boolean;
 }
 
 export interface GuestThemePreset {
@@ -424,6 +430,7 @@ export const normalizeGuestTheme = (raw: unknown): GuestTheme => {
     showLastPhotoButton: typeof input.showLastPhotoButton === 'boolean' ? input.showLastPhotoButton : DEFAULT_GUEST_THEME.showLastPhotoButton,
     // Only stored when turned on, so existing themes keep their exact saved shape.
     ...(input.hideFullscreenButton === true ? { hideFullscreenButton: true } : {}),
+    ...(input.showFullscreenExitButton === true ? { showFullscreenExitButton: true } : {}),
   };
 };
 
@@ -431,12 +438,19 @@ export const normalizeGuestTheme = (raw: unknown): GuestTheme => {
 export const readHideFullscreenButton = (theme: GuestTheme | null | undefined): boolean =>
   Boolean(theme && typeof theme === 'object' && theme.hideFullscreenButton === true);
 
-/** A disabled theme that was created only to hold the hide-fullscreen flag (everything else default). */
-const isHideFlagOnlyCarrier = (theme: GuestTheme): boolean => {
+/**
+ * A disabled theme that was created only to hold kiosk-control flags (everything else default).
+ * `removing` is the flag about to be cleared; the other flag, when set, keeps the carrier alive.
+ */
+const isFlagOnlyCarrier = (
+  theme: GuestTheme,
+  removing: 'hideFullscreenButton' | 'showFullscreenExitButton'
+): boolean => {
   if (theme.enabled !== false) return false;
   const base = normalizeGuestTheme({ ...DEFAULT_GUEST_THEME, enabled: false }) as unknown as Record<string, unknown>;
-  const current = normalizeGuestTheme({ ...theme, hideFullscreenButton: false }) as unknown as Record<string, unknown>;
-  return Object.keys(base).every((key) => key === 'hideFullscreenButton' || base[key] === current[key]);
+  const other = removing === 'hideFullscreenButton' ? 'showFullscreenExitButton' : 'hideFullscreenButton';
+  const current = normalizeGuestTheme({ ...theme, [removing]: false }) as unknown as Record<string, unknown>;
+  return Object.keys(base).every((key) => base[key] === current[key]) && current[other] !== true;
 };
 
 /**
@@ -452,7 +466,7 @@ export const setHideFullscreenButton = (
     return hide ? { ...DEFAULT_GUEST_THEME, enabled: false, hideFullscreenButton: true } : null;
   }
   const next = normalizeGuestTheme({ ...theme, hideFullscreenButton: hide === true });
-  if (!hide && isHideFlagOnlyCarrier(theme)) return null;
+  if (!hide && isFlagOnlyCarrier(theme, 'hideFullscreenButton')) return null;
   return next;
 };
 
@@ -465,17 +479,53 @@ export const preserveHideFullscreenButton = (
   previous: GuestTheme | null | undefined
 ): GuestTheme | null => setHideFullscreenButton(next ?? null, readHideFullscreenButton(previous));
 
+/** True when the event asks to show the Exit Full Screen affordance while the kiosk is fullscreen. */
+export const readShowFullscreenExitButton = (theme: GuestTheme | null | undefined): boolean =>
+  Boolean(theme && typeof theme === 'object' && theme.showFullscreenExitButton === true);
+
+/**
+ * Set the show-exit-fullscreen flag without touching any other theme field.
+ * Same disabled-carrier pattern as setHideFullscreenButton: with no theme yet, a true flag stores
+ * a disabled carrier; clearing the flag on a flag-only carrier clears back to null.
+ */
+export const setShowFullscreenExitButton = (
+  theme: GuestTheme | null | undefined,
+  show: boolean
+): GuestTheme | null => {
+  if (!theme || typeof theme !== 'object') {
+    return show ? { ...DEFAULT_GUEST_THEME, enabled: false, showFullscreenExitButton: true } : null;
+  }
+  const next = normalizeGuestTheme({ ...theme, showFullscreenExitButton: show === true });
+  if (!show && isFlagOnlyCarrier(theme, 'showFullscreenExitButton')) return null;
+  return next;
+};
+
+/**
+ * Keep the event's own show-exit-fullscreen flag when the guest theme editor replaces, presets,
+ * copies, or clears (null) the theme.
+ */
+export const preserveShowFullscreenExitButton = (
+  next: GuestTheme | null | undefined,
+  previous: GuestTheme | null | undefined
+): GuestTheme | null => setShowFullscreenExitButton(next ?? null, readShowFullscreenExitButton(previous));
+
 /**
  * Whether the kiosk shows the Full Screen button next to Exit Kiosk.
- * Hidden when the kiosk is already fullscreen, when automatic fullscreen is on,
- * or when the event hides the fullscreen button.
+ * Windowed: hidden when automatic fullscreen is on or when the event hides the fullscreen button.
+ * In fullscreen the same button is the Exit Full Screen affordance, so it is hidden by default
+ * unless the event opts in with showFullscreenExitButton (and nothing else hides it).
  */
 export const shouldShowKioskFullscreenButton = (opts: {
   isFullscreen: boolean;
   fullscreenEnabled?: boolean | null;
   guestTheme?: GuestTheme | null;
-}): boolean =>
-  !(opts.isFullscreen || opts.fullscreenEnabled === true || readHideFullscreenButton(opts.guestTheme));
+}): boolean => {
+  if (opts.isFullscreen) {
+    if (!readShowFullscreenExitButton(opts.guestTheme)) return false;
+    return !(opts.fullscreenEnabled === true || readHideFullscreenButton(opts.guestTheme));
+  }
+  return !(opts.fullscreenEnabled === true || readHideFullscreenButton(opts.guestTheme));
+};
 
 /** Returns true only when an event has an active custom guestTheme configured. */
 export const isCustomThemeActive = (theme: GuestTheme | null | undefined): theme is GuestTheme =>

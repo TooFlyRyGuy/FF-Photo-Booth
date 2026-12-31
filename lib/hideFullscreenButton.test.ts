@@ -8,9 +8,12 @@ import {
   isCustomThemeActive,
   normalizeGuestTheme,
   preserveHideFullscreenButton,
+  preserveShowFullscreenExitButton,
   readGuestThemeFromRow,
   readHideFullscreenButton,
+  readShowFullscreenExitButton,
   setHideFullscreenButton,
+  setShowFullscreenExitButton,
   shouldShowKioskFullscreenButton,
 } from './guestTheme.ts';
 
@@ -41,6 +44,60 @@ describe('kiosk Full Screen button visibility', () => {
   it('shows the button again after leaving fullscreen when nothing else hides it', () => {
     assert.equal(shouldShowKioskFullscreenButton({ isFullscreen: true, guestTheme: null }), false);
     assert.equal(shouldShowKioskFullscreenButton({ isFullscreen: false, guestTheme: null }), true);
+  });
+
+  it('hides the button in fullscreen by default (Exit Full Screen hidden unless opted in)', () => {
+    assert.equal(shouldShowKioskFullscreenButton({ isFullscreen: true, guestTheme: { ...DEFAULT_GUEST_THEME } }), false);
+    assert.equal(shouldShowKioskFullscreenButton({ isFullscreen: true, guestTheme: null }), false);
+  });
+
+  it('shows the Exit Full Screen button in fullscreen only when the event opts in', () => {
+    const theme = setShowFullscreenExitButton(null, true);
+    assert.equal(shouldShowKioskFullscreenButton({ isFullscreen: true, guestTheme: theme }), true);
+    // Still hidden when the event also hides the fullscreen button entirely.
+    const both = setHideFullscreenButton(setShowFullscreenExitButton(null, true)!, true);
+    assert.equal(shouldShowKioskFullscreenButton({ isFullscreen: true, guestTheme: both }), false);
+    assert.equal(shouldShowKioskFullscreenButton({ isFullscreen: true, fullscreenEnabled: true, guestTheme: theme }), false);
+  });
+});
+
+describe('showFullscreenExitButton persistence inside guest_theme', () => {
+  it('turning it on with no theme stores a disabled carrier that does not activate branding', () => {
+    const carrier = setShowFullscreenExitButton(null, true);
+    assert.ok(carrier);
+    assert.equal(carrier!.enabled, false);
+    assert.equal(carrier!.showFullscreenExitButton, true);
+    assert.equal(isCustomThemeActive(carrier), false);
+  });
+
+  it('turning it on keeps every other theme field, and clears a flag-only carrier back to null', () => {
+    const theme = normalizeGuestTheme({ ...GUEST_THEME_PRESETS[1].theme, enabled: true, welcomeTitle: 'Hi' });
+    const next = setShowFullscreenExitButton(theme, true)!;
+    assert.equal(next.showFullscreenExitButton, true);
+    const { showFullscreenExitButton: _s, ...rest } = next;
+    assert.deepEqual(rest, theme);
+    assert.equal(setShowFullscreenExitButton(setShowFullscreenExitButton(undefined, true), false), null);
+    assert.equal(setShowFullscreenExitButton(null, false), null);
+  });
+
+  it('survives the save payload and the read-back, absent on themes without the flag', () => {
+    const saved = guestThemeColumnPayload({ guestTheme: setShowFullscreenExitButton({ ...DEFAULT_GUEST_THEME }, true) });
+    assert.equal(saved.guest_theme!.showFullscreenExitButton, true);
+    const loaded = readGuestThemeFromRow({ guest_theme: JSON.parse(JSON.stringify(saved.guest_theme)) });
+    assert.equal(readShowFullscreenExitButton(loaded), true);
+    assert.equal(readShowFullscreenExitButton(null), false);
+    const plain = guestThemeColumnPayload({ guestTheme: DEFAULT_GUEST_THEME });
+    assert.equal('showFullscreenExitButton' in plain.guest_theme!, false);
+  });
+
+  it('theme editor changes keep the event\'s own show-exit flag, and both flags coexist', () => {
+    const previous = setHideFullscreenButton(setShowFullscreenExitButton(null, true)!, true);
+    const preset = normalizeGuestTheme({ ...GUEST_THEME_PRESETS[3].theme, enabled: true });
+    const after = preserveShowFullscreenExitButton(preserveHideFullscreenButton(preset, previous), previous)!;
+    assert.equal(after.hideFullscreenButton, true);
+    assert.equal(after.showFullscreenExitButton, true);
+    assert.equal(after.primaryColor, preset.primaryColor);
+    assert.equal(preserveShowFullscreenExitButton(null, null), null);
   });
 });
 
@@ -127,14 +184,17 @@ describe('wiring', () => {
     assert.match(kiosk, /if \(hasPasscode\) \{\s*setPasscodeAction\('fullscreen'\);/);
   });
 
-  it('admin checkbox sits in Kiosk Security and preserves other guestTheme fields', () => {
+  it('admin checkboxes sit in Kiosk Security and preserve other guestTheme fields', () => {
     const admin = read('../components/AdminDashboard.tsx');
     const auto = admin.indexOf('Enable automatic fullscreen');
     const hide = admin.indexOf('Hide fullscreen button on kiosk');
+    const hideExit = admin.indexOf('Hide fullscreen exit button');
     const passcode = admin.indexOf('Kiosk exit passcode (optional)');
-    assert.ok(auto >= 0 && hide > auto && passcode > hide);
+    assert.ok(auto >= 0 && hide > auto && hideExit > hide && passcode > hideExit);
     assert.match(admin, /guestTheme: setHideFullscreenButton\(editingEvent\.guestTheme, e\.target\.checked\)/);
-    assert.match(admin, /guestTheme: preserveHideFullscreenButton\(next, editingEvent\.guestTheme\)/);
+    assert.match(admin, /checked=\{!readShowFullscreenExitButton\(editingEvent\.guestTheme\)\}/);
+    assert.match(admin, /guestTheme: setShowFullscreenExitButton\(editingEvent\.guestTheme, !e\.target\.checked\)/);
+    assert.match(admin, /guestTheme: preserveShowFullscreenExitButton\(preserveHideFullscreenButton\(next, editingEvent\.guestTheme\), editingEvent\.guestTheme\)/);
   });
 
   it('backend reads guest_theme back for the kiosk, the editor, and the events lists', () => {
