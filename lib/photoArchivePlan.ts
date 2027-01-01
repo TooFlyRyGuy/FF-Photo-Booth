@@ -26,3 +26,18 @@ export function photoArchiveUploadPlan(opts: {
     finalSharesCleanObject: !opts.compositeDiffers,
   };
 }
+
+/**
+ * Anon can insert event_photos but cannot update them. If a framed/overlay copy
+ * is expected, wait until that object is stored before inserting the row.
+ * Otherwise a retry reuses a row whose overlay_storage_path is still null, and
+ * the share link serves the clean photo.
+ */
+export function eventPhotoInsertReady(opts: {
+  uploadFinal: boolean;
+  overlayPath: string | null | undefined;
+  overlayUrl: string | null | undefined;
+}): boolean {
+  if (!opts.uploadFinal) return true;
+  return !!opts.overlayPath && !!opts.overlayUrl && opts.overlayUrl.startsWith('https://');
+}
