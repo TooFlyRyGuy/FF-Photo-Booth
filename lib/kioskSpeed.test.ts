@@ -31,7 +31,8 @@ test('the photo shows before anything is saved', () => {
     const at = gen.indexOf(save);
     assert.ok(at > shown, `${save} runs after the result screen`);
   }
-  assert.match(gen, /void savePhotoInBackground\(\)/);
+  assert.match(gen, /savePhotoInBackground\(\)/);
+  assert.match(gen, /holdBackgroundPhotoSave\(sendEpoch/);
   const charged = gen.indexOf('settleGenerationCredit(');
   assert.ok(charged > gen.indexOf('generateBoothImage('), 'charge after the AI image returns');
   assert.ok(charged < shown, 'charge as soon as the image returns, before the result screen');
@@ -67,7 +68,7 @@ test('all three photo versions are archived and guests share the overlaid one', 
 });
 
 test('share state only updates for the photo still on screen', () => {
-  const saveBody = between(gen, 'const savePhotoInBackground', 'void savePhotoInBackground()');
+  const saveBody = between(gen, 'const savePhotoInBackground', 'holdBackgroundPhotoSave(sendEpoch');
   for (const setter of ['setShareUrl(', 'setGeneratedImageId(', 'setGeneratedImageUrl(']) {
     let from = 0;
     while (true) {
@@ -85,10 +86,12 @@ test('auto-print waits for the saved record', () => {
   assert.ok(saveBody.indexOf('handlePrintRef.current(1, imageId)') > saveBody.indexOf('saveGeneratedImage('));
 });
 
-test('SMS and email buttons wait for both the link and the photo record', () => {
-  assert.match(kiosk, /const sendLinkReady = sharingActionsReady\(/);
-  assert.match(kiosk, /disabled=\{(?:regenerateInFlight \|\| )?smsSending \|\| phoneNumber\.length < 10 \|\| !sendLinkReady\}/);
-  assert.match(kiosk, /disabled=\{(?:regenerateInFlight \|\| )?emailSending \|\| !isValidGuestEmail\(emailAddress\) \|\| !sendLinkReady\}/);
+test('SMS and email buttons enable as soon as the input is valid, and queue until the save lands', () => {
+  assert.match(kiosk, /disabled=\{regenerateInFlight \|\| smsBusy \|\| phoneNumber\.length < 10\}/);
+  assert.match(kiosk, /disabled=\{regenerateInFlight \|\| emailBusy \|\| !isValidGuestEmail\(emailAddress\)\}/);
+  assert.match(kiosk, /queueShareAfterAwait\(readShareQueue\(\), epochAtSend, 'sms'\)/);
+  assert.match(kiosk, /queueShareAfterAwait\(readShareQueue\(\), epochAtSend, 'email'\)/);
+  assert.equal(kiosk.includes('if (!pageUrl || !imageId) return;'), false);
 });
 
 test('the capture starts uploading on Review and a retake drops it', () => {

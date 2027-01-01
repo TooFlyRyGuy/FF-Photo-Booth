@@ -46,7 +46,8 @@ test('the kiosk holds setView result until send, clear, or idle, and still saves
   assert.match(kiosk, /QUEUE_HOLD_IDLE_MS/);
   const gen = kiosk.slice(kiosk.indexOf('const handleGenerate'), kiosk.indexOf('// --- SMS LOGIC ---'));
   assert.match(gen, /setView\('result'\)/);
-  assert.match(gen, /void savePhotoInBackground\(\)/);
+  assert.match(gen, /savePhotoInBackground\(\)/);
+  assert.match(gen, /holdBackgroundPhotoSave\(sendEpoch/);
   assert.ok(gen.indexOf('shouldHoldProcessingForQueueInput') < gen.indexOf("setView('result')"));
 });
 

@@ -8,6 +8,8 @@
  * walk-away timeout), or when the guest regenerates and leaves that try.
  */
 
+import { retryAsync } from './retry.ts';
+
 export type DeferredSaveStatus = 'none' | 'pending' | 'committing' | 'committed' | 'discarded';
 
 export type CommitTrigger =
@@ -415,6 +417,97 @@ export function onWalkAwayTimeout(session: DeferredPhotoSession): DeferredPhotoS
     next = dispatch(next, 'timeout');
   }
   return next;
+}
+
+export const TIMEOUT_SAVE_ATTEMPTS = 3;
+
+export type TimeoutSaveOutcome = {
+  saved: SavedPhotoIds | null;
+  smsQueued: boolean;
+  emailQueued: boolean;
+  timeoutSaveInFlight: boolean;
+  photoSaveFailed: boolean;
+  reset: boolean;
+  droppedHeldSend: boolean;
+  attempts: number;
+  /** Start Over or the next guest changed the session while this save was running. */
+  stale: boolean;
+};
+
+/**
+ * Guest Regenerate walk-away save. Retries the deferred save with the usual
+ * backoff. A save that still fails drops the held SMS and email and asks the
+ * kiosk to finish the timeout reset, so the booth cannot stick on that guest.
+ */
+export async function runDeferredTimeoutSave(input: {
+  save: () => Promise<SavedPhotoIds | null>;
+  smsQueued: boolean;
+  emailQueued: boolean;
+  sleep?: (ms: number) => Promise<void>;
+  epochAtTimeout?: number;
+  currentEpoch?: () => number;
+}): Promise<TimeoutSaveOutcome> {
+  const sessionChanged = () => (
+    input.epochAtTimeout !== undefined
+    && input.currentEpoch !== undefined
+    && input.currentEpoch() !== input.epochAtTimeout
+  );
+  let attempts = 0;
+  let saved: SavedPhotoIds | null = null;
+  try {
+    saved = await retryAsync(async () => {
+      attempts += 1;
+      if (sessionChanged()) return null;
+      return input.save();
+    }, {
+      attempts: TIMEOUT_SAVE_ATTEMPTS,
+      isSuccess: (value) => !!(value?.shareUrl && value.generatedImageId) || sessionChanged(),
+      sleep: input.sleep,
+    });
+  } catch {
+    saved = null;
+  }
+
+  if (sessionChanged()) {
+    return {
+      saved: null,
+      smsQueued: input.smsQueued,
+      emailQueued: input.emailQueued,
+      timeoutSaveInFlight: true,
+      photoSaveFailed: false,
+      reset: false,
+      droppedHeldSend: false,
+      attempts,
+      stale: true,
+    };
+  }
+
+  if (saved?.shareUrl && saved.generatedImageId) {
+    return {
+      saved,
+      smsQueued: input.smsQueued,
+      emailQueued: input.emailQueued,
+      timeoutSaveInFlight: false,
+      photoSaveFailed: false,
+      reset: false,
+      droppedHeldSend: false,
+      attempts,
+      stale: false,
+    };
+  }
+
+  const droppedHeldSend = input.smsQueued || input.emailQueued;
+  return {
+    saved: null,
+    smsQueued: false,
+    emailQueued: false,
+    timeoutSaveInFlight: false,
+    photoSaveFailed: true,
+    reset: true,
+    droppedHeldSend,
+    attempts,
+    stale: false,
+  };
 }
 
 export function savedIdsForReuse(session: DeferredPhotoSession): SavedPhotoIds | null {

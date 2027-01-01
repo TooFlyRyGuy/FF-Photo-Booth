@@ -55,22 +55,146 @@ export function guestEmailQueueSendDisabled(input: {
   return input.emailQueued || input.emailSending || !isValidGuestEmail(input.email);
 }
 
-/** Sharing-screen SMS SEND is disabled until the link is ready, the number is long enough, and SMS is not sending. */
+/** Sharing-screen SMS SEND is enabled as soon as the number is long enough and SMS is not already queued or sending. */
 export function guestSmsShareSendDisabled(input: {
   phone: string;
   smsSending: boolean;
-  sendLinkReady: boolean;
+  smsQueued?: boolean;
 }): boolean {
-  return input.smsSending || input.phone.length < 10 || !input.sendLinkReady;
+  return input.smsSending || !!input.smsQueued || input.phone.length < 10;
 }
 
-/** Sharing-screen email SEND is disabled until the link is ready, the address is valid, and email is not sending. */
+/** Sharing-screen email SEND is enabled as soon as the address is valid and email is not already queued or sending. */
 export function guestEmailShareSendDisabled(input: {
   email: string;
   emailSending: boolean;
-  sendLinkReady: boolean;
+  emailQueued?: boolean;
 }): boolean {
-  return input.emailSending || !isValidGuestEmail(input.email) || !input.sendLinkReady;
+  return input.emailSending || !!input.emailQueued || !isValidGuestEmail(input.email);
+}
+
+/** A guest link the QR code and share messages may use. Base64 and other non-https values are never shared. */
+export function isShareableHttpsUrl(url: string | null | undefined): url is string {
+  return !!url && url.startsWith('https://') && url.length < 500;
+}
+
+/** SMS and email need both a real https link and the saved image record. */
+export function shareSendReady(shareUrl: string | null | undefined, generatedImageId: string | null | undefined): boolean {
+  return isShareableHttpsUrl(shareUrl) && !!generatedImageId;
+}
+
+/** Queue the tap when the photo is on screen but the save has not produced a link and record yet. */
+export function shouldQueueShareSendUntilReady(input: {
+  shareUrl?: string | null;
+  generatedImageId?: string | null;
+}): boolean {
+  return !shareSendReady(input.shareUrl, input.generatedImageId);
+}
+
+/**
+ * Claim one send for this photo, channel, and destination. A second claim with
+ * the same key is refused so a tap and the queued-send effect cannot both fire.
+ */
+export function claimShareSend(started: Set<string>, key: string): boolean {
+  if (started.has(key)) return false;
+  started.add(key);
+  return true;
+}
+
+/** Retry is offered only after a save failed and no save is already running. */
+export function canRetryPhotoSave(input: { saveFailed: boolean; saveInFlight: boolean }): boolean {
+  return input.saveFailed && !input.saveInFlight;
+}
+
+/** Start Over, a new capture, or the next guest bumps the epoch. A finished await must not act on the new session. */
+export function shareSessionStillCurrent(epochAtAction: number, currentEpoch: number): boolean {
+  return epochAtAction === currentEpoch;
+}
+
+/** A queued send or print belongs only to the session that queued it. */
+export function queuedShareStillCurrent(queuedEpoch: number | null, currentEpoch: number): boolean {
+  return queuedEpoch !== null && queuedEpoch === currentEpoch;
+}
+
+export type ShareQueueState = {
+  epoch: number;
+  smsQueued: boolean;
+  emailQueued: boolean;
+  printQueued: boolean;
+  queuedSendEpoch: number | null;
+  printQueuedEpoch: number | null;
+};
+
+/**
+ * Start a new kiosk session. Guest Regenerate keeps a held SMS or email only
+ * when that queue belongs to the session being left, and moves it onto the new
+ * epoch. A queued print is always cleared. Start Over drops every queue.
+ */
+export function beginShareSession(
+  state: ShareQueueState,
+  opts?: { preserveQueued?: boolean },
+): ShareQueueState {
+  const previousEpoch = state.epoch;
+  const epoch = previousEpoch + 1;
+  if (opts?.preserveQueued) {
+    const keepSend = (state.smsQueued || state.emailQueued)
+      && queuedShareStillCurrent(state.queuedSendEpoch, previousEpoch);
+    return {
+      epoch,
+      smsQueued: keepSend ? state.smsQueued : false,
+      emailQueued: keepSend ? state.emailQueued : false,
+      printQueued: false,
+      queuedSendEpoch: keepSend ? epoch : null,
+      printQueuedEpoch: null,
+    };
+  }
+  return {
+    epoch,
+    smsQueued: false,
+    emailQueued: false,
+    printQueued: false,
+    queuedSendEpoch: null,
+    printQueuedEpoch: null,
+  };
+}
+
+/** Stamp a new queue onto the session that is on screen now. */
+export function queueShareOnSession(
+  state: ShareQueueState,
+  channel: 'sms' | 'email' | 'print',
+): ShareQueueState {
+  if (channel === 'print') {
+    return { ...state, printQueued: true, printQueuedEpoch: state.epoch };
+  }
+  return {
+    ...state,
+    smsQueued: channel === 'sms' ? true : state.smsQueued,
+    emailQueued: channel === 'email' ? true : state.emailQueued,
+    queuedSendEpoch: state.epoch,
+  };
+}
+
+/**
+ * After an awaited save, queue only if this is still the same session.
+ * Start Over during the await must not attach the old tap to the next guest.
+ */
+export function queueShareAfterAwait(
+  state: ShareQueueState,
+  epochAtAction: number,
+  channel: 'sms' | 'email' | 'print',
+): ShareQueueState {
+  if (!shareSessionStillCurrent(epochAtAction, state.epoch)) return state;
+  return queueShareOnSession(state, channel);
+}
+
+/** A queued entry fires only for the session that owns it, and only once the photo is ready. */
+export function queuedShareMayFire(input: {
+  queued: boolean;
+  queuedEpoch: number | null;
+  currentEpoch: number;
+  ready: boolean;
+}): boolean {
+  return input.queued && input.ready && queuedShareStillCurrent(input.queuedEpoch, input.currentEpoch);
 }
 
 /**

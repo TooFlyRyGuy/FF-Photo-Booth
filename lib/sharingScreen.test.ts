@@ -187,6 +187,20 @@ test('countdown pauses while a guest photo is regenerating', () => {
   assert.equal(sharingCountdownShouldTick({ ...ready, regenerateInFlight: false }), true);
 });
 
+test('countdown stays paused while a queued send or print is still waiting', () => {
+  const ready = { view: 'result', sharingScreenTimeout: 30, shareUrl: 'https://example.com/p' };
+  assert.equal(sharingCountdownShouldTick({ ...ready, smsQueued: true }), false);
+  assert.equal(sharingCountdownShouldTick({ ...ready, emailSending: true }), false);
+  assert.equal(sharingCountdownShouldTick({ ...ready, printQueued: true }), false);
+  assert.equal(sharingCountdownShouldTick({
+    ...ready,
+    shareUrl: null,
+    deferredPending: true,
+    smsQueued: true,
+    heldForApproval: true,
+  }), true);
+});
+
 test('countdown ticks for a deferred unapproved photo that has no share link yet', () => {
   assert.equal(sharingCountdownShouldTick({ view: 'result', sharingScreenTimeout: 30, shareUrl: null }), false);
   assert.equal(sharingCountdownShouldTick({ view: 'result', sharingScreenTimeout: 30, shareUrl: null, deferredPending: true }), true);

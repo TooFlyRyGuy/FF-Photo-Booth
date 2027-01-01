@@ -71,20 +71,20 @@ test('sharing and processing send buttons each trigger only their own channel', 
   assert.doesNotMatch(emailHandler, /setSmsSending\(true\)/);
 
   const smsButton = between(kiosk, '{smsSent && (smsSentTo || phoneNumber)', 'onClick={handleSendWhatsApp}');
-  const emailButton = between(kiosk, '{emailSent && (emailSentTo || emailAddress)', 'shareUrl && shareUrl.length');
+  const emailButton = between(kiosk, '{emailSent && (emailSentTo || emailAddress)', 'const qrReady = isShareableHttpsUrl(shareUrl)');
   assert.match(smsButton, /type="button"/);
   assert.match(smsButton, /onClick=\{handleSendSms\}/);
-  assert.match(smsButton, /smsSending/);
+  assert.match(smsButton, /smsBusy/);
   assert.doesNotMatch(smsButton, /emailSending/);
   assert.doesNotMatch(smsButton, /isSending/);
   assert.match(emailButton, /type="button"/);
   assert.match(emailButton, /onClick=\{handleSendEmail\}/);
-  assert.match(emailButton, /emailSending/);
+  assert.match(emailButton, /emailBusy/);
   assert.doesNotMatch(emailButton, /smsSending/);
   assert.doesNotMatch(emailButton, /isSending/);
 
-  const processingEmail = between(kiosk, 'onClick={() => { setEmailQueued(true); }}', "t('kiosk.invalidEmail')");
-  assert.match(kiosk, /<button\s+type="button"\s+onClick=\{\(\) => \{ setEmailQueued\(true\); \}\}/);
+  const processingEmail = between(kiosk, "onClick={() => { writeShareQueue(queueShareOnSession(readShareQueue(), 'email')); }}", "t('kiosk.invalidEmail')");
+  assert.match(kiosk, /onClick=\{\(\) => \{ writeShareQueue\(queueShareOnSession\(readShareQueue\(\), 'email'\)\); \}\}/);
   assert.doesNotMatch(processingEmail, /setSmsQueued/);
   assert.doesNotMatch(processingEmail, /setSmsSending/);
   assert.doesNotMatch(processingEmail, /handleSendSms/);
@@ -166,65 +166,65 @@ test('processing email Enter uses the same disabled guard as SEND', () => {
 });
 
 test('sharing SMS Enter uses the same disabled guard as SEND', () => {
-  assert.equal(guestSmsShareSendDisabled({ phone: '', smsSending: false, sendLinkReady: true }), true);
-  assert.equal(guestSmsShareSendDisabled({ phone: '555123456', smsSending: false, sendLinkReady: true }), true);
-  assert.equal(guestSmsShareSendDisabled({ phone: '5551234567', smsSending: true, sendLinkReady: true }), true);
-  assert.equal(guestSmsShareSendDisabled({ phone: '5551234567', smsSending: false, sendLinkReady: false }), true);
-  assert.equal(guestSmsShareSendDisabled({ phone: '5551234567', smsSending: false, sendLinkReady: true }), false);
+  assert.equal(guestSmsShareSendDisabled({ phone: '', smsSending: false }), true);
+  assert.equal(guestSmsShareSendDisabled({ phone: '555123456', smsSending: false }), true);
+  assert.equal(guestSmsShareSendDisabled({ phone: '5551234567', smsSending: true }), true);
+  assert.equal(guestSmsShareSendDisabled({ phone: '5551234567', smsSending: false, smsQueued: true }), true);
+  assert.equal(guestSmsShareSendDisabled({ phone: '5551234567', smsSending: false }), false);
   assert.equal(guestContactEnterShouldSend({
     key: 'Enter',
-    sendDisabled: guestSmsShareSendDisabled({ phone: '5551234567', smsSending: false, sendLinkReady: true }),
+    sendDisabled: guestSmsShareSendDisabled({ phone: '5551234567', smsSending: false }),
   }), true);
   assert.equal(guestContactEnterShouldSend({
     key: 'Enter',
-    sendDisabled: guestSmsShareSendDisabled({ phone: '5551234567', smsSending: true, sendLinkReady: true }),
+    sendDisabled: guestSmsShareSendDisabled({ phone: '5551234567', smsSending: true }),
   }), false);
 });
 
 test('sharing email Enter uses the same disabled guard as SEND', () => {
-  assert.equal(guestEmailShareSendDisabled({ email: '', emailSending: false, sendLinkReady: true }), true);
-  assert.equal(guestEmailShareSendDisabled({ email: 'bad', emailSending: false, sendLinkReady: true }), true);
-  assert.equal(guestEmailShareSendDisabled({ email: 'guest@example.com', emailSending: true, sendLinkReady: true }), true);
-  assert.equal(guestEmailShareSendDisabled({ email: 'guest@example.com', emailSending: false, sendLinkReady: false }), true);
-  assert.equal(guestEmailShareSendDisabled({ email: 'guest@example.com', emailSending: false, sendLinkReady: true }), false);
+  assert.equal(guestEmailShareSendDisabled({ email: '', emailSending: false }), true);
+  assert.equal(guestEmailShareSendDisabled({ email: 'bad', emailSending: false }), true);
+  assert.equal(guestEmailShareSendDisabled({ email: 'guest@example.com', emailSending: true }), true);
+  assert.equal(guestEmailShareSendDisabled({ email: 'guest@example.com', emailSending: false, emailQueued: true }), true);
+  assert.equal(guestEmailShareSendDisabled({ email: 'guest@example.com', emailSending: false }), false);
   assert.equal(guestContactEnterShouldSend({
     key: 'Enter',
-    sendDisabled: guestEmailShareSendDisabled({ email: 'guest@example.com', emailSending: false, sendLinkReady: true }),
+    sendDisabled: guestEmailShareSendDisabled({ email: 'guest@example.com', emailSending: false }),
   }), true);
   assert.equal(guestContactEnterShouldSend({
     key: 'Enter',
-    sendDisabled: guestEmailShareSendDisabled({ email: 'guest@example.com', emailSending: true, sendLinkReady: true }),
+    sendDisabled: guestEmailShareSendDisabled({ email: 'guest@example.com', emailSending: true }),
   }), false);
 });
 
 test('every guest phone and email input submits SEND on Enter with the matching guard', () => {
   const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
 
-  const processingSms = between(kiosk, 'onChange={(e) => { setPhoneNumber(e.target.value); setSmsQueued(false); markQueueActivity(); }}', 'placeholder="(555) 123-4567"');
+  const processingSms = between(kiosk, 'onChange={(e) => { setPhoneNumber(e.target.value); smsQueuedRef.current = false; setSmsQueued(false); markQueueActivity(); }}', 'placeholder="(555) 123-4567"');
   assert.match(processingSms, /onKeyDown=/);
   assert.match(processingSms, /guestContactEnterShouldSend/);
   assert.match(processingSms, /guestSmsQueueSendDisabled\(\{ phone: phoneNumber, smsQueued, smsSending \}\)/);
   assert.match(processingSms, /e\.preventDefault\(\)/);
-  assert.match(processingSms, /setSmsQueued\(true\)/);
+  assert.match(processingSms, /queueShareOnSession\(readShareQueue\(\), 'sms'\)/);
 
-  const processingEmail = between(kiosk, 'onChange={(e) => { setEmailAddress(e.target.value); setEmailQueued(false); markQueueActivity(); }}', 'placeholder="your@email.com"');
+  const processingEmail = between(kiosk, 'onChange={(e) => { setEmailAddress(e.target.value); emailQueuedRef.current = false; setEmailQueued(false); markQueueActivity(); }}', 'placeholder="your@email.com"');
   assert.match(processingEmail, /onKeyDown=/);
   assert.match(processingEmail, /guestContactEnterShouldSend/);
   assert.match(processingEmail, /guestEmailQueueSendDisabled\(\{ email: emailAddress, emailQueued, emailSending \}\)/);
   assert.match(processingEmail, /e\.preventDefault\(\)/);
-  assert.match(processingEmail, /setEmailQueued\(true\)/);
+  assert.match(processingEmail, /queueShareOnSession\(readShareQueue\(\), 'email'\)/);
 
   const sharingSms = between(kiosk, 'onChange={(e) => { setPhoneNumber(e.target.value); bumpShareActivity(); }}', 'placeholder="(555) 123-4567"');
   assert.match(sharingSms, /onKeyDown=/);
   assert.match(sharingSms, /guestContactEnterShouldSend/);
-  assert.match(sharingSms, /guestSmsShareSendDisabled\(\{ phone: phoneNumber, smsSending, sendLinkReady \}\)/);
+  assert.match(sharingSms, /guestSmsShareSendDisabled\(\{ phone: phoneNumber, smsSending, smsQueued \}\)/);
   assert.match(sharingSms, /e\.preventDefault\(\)/);
   assert.match(sharingSms, /void handleSendSms\(\)/);
 
   const sharingEmail = between(kiosk, 'onChange={(e) => { setEmailAddress(e.target.value); bumpShareActivity(); }}', 'placeholder="your@email.com"');
   assert.match(sharingEmail, /onKeyDown=/);
   assert.match(sharingEmail, /guestContactEnterShouldSend/);
-  assert.match(sharingEmail, /guestEmailShareSendDisabled\(\{ email: emailAddress, emailSending, sendLinkReady \}\)/);
+  assert.match(sharingEmail, /guestEmailShareSendDisabled\(\{ email: emailAddress, emailSending, emailQueued \}\)/);
   assert.match(sharingEmail, /e\.preventDefault\(\)/);
   assert.match(sharingEmail, /void handleSendEmail\(\)/);
 

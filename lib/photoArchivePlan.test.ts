@@ -54,8 +54,8 @@ test('every combination uploads the final photo at least once', () => {
 test('AI and Regular Photo save paths both use the shared upload plan', () => {
   assert.match(kiosk, /import \{ photoArchiveUploadPlan \} from '\.\.\/lib\/photoArchivePlan';/);
   assert.equal((kiosk.match(/photoArchiveUploadPlan\(\{ shouldSkipClean, compositeDiffers \}\)/g) || []).length, 2);
-  assert.equal((kiosk.match(/if \(archivePlan\.uploadClean\) \{/g) || []).length, 2);
-  assert.equal((kiosk.match(/if \(archivePlan\.uploadFinal\) \{/g) || []).length, 2);
+  assert.equal((kiosk.match(/if \(archivePlan\.uploadClean(?: && !regularSaveProgress\.bucketPath)?\) \{/g) || []).length, 2);
+  assert.equal((kiosk.match(/if \(archivePlan\.uploadFinal(?: && !regularSaveProgress\.overlayPath)?\) \{/g) || []).length, 2);
   assert.equal((kiosk.match(/if \(archivePlan\.finalSharesCleanObject\) \{/g) || []).length, 2);
   assert.equal(kiosk.includes('if (compositeDiffers) {\n'), false);
 });
