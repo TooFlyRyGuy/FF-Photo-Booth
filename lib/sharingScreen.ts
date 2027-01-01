@@ -59,8 +59,18 @@ export function sharingCountdownShouldTick(input: {
    * can save the kept photo.
    */
   deferredPending?: boolean;
+  /** A text queued on the sharing screen and not sent yet. */
+  smsQueued?: boolean;
+  /** An email queued on the sharing screen and not sent yet. */
+  emailQueued?: boolean;
+  smsSending?: boolean;
+  emailSending?: boolean;
+  /** A print tap waiting for the saved photo record. */
+  printQueued?: boolean;
 }): boolean {
   if (!showSharingCountdown(input)) return false;
+  // A queued or in-flight send must finish before the kiosk can reset.
+  if (sharingSendHoldActive(input)) return false;
   // Normally wait for the share link, but a guest who already downloaded the photo
   // can still be counted down even if the link never arrives (for example the save failed).
   // A deferred unapproved photo also has no link yet; timeout still has to save it.
@@ -70,6 +80,17 @@ export function sharingCountdownShouldTick(input: {
   // A phone or email typed on the sharing screen but not sent yet: keep the screen for the guest.
   if (input.view === 'result' && input.contactTyped) return false;
   return true;
+}
+
+/** True while a queued text, email, or print still has to go out. */
+export function sharingSendHoldActive(input: {
+  smsQueued?: boolean;
+  emailQueued?: boolean;
+  smsSending?: boolean;
+  emailSending?: boolean;
+  printQueued?: boolean;
+}): boolean {
+  return !!(input.smsQueued || input.emailQueued || input.smsSending || input.emailSending || input.printQueued);
 }
 
 /** Seconds the Thank You screen stays visible before returning to start. */

@@ -55,22 +55,55 @@ export function guestEmailQueueSendDisabled(input: {
   return input.emailQueued || input.emailSending || !isValidGuestEmail(input.email);
 }
 
-/** Sharing-screen SMS SEND is disabled until the link is ready, the number is long enough, and SMS is not sending. */
+/** Sharing-screen SMS SEND is enabled as soon as the number is long enough and SMS is not already queued or sending. */
 export function guestSmsShareSendDisabled(input: {
   phone: string;
   smsSending: boolean;
-  sendLinkReady: boolean;
+  smsQueued?: boolean;
 }): boolean {
-  return input.smsSending || input.phone.length < 10 || !input.sendLinkReady;
+  return input.smsSending || !!input.smsQueued || input.phone.length < 10;
 }
 
-/** Sharing-screen email SEND is disabled until the link is ready, the address is valid, and email is not sending. */
+/** Sharing-screen email SEND is enabled as soon as the address is valid and email is not already queued or sending. */
 export function guestEmailShareSendDisabled(input: {
   email: string;
   emailSending: boolean;
-  sendLinkReady: boolean;
+  emailQueued?: boolean;
 }): boolean {
-  return input.emailSending || !isValidGuestEmail(input.email) || !input.sendLinkReady;
+  return input.emailSending || !!input.emailQueued || !isValidGuestEmail(input.email);
+}
+
+/** A guest link the QR code and share messages may use. Base64 and other non-https values are never shared. */
+export function isShareableHttpsUrl(url: string | null | undefined): url is string {
+  return !!url && url.startsWith('https://') && url.length < 500;
+}
+
+/** SMS and email need both a real https link and the saved image record. */
+export function shareSendReady(shareUrl: string | null | undefined, generatedImageId: string | null | undefined): boolean {
+  return isShareableHttpsUrl(shareUrl) && !!generatedImageId;
+}
+
+/** Queue the tap when the photo is on screen but the save has not produced a link and record yet. */
+export function shouldQueueShareSendUntilReady(input: {
+  shareUrl?: string | null;
+  generatedImageId?: string | null;
+}): boolean {
+  return !shareSendReady(input.shareUrl, input.generatedImageId);
+}
+
+/**
+ * Claim one send for this photo, channel, and destination. A second claim with
+ * the same key is refused so a tap and the queued-send effect cannot both fire.
+ */
+export function claimShareSend(started: Set<string>, key: string): boolean {
+  if (started.has(key)) return false;
+  started.add(key);
+  return true;
+}
+
+/** Retry is offered only after a save failed and no save is already running. */
+export function canRetryPhotoSave(input: { saveFailed: boolean; saveInFlight: boolean }): boolean {
+  return input.saveFailed && !input.saveInFlight;
 }
 
 /**
