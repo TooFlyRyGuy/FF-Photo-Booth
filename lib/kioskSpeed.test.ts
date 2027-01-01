@@ -89,8 +89,8 @@ test('auto-print waits for the saved record', () => {
 test('SMS and email buttons enable as soon as the input is valid, and queue until the save lands', () => {
   assert.match(kiosk, /disabled=\{regenerateInFlight \|\| smsBusy \|\| phoneNumber\.length < 10\}/);
   assert.match(kiosk, /disabled=\{regenerateInFlight \|\| emailBusy \|\| !isValidGuestEmail\(emailAddress\)\}/);
-  assert.match(kiosk, /queueShareSend\('sms'\)/);
-  assert.match(kiosk, /queueShareSend\('email'\)/);
+  assert.match(kiosk, /queueShareAfterAwait\(readShareQueue\(\), epochAtSend, 'sms'\)/);
+  assert.match(kiosk, /queueShareAfterAwait\(readShareQueue\(\), epochAtSend, 'email'\)/);
   assert.equal(kiosk.includes('if (!pageUrl || !imageId) return;'), false);
 });
 

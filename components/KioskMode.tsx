@@ -39,7 +39,11 @@ import {
   claimShareSend,
   shareSessionStillCurrent,
   queuedShareStillCurrent,
+  queuedShareMayFire,
   beginShareSession,
+  queueShareOnSession,
+  queueShareAfterAwait,
+  type ShareQueueState,
 } from '../lib/kioskSend';
 import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStationService';
 import { CARD_AI_ASPECT, buildCardPrompt, cardCreditCost, cardValuesFromAnswers, clampFieldAnswer, creditMultiplierForModes, getCardLayout, isCardPrompt } from '../lib/cardLayout';
@@ -1086,21 +1090,27 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setSmsSending(false);
     setEmailSending(false);
     if (!opts?.preserveQueued) {
-      setSmsQueued(false);
-      setEmailQueued(false);
       setQueuedSendReleased(false);
       queuedSendReleasedRef.current = false;
     }
     const nextQueue = beginShareSession({
       epoch: deliveryEpochRef.current - 1,
-      smsQueued: opts?.preserveQueued ? smsQueuedRef.current : false,
-      emailQueued: opts?.preserveQueued ? emailQueuedRef.current : false,
-      printQueued: opts?.preserveQueued ? printQueuedRef.current : false,
+      smsQueued: smsQueuedRef.current,
+      emailQueued: emailQueuedRef.current,
+      printQueued: printQueuedRef.current,
       queuedSendEpoch: queuedSendEpochRef.current,
       printQueuedEpoch: printQueuedEpochRef.current,
     }, { preserveQueued: opts?.preserveQueued === true });
+    smsQueuedRef.current = nextQueue.smsQueued;
+    emailQueuedRef.current = nextQueue.emailQueued;
+    printQueuedRef.current = nextQueue.printQueued;
     queuedSendEpochRef.current = nextQueue.queuedSendEpoch;
     printQueuedEpochRef.current = nextQueue.printQueuedEpoch;
+    setSmsQueued(nextQueue.smsQueued);
+    setEmailQueued(nextQueue.emailQueued);
+    setPrintQueued(nextQueue.printQueued);
+    setPrintFeedback('idle');
+    setPrintFeedbackText('');
     setSmsSent(false);
     setEmailSent(false);
     setWhatsappSent(false);
@@ -1108,10 +1118,6 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setEmailSentTo('');
     setShareUrl(null);
     setGeneratedImageId(null);
-    if (!opts?.preserveQueued || !nextQueue.printQueued) {
-      setPrintQueued(false);
-      printQueuedRef.current = false;
-    }
     setPhotoSaveFailed(false);
     photoSaveFailedRef.current = false;
     setPhotoSaveRetrying(false);
@@ -2869,15 +2875,28 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   };
 
   // --- SMS LOGIC ---
+  const readShareQueue = (): ShareQueueState => ({
+    epoch: deliveryEpochRef.current,
+    smsQueued: smsQueuedRef.current,
+    emailQueued: emailQueuedRef.current,
+    printQueued: printQueuedRef.current,
+    queuedSendEpoch: queuedSendEpochRef.current,
+    printQueuedEpoch: printQueuedEpochRef.current,
+  });
+
+  const writeShareQueue = (next: ShareQueueState) => {
+    smsQueuedRef.current = next.smsQueued;
+    emailQueuedRef.current = next.emailQueued;
+    printQueuedRef.current = next.printQueued;
+    queuedSendEpochRef.current = next.queuedSendEpoch;
+    printQueuedEpochRef.current = next.printQueuedEpoch;
+    setSmsQueued(next.smsQueued);
+    setEmailQueued(next.emailQueued);
+    setPrintQueued(next.printQueued);
+  };
+
   const queueShareSend = (channel: 'sms' | 'email') => {
-    queuedSendEpochRef.current = deliveryEpochRef.current;
-    if (channel === 'sms') {
-      smsQueuedRef.current = true;
-      setSmsQueued(true);
-    } else {
-      emailQueuedRef.current = true;
-      setEmailQueued(true);
-    }
+    writeShareQueue(queueShareOnSession(readShareQueue(), channel));
     beginSending(channel);
     setErrorMsg('');
   };
@@ -2897,7 +2916,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       if (shouldDeferPhotoSave(event.allowGuestRegenerate) && !saved && !photoSaveInFlightRef.current) {
         markPhotoSaveFailed();
       }
-      queueShareSend('sms');
+      const next = queueShareAfterAwait(readShareQueue(), epochAtSend, 'sms');
+      if (!next.smsQueued) return;
+      writeShareQueue(next);
+      beginSending('sms');
+      setErrorMsg('');
       return;
     }
 
@@ -2961,7 +2984,11 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       if (shouldDeferPhotoSave(event.allowGuestRegenerate) && !saved && !photoSaveInFlightRef.current) {
         markPhotoSaveFailed();
       }
-      queueShareSend('email');
+      const next = queueShareAfterAwait(readShareQueue(), epochAtSend, 'email');
+      if (!next.emailQueued) return;
+      writeShareQueue(next);
+      beginSending('email');
+      setErrorMsg('');
       return;
     }
 
@@ -3621,7 +3648,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       return;
     }
     const id = generatedImageIdRef.current || generatedImageId;
-    if (!id) return;
+    if (!queuedShareMayFire({
+      queued: printQueued,
+      queuedEpoch: printQueuedEpochRef.current,
+      currentEpoch: deliveryEpochRef.current,
+      ready: !!id,
+    })) return;
     if (copiesSentRef.current > 0) {
       printQueuedRef.current = false;
       printQueuedEpochRef.current = null;
@@ -3748,7 +3780,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setEmailSending(false);
       return;
     }
-    if (!shareSendReady(pageUrl, imageId) || !pageUrl || !imageId) return;
+    if (!queuedShareMayFire({
+      queued: smsQueued || emailQueued,
+      queuedEpoch: queuedSendEpochRef.current,
+      currentEpoch: deliveryEpochRef.current,
+      ready: shareSendReady(pageUrl, imageId) && !!pageUrl && !!imageId,
+    })) return;
     if (view !== 'processing' && view !== 'result') return;
     if (shouldHoldQueuedSendForApproval(event.allowGuestRegenerate) && !queuedSendReleased) return;
 
@@ -3840,15 +3877,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           autoSendStartedRef.current.delete(`${imageId}:sms:${destination}`);
           failures.push(t('kiosk.smsFailed'));
           if (shouldHoldQueuedSendForApproval(event.allowGuestRegenerate)) {
-            queuedSendEpochRef.current = deliveryEpochRef.current;
-            setSmsQueued(true);
+            writeShareQueue(queueShareOnSession(readShareQueue(), 'sms'));
           }
         } else {
           autoSendStartedRef.current.delete(`${imageId}:email:${destination}`);
           failures.push(t('kiosk.emailFailed'));
           if (shouldHoldQueuedSendForApproval(event.allowGuestRegenerate)) {
-            queuedSendEpochRef.current = deliveryEpochRef.current;
-            setEmailQueued(true);
+            writeShareQueue(queueShareOnSession(readShareQueue(), 'email'));
           }
         }
       }
@@ -3914,9 +3949,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       // Save is still running: keep the tap and print once the record exists.
       if (!photoSaveFailedRef.current) {
         pendingPrintCopiesRef.current = copies;
-        printQueuedRef.current = true;
-        printQueuedEpochRef.current = epochAtPrint;
-        setPrintQueued(true);
+        const next = queueShareAfterAwait(readShareQueue(), epochAtPrint, 'print');
+        if (!next.printQueued) return;
+        writeShareQueue(next);
         setPrintFeedback('sending');
         setPrintFeedbackText('');
         return;
@@ -5372,8 +5407,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                         composing: e.nativeEvent.isComposing,
                       })) return;
                       e.preventDefault();
-                      queuedSendEpochRef.current = deliveryEpochRef.current;
-                      setSmsQueued(true);
+                      writeShareQueue(queueShareOnSession(readShareQueue(), 'sms'));
                     }}
                     placeholder="(555) 123-4567"
                     aria-label={t('kiosk.sms')}
@@ -5387,7 +5421,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   />
                   <button
                     type="button"
-                    onClick={() => { queuedSendEpochRef.current = deliveryEpochRef.current; setSmsQueued(true); }}
+                    onClick={() => { writeShareQueue(queueShareOnSession(readShareQueue(), 'sms')); }}
                     disabled={smsQueued || smsSending || phoneNumber.length < 10}
                     aria-label={t('kiosk.sendSms')}
                     className="shrink-0 bg-slate-900 text-white font-bold text-sm px-4 py-3 rounded-xl hover:bg-slate-800 active:bg-slate-800 transition-colors flex items-center justify-center gap-2 disabled:opacity-50 min-h-[44px]"
@@ -5419,8 +5453,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                         composing: e.nativeEvent.isComposing,
                       })) return;
                       e.preventDefault();
-                      queuedSendEpochRef.current = deliveryEpochRef.current;
-                      setEmailQueued(true);
+                      writeShareQueue(queueShareOnSession(readShareQueue(), 'email'));
                     }}
                     placeholder="your@email.com"
                     aria-label={t('kiosk.email')}
@@ -5436,7 +5469,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   />
                   <button
                     type="button"
-                    onClick={() => { queuedSendEpochRef.current = deliveryEpochRef.current; setEmailQueued(true); }}
+                    onClick={() => { writeShareQueue(queueShareOnSession(readShareQueue(), 'email')); }}
                     disabled={emailQueued || emailSending || !isValidGuestEmail(emailAddress)}
                     aria-label={t('kiosk.sendViaEmail')}
                     className="shrink-0 bg-blue-600 text-white font-bold text-sm px-4 py-3 rounded-xl hover:bg-blue-700 active:bg-blue-700 transition-colors flex items-center justify-center gap-2 disabled:opacity-50 min-h-[44px]"

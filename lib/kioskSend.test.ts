@@ -83,8 +83,8 @@ test('sharing and processing send buttons each trigger only their own channel', 
   assert.doesNotMatch(emailButton, /smsSending/);
   assert.doesNotMatch(emailButton, /isSending/);
 
-  const processingEmail = between(kiosk, 'onClick={() => { queuedSendEpochRef.current = deliveryEpochRef.current; setEmailQueued(true); }}', "t('kiosk.invalidEmail')");
-  assert.match(kiosk, /onClick=\{\(\) => \{ queuedSendEpochRef\.current = deliveryEpochRef\.current; setEmailQueued\(true\); \}\}/);
+  const processingEmail = between(kiosk, "onClick={() => { writeShareQueue(queueShareOnSession(readShareQueue(), 'email')); }}", "t('kiosk.invalidEmail')");
+  assert.match(kiosk, /onClick=\{\(\) => \{ writeShareQueue\(queueShareOnSession\(readShareQueue\(\), 'email'\)\); \}\}/);
   assert.doesNotMatch(processingEmail, /setSmsQueued/);
   assert.doesNotMatch(processingEmail, /setSmsSending/);
   assert.doesNotMatch(processingEmail, /handleSendSms/);
@@ -205,14 +205,14 @@ test('every guest phone and email input submits SEND on Enter with the matching 
   assert.match(processingSms, /guestContactEnterShouldSend/);
   assert.match(processingSms, /guestSmsQueueSendDisabled\(\{ phone: phoneNumber, smsQueued, smsSending \}\)/);
   assert.match(processingSms, /e\.preventDefault\(\)/);
-  assert.match(processingSms, /setSmsQueued\(true\)/);
+  assert.match(processingSms, /queueShareOnSession\(readShareQueue\(\), 'sms'\)/);
 
   const processingEmail = between(kiosk, 'onChange={(e) => { setEmailAddress(e.target.value); setEmailQueued(false); markQueueActivity(); }}', 'placeholder="your@email.com"');
   assert.match(processingEmail, /onKeyDown=/);
   assert.match(processingEmail, /guestContactEnterShouldSend/);
   assert.match(processingEmail, /guestEmailQueueSendDisabled\(\{ email: emailAddress, emailQueued, emailSending \}\)/);
   assert.match(processingEmail, /e\.preventDefault\(\)/);
-  assert.match(processingEmail, /setEmailQueued\(true\)/);
+  assert.match(processingEmail, /queueShareOnSession\(readShareQueue\(\), 'email'\)/);
 
   const sharingSms = between(kiosk, 'onChange={(e) => { setPhoneNumber(e.target.value); bumpShareActivity(); }}', 'placeholder="(555) 123-4567"');
   assert.match(sharingSms, /onKeyDown=/);

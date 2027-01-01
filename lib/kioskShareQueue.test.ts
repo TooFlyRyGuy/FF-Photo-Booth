@@ -45,10 +45,10 @@ test('an early SMS or email tap is allowed before the link exists, and queues un
   const sms = kiosk.slice(kiosk.indexOf('const handleSendSms = async () => {'), kiosk.indexOf('const handleSendWhatsApp'));
   const email = kiosk.slice(kiosk.indexOf('const handleSendEmail = async () => {'), kiosk.indexOf('const resetKiosk'));
   assert.match(sms, /shouldQueueShareSendUntilReady/);
-  assert.match(sms, /queueShareSend\('sms'\)/);
+  assert.match(sms, /queueShareAfterAwait\(readShareQueue\(\), epochAtSend, 'sms'\)/);
   assert.equal(sms.includes('if (!pageUrl || !imageId) return;'), false);
   assert.match(email, /shouldQueueShareSendUntilReady/);
-  assert.match(email, /queueShareSend\('email'\)/);
+  assert.match(email, /queueShareAfterAwait\(readShareQueue\(\), epochAtSend, 'email'\)/);
   assert.equal(email.includes('if (!pageUrl || !imageId) return;'), false);
   assert.match(kiosk, /const smsAvailable = event\.smsEnabled !== false;/);
   assert.match(kiosk, /const qrAvailable = event\.qrSharingEnabled !== false;/);
@@ -130,8 +130,37 @@ test('a regenerate with a preserved queue still sends once on the new photo', as
   assert.equal(sends, 1);
   assert.equal(session.smsQueued, false);
   assert.equal(session.emailQueued, true);
-  assert.match(kiosk, /beginShareSession\(/);
-  assert.match(kiosk, /preserveQueued: opts\?\.preserveQueued === true/);
+});
+
+test('a regenerate with a queued print clears it, and the countdown is not held', () => {
+  let session = queueShareOnSession(freshSession(), 'print');
+  assert.equal(session.printQueued, true);
+  assert.equal(sharingCountdownShouldTick({
+    view: 'result',
+    sharingScreenTimeout: 30,
+    shareUrl: 'https://example.com/p',
+    printQueued: session.printQueued,
+  }), false);
+
+  session = beginShareSession(session, { preserveQueued: true });
+  assert.equal(session.printQueued, false);
+  assert.equal(session.printQueuedEpoch, null);
+  assert.equal(sharingSendHoldActive({ printQueued: session.printQueued }), false);
+  assert.equal(sharingCountdownShouldTick({
+    view: 'result',
+    sharingScreenTimeout: 30,
+    shareUrl: 'https://example.com/p',
+    printQueued: session.printQueued,
+  }), true);
+
+  // A queue left over from an older epoch is not rebound onto the new photo.
+  const stale = beginShareSession({
+    ...freshSession(),
+    smsQueued: true,
+    queuedSendEpoch: 0,
+  }, { preserveQueued: true });
+  assert.equal(stale.smsQueued, false);
+  assert.equal(stale.queuedSendEpoch, null);
 });
 
 test('Start Over during a pending commit does not re-queue the send or print', async () => {

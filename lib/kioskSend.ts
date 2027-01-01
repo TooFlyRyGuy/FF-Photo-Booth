@@ -126,21 +126,26 @@ export type ShareQueueState = {
 };
 
 /**
- * Start a new kiosk session. Guest Regenerate keeps a held SMS, email, or print
- * and moves that queue onto the new epoch. Start Over drops the queue.
+ * Start a new kiosk session. Guest Regenerate keeps a held SMS or email only
+ * when that queue belongs to the session being left, and moves it onto the new
+ * epoch. A queued print is always cleared. Start Over drops every queue.
  */
 export function beginShareSession(
   state: ShareQueueState,
   opts?: { preserveQueued?: boolean },
 ): ShareQueueState {
-  const epoch = state.epoch + 1;
+  const previousEpoch = state.epoch;
+  const epoch = previousEpoch + 1;
   if (opts?.preserveQueued) {
-    const keepSend = state.smsQueued || state.emailQueued;
+    const keepSend = (state.smsQueued || state.emailQueued)
+      && queuedShareStillCurrent(state.queuedSendEpoch, previousEpoch);
     return {
-      ...state,
       epoch,
+      smsQueued: keepSend ? state.smsQueued : false,
+      emailQueued: keepSend ? state.emailQueued : false,
+      printQueued: false,
       queuedSendEpoch: keepSend ? epoch : null,
-      printQueuedEpoch: state.printQueued ? epoch : null,
+      printQueuedEpoch: null,
     };
   }
   return {
