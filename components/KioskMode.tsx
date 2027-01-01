@@ -43,6 +43,8 @@ import {
   beginShareSession,
   queueShareOnSession,
   queueShareAfterAwait,
+  sendAnotherClearsContact,
+  sendAnotherFocusChannel,
   type ShareQueueState,
 } from '../lib/kioskSend';
 import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStationService';
@@ -460,6 +462,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const emailQueuedRef = useRef(false);
   const phoneNumberRef = useRef('');
   const emailAddressRef = useRef('');
+  const sharePhoneInputRef = useRef<HTMLInputElement | null>(null);
+  const shareEmailInputRef = useRef<HTMLInputElement | null>(null);
+  const sendAnotherFocusRef = useRef<'sms' | 'email' | null>(null);
   const queueInputFocusedRef = useRef(false);
   const queueActivityAtRef = useRef(0);
   const [queueInputFocused, setQueueInputFocused] = useState(false);
@@ -3311,6 +3316,28 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   };
 
   const returnToSharing = () => {
+    // Keep a queued destination: the queued-send effect still reads the typed
+    // phone or email. In-flight sends already captured theirs, so clearing is safe.
+    if (sendAnotherClearsContact({ queued: smsQueuedRef.current })) {
+      phoneNumberRef.current = '';
+      setPhoneNumber('');
+    }
+    if (sendAnotherClearsContact({ queued: emailQueuedRef.current })) {
+      emailAddressRef.current = '';
+      setEmailAddress('');
+    }
+    setSmsSent(false);
+    setEmailSent(false);
+    setWhatsappSent(false);
+    setSmsSentTo('');
+    setEmailSentTo('');
+    setErrorMsg('');
+    sendAnotherFocusRef.current = sendAnotherFocusChannel({
+      smsSent,
+      emailSent,
+      smsAvailable: event.smsEnabled !== false,
+      emailAvailable: !!event.emailEnabled,
+    });
     setDeliveryCountdown(sharingTimeout);
     setView('result');
   };
@@ -3825,6 +3852,18 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   // Close any open share sheet when the screen changes (send finished, Send to Another, reset).
   useEffect(() => {
     setActiveSheet(null);
+  }, [view]);
+
+  // After Send to Another, put the cursor in the emptied phone or email field when it is on screen.
+  useEffect(() => {
+    if (view !== 'result') return;
+    const channel = sendAnotherFocusRef.current;
+    if (!channel) return;
+    sendAnotherFocusRef.current = null;
+    const input = channel === 'email' ? shareEmailInputRef.current : sharePhoneInputRef.current;
+    if (!input) return;
+    input.focus();
+    setShareInputFocused(true);
   }, [view]);
 
   // Preload prompt images for faster display
@@ -5731,6 +5770,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           <Smartphone size={14} /> {t('kiosk.sms')}
         </label>
         <input
+            ref={sharePhoneInputRef}
             type="tel"
             inputMode="numeric"
             pattern="[0-9]*"
@@ -5804,6 +5844,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           <Mail size={14} /> {t('kiosk.email')}
         </label>
         <input
+            ref={shareEmailInputRef}
             type="email"
             inputMode="email"
             autoComplete="email"

@@ -8,6 +8,8 @@ import {
   guestSmsQueueSendDisabled,
   guestSmsShareSendDisabled,
   queuedSendChannels,
+  sendAnotherClearsContact,
+  sendAnotherFocusChannel,
   sentDeliveryMessageKey,
 } from './kioskSend.ts';
 
@@ -236,4 +238,61 @@ test('every guest phone and email input submits SEND on Enter with the matching 
     assert.match(attrs, /pattern="\[0-9\]\*"/);
   });
   assert.equal(kiosk.split('type="email"').length - 1, 2);
+});
+
+test('Send to Another clears a finished contact and leaves a queued destination alone', () => {
+  assert.equal(sendAnotherClearsContact({ queued: false }), true);
+  assert.equal(sendAnotherClearsContact({ queued: true }), false);
+  assert.equal(sendAnotherFocusChannel({
+    smsSent: true,
+    emailSent: false,
+    smsAvailable: true,
+    emailAvailable: true,
+  }), 'sms');
+  assert.equal(sendAnotherFocusChannel({
+    smsSent: false,
+    emailSent: true,
+    smsAvailable: true,
+    emailAvailable: true,
+  }), 'email');
+  assert.equal(sendAnotherFocusChannel({
+    smsSent: true,
+    emailSent: true,
+    smsAvailable: true,
+    emailAvailable: true,
+  }), 'sms');
+  assert.equal(sendAnotherFocusChannel({
+    smsSent: false,
+    emailSent: false,
+    smsAvailable: false,
+    emailAvailable: true,
+  }), 'email');
+});
+
+test('Send to Another resets the share fields without touching queued-send or epoch state', () => {
+  const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
+  const start = kiosk.indexOf('const returnToSharing = () => {');
+  assert.ok(start >= 0, 'returnToSharing exists');
+  const body = kiosk.slice(start, kiosk.indexOf('\n  };', start));
+  assert.match(body, /sendAnotherClearsContact\(\{ queued: smsQueuedRef\.current \}\)/);
+  assert.match(body, /sendAnotherClearsContact\(\{ queued: emailQueuedRef\.current \}\)/);
+  assert.match(body, /setPhoneNumber\(''\)/);
+  assert.match(body, /setEmailAddress\(''\)/);
+  assert.match(body, /setSmsSent\(false\)/);
+  assert.match(body, /setEmailSent\(false\)/);
+  assert.match(body, /setSmsSentTo\(''\)/);
+  assert.match(body, /setEmailSentTo\(''\)/);
+  assert.match(body, /setErrorMsg\(''\)/);
+  assert.match(body, /setView\('result'\)/);
+  assert.doesNotMatch(body, /clearSendFlags/);
+  assert.doesNotMatch(body, /deliveryEpochRef/);
+  assert.doesNotMatch(body, /setSmsQueued/);
+  assert.doesNotMatch(body, /setEmailQueued/);
+  assert.doesNotMatch(body, /smsQueuedRef\.current = false/);
+  assert.doesNotMatch(body, /emailQueuedRef\.current = false/);
+  assert.doesNotMatch(body, /smsInFlightRef/);
+  assert.doesNotMatch(body, /emailInFlightRef/);
+  assert.equal(kiosk.split('onClick={returnToSharing}').length - 1, 2);
+  assert.match(kiosk, /ref=\{sharePhoneInputRef\}/);
+  assert.match(kiosk, /ref=\{shareEmailInputRef\}/);
 });

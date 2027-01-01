@@ -102,7 +102,7 @@ test('kiosk shows the countdown on sharing and Sent layouts and resets it at the
   const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
   assert.match(kiosk, /showSharingCountdown\(\{ view, sharingScreenTimeout: event\.sharingScreenTimeout \}\)/);
   assert.match(kiosk, /setDeliveryCountdown\(sharingTimeout\);\s*setView\('result'\)/s);
-  assert.match(kiosk, /const returnToSharing = \(\) => \{\s*setDeliveryCountdown\(sharingTimeout\);\s*setView\('result'\);\s*\}/s);
+  assert.match(kiosk, /const returnToSharing = \(\) => \{[\s\S]*setDeliveryCountdown\(sharingTimeout\);\s*setView\('result'\);/);
   assert.match(kiosk, /onClick=\{returnToSharing\}/);
   // Desktop sharing (result) layout includes the countdown next to Skip & Start Over.
   const desktopResult = kiosk.indexOf("t('kiosk.downloadNowOrSent')");
