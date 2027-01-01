@@ -59,6 +59,13 @@ describe('kiosk Full Screen button visibility', () => {
     assert.equal(shouldShowKioskFullscreenButton({ isFullscreen: true, guestTheme: both }), false);
     assert.equal(shouldShowKioskFullscreenButton({ isFullscreen: true, fullscreenEnabled: true, guestTheme: theme }), false);
   });
+
+  it('hides Full Screen and Exit Full Screen when already running as a Home Screen web app', () => {
+    const theme = setShowFullscreenExitButton(null, true);
+    assert.equal(shouldShowKioskFullscreenButton({ isFullscreen: false, alreadyImmersiveDisplay: true }), false);
+    assert.equal(shouldShowKioskFullscreenButton({ isFullscreen: true, guestTheme: theme, alreadyImmersiveDisplay: true }), false);
+    assert.equal(shouldShowKioskFullscreenButton({ isFullscreen: false, alreadyImmersiveDisplay: false }), true);
+  });
 });
 
 describe('showFullscreenExitButton persistence inside guest_theme', () => {

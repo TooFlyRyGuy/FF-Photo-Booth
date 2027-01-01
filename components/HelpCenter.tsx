@@ -72,6 +72,7 @@ const ARTICLES: Article[] = [
         content: [
           'From your Events list, click "Launch Kiosk" next to your event',
           'Alternatively, open a browser and go to your app URL with ?kiosk=YOUR_PASSCODE',
+          'On iPad, add that exact kiosk URL to the Home Screen from Safari so the booth opens without browser bars',
           'Hand the device to your guests or mount it at your booth',
           'Guests can now take photos and receive AI-generated images',
         ],
@@ -174,6 +175,7 @@ const ARTICLES: Article[] = [
           'Option A: From your Events list, click the "Launch Kiosk" button',
           'Option B: Open a browser and navigate to your app URL followed by ?kiosk=YOUR_PASSCODE (e.g., https://yourapp.com?kiosk=WEDDING24)',
           'Option C: From the landing page, enter your event code in the "Launch Kiosk Mode" box',
+          'On iPad: delete the old Home Screen icon, open the exact kiosk URL in Safari, then Share > Add to Home Screen. If iPadOS shows Open as Web App, leave it on. iPadOS only reads the web-app settings when the icon is added.',
         ],
         type: 'steps',
       },
