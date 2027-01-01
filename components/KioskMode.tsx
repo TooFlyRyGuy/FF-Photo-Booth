@@ -39,6 +39,7 @@ import {
   claimShareSend,
   shareSessionStillCurrent,
   queuedShareStillCurrent,
+  beginShareSession,
 } from '../lib/kioskSend';
 import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStationService';
 import { CARD_AI_ASPECT, buildCardPrompt, cardCreditCost, cardValuesFromAnswers, clampFieldAnswer, creditMultiplierForModes, getCardLayout, isCardPrompt } from '../lib/cardLayout';
@@ -1090,6 +1091,16 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setQueuedSendReleased(false);
       queuedSendReleasedRef.current = false;
     }
+    const nextQueue = beginShareSession({
+      epoch: deliveryEpochRef.current - 1,
+      smsQueued: opts?.preserveQueued ? smsQueuedRef.current : false,
+      emailQueued: opts?.preserveQueued ? emailQueuedRef.current : false,
+      printQueued: opts?.preserveQueued ? printQueuedRef.current : false,
+      queuedSendEpoch: queuedSendEpochRef.current,
+      printQueuedEpoch: printQueuedEpochRef.current,
+    }, { preserveQueued: opts?.preserveQueued === true });
+    queuedSendEpochRef.current = nextQueue.queuedSendEpoch;
+    printQueuedEpochRef.current = nextQueue.printQueuedEpoch;
     setSmsSent(false);
     setEmailSent(false);
     setWhatsappSent(false);
@@ -1097,10 +1108,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setEmailSentTo('');
     setShareUrl(null);
     setGeneratedImageId(null);
-    setPrintQueued(false);
-    printQueuedRef.current = false;
-    queuedSendEpochRef.current = null;
-    printQueuedEpochRef.current = null;
+    if (!opts?.preserveQueued || !nextQueue.printQueued) {
+      setPrintQueued(false);
+      printQueuedRef.current = false;
+    }
     setPhotoSaveFailed(false);
     photoSaveFailedRef.current = false;
     setPhotoSaveRetrying(false);

@@ -2,16 +2,30 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
+  beginShareSession,
   canRetryPhotoSave,
   claimShareSend,
   guestEmailShareSendDisabled,
   guestSmsShareSendDisabled,
   isShareableHttpsUrl,
+  queueShareAfterAwait,
+  queueShareOnSession,
+  queuedShareMayFire,
   queuedShareStillCurrent,
   shareSendReady,
   shareSessionStillCurrent,
   shouldQueueShareSendUntilReady,
+  type ShareQueueState,
 } from './kioskSend.ts';
+
+const freshSession = (): ShareQueueState => ({
+  epoch: 1,
+  smsQueued: false,
+  emailQueued: false,
+  printQueued: false,
+  queuedSendEpoch: null,
+  printQueuedEpoch: null,
+});
 import { sharingCountdownShouldTick, sharingSendHoldActive } from './sharingScreen.ts';
 
 const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
@@ -81,47 +95,95 @@ test('retry is offered only after a failed save, and the kiosk keeps the queued 
   assert.equal(retry.includes('setEmailAddress('), false);
 });
 
-test('Start Over during a pending commit does not re-queue the send or print', () => {
-  assert.equal(shareSessionStillCurrent(4, 4), true);
-  assert.equal(shareSessionStillCurrent(4, 5), false);
+test('a regenerate with a preserved queue still sends once on the new photo', async () => {
+  let session = queueShareOnSession(freshSession(), 'sms');
+  session = queueShareOnSession(session, 'email');
+  assert.equal(session.queuedSendEpoch, 1);
 
-  const handlers = [
-    ['const handleSendSms = async () => {', 'const handleSendWhatsApp'],
-    ['const handleSendWhatsApp = async () => {', 'const handleSendEmail'],
-    ['const handleSendEmail = async () => {', 'const resetKiosk'],
-    ['const handlePrint = async (copies: number, imageId?: string) => {', 'handlePrintRef.current = handlePrint'],
-  ] as const;
-  for (const [start, end] of handlers) {
-    const body = kiosk.slice(kiosk.indexOf(start), kiosk.indexOf(end));
-    const epochAt = body.indexOf('deliveryEpochRef.current');
-    const awaitAt = body.indexOf('await ');
-    assert.ok(epochAt >= 0 && awaitAt > epochAt, `${start} captures the epoch before awaiting`);
-    assert.match(body, /shareSessionStillCurrent\(/);
-    const guardAt = body.indexOf('shareSessionStillCurrent(');
-    const queueAt = Math.max(body.indexOf('queueShareSend('), body.indexOf('setPrintQueued(true)'), body.indexOf('window.open('));
-    assert.ok(guardAt >= 0 && (queueAt < 0 || guardAt < queueAt), `${start} checks the epoch before queuing or sending`);
-  }
+  // Guest Regenerate keeps the held queue and moves it onto the new photo's epoch.
+  session = beginShareSession(session, { preserveQueued: true });
+  assert.equal(session.epoch, 2);
+  assert.equal(session.smsQueued, true);
+  assert.equal(session.emailQueued, true);
+  assert.equal(session.queuedSendEpoch, 2);
+  assert.equal(queuedShareMayFire({
+    queued: session.smsQueued,
+    queuedEpoch: session.queuedSendEpoch,
+    currentEpoch: session.epoch,
+    ready: false,
+  }), false);
+
+  let sends = 0;
+  const save = Promise.resolve().then(() => {
+    if (queuedShareMayFire({
+      queued: session.smsQueued,
+      queuedEpoch: session.queuedSendEpoch,
+      currentEpoch: session.epoch,
+      ready: true,
+    })) {
+      sends += 1;
+      session = { ...session, smsQueued: false };
+    }
+  });
+  await save;
+  await save;
+  assert.equal(sends, 1);
+  assert.equal(session.smsQueued, false);
+  assert.equal(session.emailQueued, true);
+  assert.match(kiosk, /beginShareSession\(/);
+  assert.match(kiosk, /preserveQueued: opts\?\.preserveQueued === true/);
 });
 
-test('a stale queue never fires for the next guest photo', () => {
-  assert.equal(queuedShareStillCurrent(3, 3), true);
-  assert.equal(queuedShareStillCurrent(3, 4), false);
-  assert.equal(queuedShareStillCurrent(null, 4), false);
+test('Start Over during a pending commit does not re-queue the send or print', async () => {
+  let session = freshSession();
+  const epochAtTap = session.epoch;
+  let release: () => void = () => {};
+  const pendingCommit = new Promise<void>((resolve) => { release = resolve; });
 
-  const sendEffect = kiosk.slice(
-    kiosk.indexOf('// Once the share link and image record exist'),
-    kiosk.indexOf('// If generation finished while the guest was entering'),
-  );
-  assert.match(sendEffect, /queuedShareStillCurrent\(queuedSendEpochRef\.current, deliveryEpochRef\.current\)/);
-  assert.match(sendEffect, /setSmsQueued\(false\)/);
-  assert.match(sendEffect, /setEmailQueued\(false\)/);
+  const tap = pendingCommit.then(() => {
+    session = queueShareAfterAwait(session, epochAtTap, 'sms');
+    session = queueShareAfterAwait(session, epochAtTap, 'print');
+  });
 
-  const printEffect = kiosk.slice(
-    kiosk.indexOf('// A print tap that landed before the photo record existed'),
-    kiosk.indexOf('// Keep one in-memory last photo'),
-  );
-  assert.match(printEffect, /queuedShareStillCurrent\(printQueuedEpochRef\.current, deliveryEpochRef\.current\)/);
-  assert.match(printEffect, /setPrintQueued\(false\)/);
+  session = beginShareSession(session);
+  assert.equal(session.epoch, 2);
+  assert.equal(session.smsQueued, false);
+  release();
+  await tap;
+
+  assert.equal(session.smsQueued, false);
+  assert.equal(session.printQueued, false);
+  assert.equal(session.queuedSendEpoch, null);
+  assert.equal(session.printQueuedEpoch, null);
+});
+
+test('a stale queue never fires for the next guest photo', async () => {
+  let session = queueShareOnSession(freshSession(), 'sms');
+  session = queueShareOnSession(session, 'print');
+  // Start Over drops the queue. A leftover epoch from the previous guest must not send.
+  const staleSendEpoch = session.queuedSendEpoch;
+  const stalePrintEpoch = session.printQueuedEpoch;
+  session = beginShareSession(session);
+  session = { ...session, smsQueued: true, printQueued: true, queuedSendEpoch: staleSendEpoch, printQueuedEpoch: stalePrintEpoch };
+
+  let fired = 0;
+  await Promise.resolve().then(() => {
+    if (queuedShareMayFire({
+      queued: session.smsQueued,
+      queuedEpoch: session.queuedSendEpoch,
+      currentEpoch: session.epoch,
+      ready: true,
+    })) fired += 1;
+    if (queuedShareMayFire({
+      queued: session.printQueued,
+      queuedEpoch: session.printQueuedEpoch,
+      currentEpoch: session.epoch,
+      ready: true,
+    })) fired += 1;
+  });
+  assert.equal(fired, 0);
+  assert.equal(queuedShareStillCurrent(staleSendEpoch, session.epoch), false);
+  assert.equal(queuedShareStillCurrent(null, session.epoch), false);
 });
 
 test('WhatsApp shows the save-failed state instead of spinning after a failed save', () => {

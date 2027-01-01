@@ -116,6 +116,82 @@ export function queuedShareStillCurrent(queuedEpoch: number | null, currentEpoch
   return queuedEpoch !== null && queuedEpoch === currentEpoch;
 }
 
+export type ShareQueueState = {
+  epoch: number;
+  smsQueued: boolean;
+  emailQueued: boolean;
+  printQueued: boolean;
+  queuedSendEpoch: number | null;
+  printQueuedEpoch: number | null;
+};
+
+/**
+ * Start a new kiosk session. Guest Regenerate keeps a held SMS, email, or print
+ * and moves that queue onto the new epoch. Start Over drops the queue.
+ */
+export function beginShareSession(
+  state: ShareQueueState,
+  opts?: { preserveQueued?: boolean },
+): ShareQueueState {
+  const epoch = state.epoch + 1;
+  if (opts?.preserveQueued) {
+    const keepSend = state.smsQueued || state.emailQueued;
+    return {
+      ...state,
+      epoch,
+      queuedSendEpoch: keepSend ? epoch : null,
+      printQueuedEpoch: state.printQueued ? epoch : null,
+    };
+  }
+  return {
+    epoch,
+    smsQueued: false,
+    emailQueued: false,
+    printQueued: false,
+    queuedSendEpoch: null,
+    printQueuedEpoch: null,
+  };
+}
+
+/** Stamp a new queue onto the session that is on screen now. */
+export function queueShareOnSession(
+  state: ShareQueueState,
+  channel: 'sms' | 'email' | 'print',
+): ShareQueueState {
+  if (channel === 'print') {
+    return { ...state, printQueued: true, printQueuedEpoch: state.epoch };
+  }
+  return {
+    ...state,
+    smsQueued: channel === 'sms' ? true : state.smsQueued,
+    emailQueued: channel === 'email' ? true : state.emailQueued,
+    queuedSendEpoch: state.epoch,
+  };
+}
+
+/**
+ * After an awaited save, queue only if this is still the same session.
+ * Start Over during the await must not attach the old tap to the next guest.
+ */
+export function queueShareAfterAwait(
+  state: ShareQueueState,
+  epochAtAction: number,
+  channel: 'sms' | 'email' | 'print',
+): ShareQueueState {
+  if (!shareSessionStillCurrent(epochAtAction, state.epoch)) return state;
+  return queueShareOnSession(state, channel);
+}
+
+/** A queued entry fires only for the session that owns it, and only once the photo is ready. */
+export function queuedShareMayFire(input: {
+  queued: boolean;
+  queuedEpoch: number | null;
+  currentEpoch: number;
+  ready: boolean;
+}): boolean {
+  return input.queued && input.ready && queuedShareStillCurrent(input.queuedEpoch, input.currentEpoch);
+}
+
 /**
  * Enter in a guest phone or email field should run the same SEND action as the
  * matching button, but only when that button is enabled.
