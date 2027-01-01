@@ -519,7 +519,11 @@ export const shouldShowKioskFullscreenButton = (opts: {
   isFullscreen: boolean;
   fullscreenEnabled?: boolean | null;
   guestTheme?: GuestTheme | null;
+  alreadyImmersiveDisplay?: boolean | null;
 }): boolean => {
+  // Home Screen / installed fullscreen already fills the display. Don't offer a
+  // Full Screen or Exit Full Screen toggle there — iPadOS would show its own X.
+  if (opts.alreadyImmersiveDisplay === true) return false;
   if (opts.isFullscreen) {
     if (!readShowFullscreenExitButton(opts.guestTheme)) return false;
     return !(opts.fullscreenEnabled === true || readHideFullscreenButton(opts.guestTheme));

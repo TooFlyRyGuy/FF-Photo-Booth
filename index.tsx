@@ -1,6 +1,9 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { applyWebAppDisplayClass } from './lib/webAppDisplay';
+
+applyWebAppDisplayClass();
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {

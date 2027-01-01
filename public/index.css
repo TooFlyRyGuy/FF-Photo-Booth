@@ -1,0 +1,32 @@
+/* Linked from index.html. Browser layout stays unchanged; Home Screen safe areas apply only in web-app display modes. */
+:root {
+  --kiosk-safe-area-top: 0px;
+  --kiosk-safe-area-right: 0px;
+  --kiosk-safe-area-bottom: 0px;
+  --kiosk-safe-area-left: 0px;
+}
+
+html.ff-web-app {
+  /* Container padding already keeps kiosk chrome inside the safe area. */
+  background-color: #09090b;
+}
+
+html.ff-web-app body {
+  background-color: #09090b;
+}
+
+html.ff-web-app .kiosk-fullscreen-container {
+  position: relative;
+  box-sizing: border-box;
+  height: 100dvh;
+  max-height: 100dvh;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  overflow: hidden;
+  background-color: #09090b;
+}
+
+html.ff-web-app .kiosk-fullscreen-container [class*="h-[100dvh]"],
+html.ff-web-app .kiosk-fullscreen-container [class*="h-screen"] {
+  height: 100% !important;
+  max-height: 100%;
+}

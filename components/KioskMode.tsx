@@ -102,6 +102,7 @@ import {
   normalizeGuestTheme,
   shouldShowKioskFullscreenButton,
 } from '../lib/guestTheme';
+import { isStandaloneOrFullscreenDisplay, shouldRequestKioskFullscreen } from '../lib/webAppDisplay';
 import {
   REGULAR_PHOTO_FILE_LABEL,
   deferStartCreditCheck,
@@ -506,6 +507,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [aiExpandErrors, setAiExpandErrors] = useState<Record<string, boolean>>({});
 
   const requestFullscreen = useCallback(async () => {
+    // Home Screen web apps already have no browser bars. requestFullscreen on iPadOS
+    // adds the system X close button, which a kiosk cannot hide.
+    if (!shouldRequestKioskFullscreen(isStandaloneOrFullscreenDisplay())) return;
     try {
       const el = kioskContainerRef.current || document.documentElement;
       if (!document.fullscreenElement && el.requestFullscreen) {
@@ -3321,7 +3325,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           intentionalExitRef.current = false;
           return;
         }
-        requestFullscreen();
+        if (shouldRequestKioskFullscreen(isStandaloneOrFullscreenDisplay())) {
+          requestFullscreen();
+        }
       }
     };
     document.addEventListener('fullscreenchange', handleChange);
@@ -3335,7 +3341,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
   // Auto-enter fullscreen on mount when enabled
   useEffect(() => {
-    if (fullscreenEnabled) {
+    if (fullscreenEnabled && shouldRequestKioskFullscreen(isStandaloneOrFullscreenDisplay())) {
       requestFullscreen();
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4014,7 +4020,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
           {customTheme.showLastPhotoButton && !isCheckingCredits && canRestoreRecentPhoto(recentPhoto) && (
             <div
-              className="absolute bottom-4 right-4 md:bottom-10 md:right-10 z-50 pb-[env(safe-area-inset-bottom)]"
+              className="absolute bottom-4 right-4 md:bottom-10 md:right-10 z-50 pb-[var(--kiosk-safe-area-bottom)]"
               onClick={(e) => e.stopPropagation()}
             >
               <button
@@ -4034,7 +4040,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
           {customTheme.showLanguagePicker && eventLanguages.length > 1 && !event.hideLanguageSelector && (
             <div
-              className="absolute bottom-4 left-1/2 -translate-x-1/2 md:bottom-10 z-50 pb-[env(safe-area-inset-bottom)]"
+              className="absolute bottom-4 left-1/2 -translate-x-1/2 md:bottom-10 z-50 pb-[var(--kiosk-safe-area-bottom)]"
               onClick={(e) => e.stopPropagation()}
             >
               <div
@@ -4124,7 +4130,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         </div>
         {!isCheckingCredits && canRestoreRecentPhoto(recentPhoto) && (
           <div
-            className="absolute bottom-4 right-4 md:bottom-10 md:right-10 z-50 pb-[env(safe-area-inset-bottom)]"
+            className="absolute bottom-4 right-4 md:bottom-10 md:right-10 z-50 pb-[var(--kiosk-safe-area-bottom)]"
             onClick={(e) => e.stopPropagation()}
           >
             <button
@@ -4138,7 +4144,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         )}
         {eventLanguages.length > 1 && !event.hideLanguageSelector && (
           <div
-            className="absolute bottom-4 left-1/2 -translate-x-1/2 md:bottom-10 z-50 pb-[env(safe-area-inset-bottom)]"
+            className="absolute bottom-4 left-1/2 -translate-x-1/2 md:bottom-10 z-50 pb-[var(--kiosk-safe-area-bottom)]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-1.5 bg-white/80 backdrop-blur-sm rounded-full p-1 border border-slate-200 shadow-sm">
@@ -5589,10 +5595,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
               isTouch ? 'max-w-xl rounded-t-3xl border-t-2 px-5 md:px-8 pt-3' : 'max-w-md rounded-3xl border-2 p-6'
             }`}
             style={isTouch ? {
-              maxHeight: `calc(100dvh - ${keyboardInset}px - env(safe-area-inset-top) - 1rem)`,
-              paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom))',
-              paddingLeft: 'max(1.25rem, env(safe-area-inset-left))',
-              paddingRight: 'max(1.25rem, env(safe-area-inset-right))',
+              maxHeight: `calc(100dvh - ${keyboardInset}px - var(--kiosk-safe-area-top) - 1rem)`,
+              paddingBottom: 'calc(1.25rem + var(--kiosk-safe-area-bottom))',
+              paddingLeft: 'max(1.25rem, var(--kiosk-safe-area-left))',
+              paddingRight: 'max(1.25rem, var(--kiosk-safe-area-right))',
             } : { maxHeight: '90dvh' }}
           >
             {isTouch && <div className="mx-auto mb-3 h-1.5 w-12 rounded-full bg-slate-300" aria-hidden="true" />}
@@ -5742,9 +5748,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           } ${shortLandscape ? 'flex-row' : 'flex-col'}`}
           style={{
             ...(customTheme ? { ...customThemeVars, ...getGuestScreenBackgroundStyle(customTheme, false) } : {}),
-            paddingTop: 'env(safe-area-inset-top)',
-            paddingLeft: 'env(safe-area-inset-left)',
-            paddingRight: 'env(safe-area-inset-right)',
+            paddingTop: 'var(--kiosk-safe-area-top)',
+            paddingLeft: 'var(--kiosk-safe-area-left)',
+            paddingRight: 'var(--kiosk-safe-area-right)',
           }}
           onPointerDown={view === 'thank-you' ? undefined : bumpShareActivity}
           onKeyDown={view === 'thank-you' ? undefined : bumpShareActivity}
@@ -5795,7 +5801,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             className={`flex-shrink-0 bg-white border-slate-300 px-3 md:px-6 space-y-2 md:space-y-3 ${
               shortLandscape ? 'w-[300px] border-l-2 overflow-y-auto pt-3 flex flex-col justify-center' : 'border-t-2 pt-2 md:pt-4'
             }`}
-            style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))' }}
+            style={{ paddingBottom: 'calc(0.75rem + var(--kiosk-safe-area-bottom))' }}
           >
             {shortLandscape && view === 'delivery' && (
               <div className="text-center">
@@ -6049,6 +6055,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     isFullscreen: isFullscreen || (typeof document !== 'undefined' && !!(document.fullscreenElement || (document as any).webkitFullscreenElement)),
     fullscreenEnabled,
     guestTheme: event.guestTheme,
+    alreadyImmersiveDisplay: isStandaloneOrFullscreenDisplay(),
   });
 
   // Exit Kiosk, with the Full Screen toggle next to it (when shown).
