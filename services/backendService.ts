@@ -18,7 +18,7 @@ import {
   withoutColumn,
 } from '../lib/kioskPasscodeLookup';
 import { ensureSmugMugGalleryForEvent } from '../lib/smugmugAutoGallery';
-import { smsMessageOrDefault } from '../lib/smsMessage';
+import { smsMessageForNewEvent } from '../lib/smsMessage';
 import {
   aggregateDocumentedChartData,
   aggregateDocumentedEventAnalytics,
@@ -1342,9 +1342,10 @@ export const saveEvent = async (
       throw new Error(`Failed to update event: ${error.message}`);
     }
   } else {
-    // New events always store a template explicitly, so the old Postgres column default
-    // is never applied.
-    eventData.sms_message = smsMessageOrDefault(event.smsMessage);
+    // New events leave sms_message null when the template is blank or still a default,
+    // so twilio-send-sms applies the current fallback. Custom text is stored as written.
+    // Explicit null also avoids the old Postgres column default on insert.
+    eventData.sms_message = smsMessageForNewEvent(event.smsMessage);
     eventData.id = newEventId;
     eventData.user_id = userId;
     eventData.created_by = userId;
