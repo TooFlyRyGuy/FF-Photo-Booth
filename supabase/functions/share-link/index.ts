@@ -17,10 +17,11 @@ import { parseShareLinkCode, SHARE_LINK_CODE_PATTERN } from './parseCode.ts';
 const CODE_PATTERN = SHARE_LINK_CODE_PATTERN;
 const BUCKET = 'event-photos';
 const HOME_URL = 'https://funframephoto.com';
+// Hint is required because gallery_hidden_photos creates a second many-to-many path between event_photos and events.
 const PHOTO_SELECT_WITH_SEQ =
-  'storage_path, overlay_storage_path, retention_expires_at, purge_after, share_code, photo_seq, event_id, events(name)';
+  'storage_path, overlay_storage_path, retention_expires_at, purge_after, share_code, photo_seq, event_id, events!event_photos_event_id_fkey(name)';
 const PHOTO_SELECT_WITHOUT_SEQ =
-  'storage_path, overlay_storage_path, retention_expires_at, purge_after, share_code, event_id, events(name)';
+  'storage_path, overlay_storage_path, retention_expires_at, purge_after, share_code, event_id, events!event_photos_event_id_fkey(name)';
 
 const plain = (status: number, body: string, extra: Record<string, string> = {}) =>
   new Response(body, {
