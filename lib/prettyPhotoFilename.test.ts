@@ -50,7 +50,8 @@ test('share-link helper matches the kiosk helper and the function sets Content-D
   const shareLink = readFileSync(new URL('../supabase/functions/share-link/index.ts', import.meta.url), 'utf8');
   assert.match(shareLink, /buildPrettyPhotoFilename\(/);
   assert.match(shareLink, /photo_seq/);
-  assert.match(shareLink, /events\(name\)|event_name/);
+  assert.match(shareLink, /events!event_photos_event_id_fkey\(name\)/);
+  assert.equal(shareLink.includes('events(name)'), false);
   assert.match(shareLink, /Content-Disposition/);
   assert.match(shareLink, /dl.*=== '1' \? 'attachment' : 'inline'/);
   assert.equal(shareLink.includes('fun-frame-photo-${code}'), false);
