@@ -123,6 +123,43 @@ test('a walk-away Guest Regenerate hold lets the countdown run, sends once, then
   }), false);
 });
 
+test('Start Over during a timeout save does not touch the next guest queue or session', async () => {
+  for (const saveResult of [null, { shareUrl: 'https://photo.example/old', generatedImageId: 'old', photoRecordId: 'p-old' }] as const) {
+    let epoch = 1;
+    let release: (value: typeof saveResult) => void = () => {};
+    const pending = new Promise<typeof saveResult>((resolve) => { release = resolve; });
+    const nextGuest = queueShareOnSession({
+      epoch: 2,
+      smsQueued: false,
+      emailQueued: false,
+      printQueued: false,
+      queuedSendEpoch: null,
+      printQueuedEpoch: null,
+    }, 'sms');
+
+    const run = runDeferredTimeoutSave({
+      save: () => pending,
+      smsQueued: true,
+      emailQueued: false,
+      epochAtTimeout: 1,
+      currentEpoch: () => epoch,
+      sleep: async () => {},
+    });
+    epoch = 2;
+    release(saveResult);
+    const outcome = await run;
+
+    assert.equal(outcome.stale, true);
+    assert.equal(outcome.reset, false);
+    assert.equal(outcome.droppedHeldSend, false);
+    assert.equal(outcome.smsQueued, true);
+    assert.equal(nextGuest.smsQueued, true);
+    assert.equal(nextGuest.queuedSendEpoch, 2);
+    // The stale run must not clear an in-flight flag that now belongs to the new session.
+    assert.equal(outcome.timeoutSaveInFlight, true);
+  }
+});
+
 test('a failed Guest Regenerate timeout save clears the held queue and resets', async () => {
   let calls = 0;
   const outcome = await runDeferredTimeoutSave({

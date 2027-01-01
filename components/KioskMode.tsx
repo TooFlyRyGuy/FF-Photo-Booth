@@ -1540,15 +1540,17 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       return held.retry();
     }
     if (shouldDeferPhotoSave(event.allowGuestRegenerate)) {
+      const epochAtRetry = deliveryEpochRef.current;
       setPhotoSaveRetrying(true);
       setErrorMsg('');
       try {
         const saved = await commitPendingPhotoIfNeeded();
+        if (deliveryEpochRef.current !== epochAtRetry) return saved;
         if (saved?.shareUrl && saved.generatedImageId) markPhotoSaveReady();
         else markPhotoSaveFailed();
         return saved;
       } finally {
-        setPhotoSaveRetrying(false);
+        if (deliveryEpochRef.current === epochAtRetry) setPhotoSaveRetrying(false);
       }
     }
     return null;
@@ -2870,7 +2872,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   };
 
   const handleApproveAndSend = async () => {
+    const epochAtApprove = deliveryEpochRef.current;
     const saved = await commitPendingPhotoIfNeeded();
+    if (deliveryEpochRef.current !== epochAtApprove) return;
     if (shouldDeferPhotoSave(event.allowGuestRegenerate) && !saved && !(shareUrlRef.current && generatedImageIdRef.current)) {
       setErrorMsg(t('kiosk.photoSaveFailed'));
       return;
@@ -2954,8 +2958,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       autoSendStartedRef.current.delete(`${imageId}:sms:${phone}`);
       setErrorMsg(t('kiosk.smsFailed'));
     } finally {
-      smsInFlightRef.current = false;
-      if (deliveryEpochRef.current === epochAtSend) endSending('sms');
+      if (deliveryEpochRef.current === epochAtSend) {
+        smsInFlightRef.current = false;
+        endSending('sms');
+      }
     }
   };
 
@@ -3023,8 +3029,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       autoSendStartedRef.current.delete(`${imageId}:email:${email}`);
       setErrorMsg(t('kiosk.emailFailed'));
     } finally {
-      emailInFlightRef.current = false;
-      if (deliveryEpochRef.current === epochAtSend) endSending('email');
+      if (deliveryEpochRef.current === epochAtSend) {
+        emailInFlightRef.current = false;
+        endSending('email');
+      }
     }
   };
 
@@ -3182,13 +3190,17 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     ) {
       if (timeoutSaveInFlightRef.current) return;
       timeoutSaveInFlightRef.current = true;
+      const epochAtTimeout = deliveryEpochRef.current;
       void (async () => {
         try {
           const outcome = await runDeferredTimeoutSave({
             save: () => commitPendingPhotoIfNeeded(),
             smsQueued: smsQueuedRef.current,
             emailQueued: emailQueuedRef.current,
+            epochAtTimeout,
+            currentEpoch: () => deliveryEpochRef.current,
           });
+          if (outcome.stale || deliveryEpochRef.current !== epochAtTimeout) return;
           if (outcome.saved) {
             maybeAutoPrintAfterCommit(outcome.saved);
             continueTimeout();
@@ -3208,7 +3220,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           }
           finishSharingScreenTimeout();
         } finally {
-          timeoutSaveInFlightRef.current = false;
+          if (deliveryEpochRef.current === epochAtTimeout) {
+            timeoutSaveInFlightRef.current = false;
+          }
         }
       })();
       return;
@@ -3906,9 +3920,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         return { channel: job.channel, destination: job.destination, ok: false };
       }
     })).then((results) => {
+      if (deliveryEpochRef.current !== epochAtSend) return;
       if (jobs.some((job) => job.channel === 'sms')) smsInFlightRef.current = false;
       if (jobs.some((job) => job.channel === 'email')) emailInFlightRef.current = false;
-      if (deliveryEpochRef.current !== epochAtSend) return;
 
       jobs.forEach((job) => endSending(job.channel));
 
@@ -4051,6 +4065,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       cut: cutForPaperSize(settings.printPaperSize),
       copies: decision.copies,
     });
+    if (deliveryEpochRef.current !== epochAtPrint) return;
     if (result.ok) {
       copiesSentRef.current += decision.copies;
       setCopiesSent(copiesSentRef.current);
@@ -5765,13 +5780,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
     const handleShowQrCode = async () => {
       if (qrSaving) return;
+      const epochAtQr = deliveryEpochRef.current;
       setQrSaving(true);
       try {
         const saved = await commitPendingPhotoIfNeeded();
+        if (deliveryEpochRef.current !== epochAtQr) return;
         maybeAutoPrintAfterCommit(saved);
         if (saved?.shareUrl || shareUrlRef.current) setQrOpened(true);
       } finally {
-        setQrSaving(false);
+        if (deliveryEpochRef.current === epochAtQr) setQrSaving(false);
       }
     };
 

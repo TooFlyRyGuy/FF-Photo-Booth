@@ -430,6 +430,8 @@ export type TimeoutSaveOutcome = {
   reset: boolean;
   droppedHeldSend: boolean;
   attempts: number;
+  /** Start Over or the next guest changed the session while this save was running. */
+  stale: boolean;
 };
 
 /**
@@ -442,20 +444,42 @@ export async function runDeferredTimeoutSave(input: {
   smsQueued: boolean;
   emailQueued: boolean;
   sleep?: (ms: number) => Promise<void>;
+  epochAtTimeout?: number;
+  currentEpoch?: () => number;
 }): Promise<TimeoutSaveOutcome> {
+  const sessionChanged = () => (
+    input.epochAtTimeout !== undefined
+    && input.currentEpoch !== undefined
+    && input.currentEpoch() !== input.epochAtTimeout
+  );
   let attempts = 0;
   let saved: SavedPhotoIds | null = null;
   try {
     saved = await retryAsync(async () => {
       attempts += 1;
+      if (sessionChanged()) return null;
       return input.save();
     }, {
       attempts: TIMEOUT_SAVE_ATTEMPTS,
-      isSuccess: (value) => !!(value?.shareUrl && value.generatedImageId),
+      isSuccess: (value) => !!(value?.shareUrl && value.generatedImageId) || sessionChanged(),
       sleep: input.sleep,
     });
   } catch {
     saved = null;
+  }
+
+  if (sessionChanged()) {
+    return {
+      saved: null,
+      smsQueued: input.smsQueued,
+      emailQueued: input.emailQueued,
+      timeoutSaveInFlight: true,
+      photoSaveFailed: false,
+      reset: false,
+      droppedHeldSend: false,
+      attempts,
+      stale: true,
+    };
   }
 
   if (saved?.shareUrl && saved.generatedImageId) {
@@ -468,6 +492,7 @@ export async function runDeferredTimeoutSave(input: {
       reset: false,
       droppedHeldSend: false,
       attempts,
+      stale: false,
     };
   }
 
@@ -481,6 +506,7 @@ export async function runDeferredTimeoutSave(input: {
     reset: true,
     droppedHeldSend,
     attempts,
+    stale: false,
   };
 }
 
