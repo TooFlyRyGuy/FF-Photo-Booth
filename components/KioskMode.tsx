@@ -1633,6 +1633,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         if (!eventCreditReservationId) {
           setUploadProgress('');
           if (!isRegenerate) {
+            smsQueuedRef.current = false;
+            emailQueuedRef.current = false;
             setSmsQueued(false);
             setEmailQueued(false);
           }
@@ -2353,6 +2355,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       if (deliveryEpochRef.current === sendEpoch) {
         setErrorMsg(err.message || "AI Generation Failed");
         if (!isRegenerate) {
+          smsQueuedRef.current = false;
+          emailQueuedRef.current = false;
           setSmsQueued(false);
           setEmailQueued(false);
         }
@@ -2927,6 +2931,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     const phone = phoneNumber;
     if (!claimShareSend(autoSendStartedRef.current, `${imageId}:sms:${phone}`)) return;
     smsInFlightRef.current = true;
+    smsQueuedRef.current = false;
     setSmsQueued(false);
     beginSending('sms');
     setErrorMsg('');
@@ -2995,6 +3000,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     const email = emailAddress.trim();
     if (!claimShareSend(autoSendStartedRef.current, `${imageId}:email:${email}`)) return;
     emailInFlightRef.current = true;
+    emailQueuedRef.current = false;
     setEmailQueued(false);
     beginSending('email');
     setErrorMsg('');
@@ -3114,12 +3120,20 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   };
 
   const handleSharingScreenTimeout = () => {
+    const heldForApproval = hasHeldQueuedSend({
+      allowGuestRegenerate: event.allowGuestRegenerate,
+      smsQueued: smsQueuedRef.current,
+      emailQueued: emailQueuedRef.current,
+      phone: phoneNumberRef.current,
+      email: emailAddressRef.current,
+    });
     if (sharingSendHoldActive({
       smsQueued: smsQueuedRef.current,
       emailQueued: emailQueuedRef.current,
       smsSending: smsInFlightRef.current,
       emailSending: emailInFlightRef.current,
       printQueued: printQueuedRef.current,
+      heldForApproval,
     })) {
       return;
     }
@@ -3212,6 +3226,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     emailInFlightRef.current = false;
     setSmsSending(false);
     setEmailSending(false);
+    smsQueuedRef.current = false;
+    emailQueuedRef.current = false;
     setSmsQueued(false);
     setEmailQueued(false);
     setQueuedSendReleased(false);
@@ -3593,6 +3609,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       smsSending,
       emailSending,
       printQueued,
+      heldForApproval: heldQueuedSend,
     })) return;
     const interval = setInterval(() => {
       setDeliveryCountdown((prev) => {
@@ -3770,6 +3787,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   useEffect(() => {
     const pageUrl = shareUrlRef.current || shareUrl;
     const imageId = generatedImageIdRef.current || generatedImageId;
+    const finishPendingTimeoutIfIdle = () => {
+      if (!pendingResetAfterHeldSendRef.current) return;
+      if (smsInFlightRef.current || emailInFlightRef.current) return;
+      if (smsQueuedRef.current || emailQueuedRef.current) return;
+      finishSharingScreenTimeout();
+    };
     if ((smsQueued || emailQueued) && !queuedShareStillCurrent(queuedSendEpochRef.current, deliveryEpochRef.current)) {
       smsQueuedRef.current = false;
       emailQueuedRef.current = false;
@@ -3778,6 +3801,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setEmailQueued(false);
       setSmsSending(false);
       setEmailSending(false);
+      finishPendingTimeoutIfIdle();
       return;
     }
     if (!queuedShareMayFire({
@@ -3785,7 +3809,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       queuedEpoch: queuedSendEpochRef.current,
       currentEpoch: deliveryEpochRef.current,
       ready: shareSendReady(pageUrl, imageId) && !!pageUrl && !!imageId,
-    })) return;
+    })) {
+      // A walk-away timeout that already saved, or a save that failed, must not
+      // leave the pending reset stuck behind this early return.
+      if (photoSaveFailedRef.current) finishPendingTimeoutIfIdle();
+      else if (!(smsQueued || emailQueued)) finishPendingTimeoutIfIdle();
+      return;
+    }
     if (view !== 'processing' && view !== 'result') return;
     if (shouldHoldQueuedSendForApproval(event.allowGuestRegenerate) && !queuedSendReleased) return;
 
@@ -3833,10 +3863,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
     if (jobs.some((job) => job.channel === 'sms')) {
       smsInFlightRef.current = true;
+      smsQueuedRef.current = false;
       setSmsQueued(false);
     }
     if (jobs.some((job) => job.channel === 'email')) {
       emailInFlightRef.current = true;
+      emailQueuedRef.current = false;
       setEmailQueued(false);
     }
     jobs.forEach((job) => beginSending(job.channel));
@@ -5398,7 +5430,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                     inputMode="numeric"
                     pattern="[0-9]*"
                     value={phoneNumber}
-                    onChange={(e) => { setPhoneNumber(e.target.value); setSmsQueued(false); markQueueActivity(); }}
+                    onChange={(e) => { setPhoneNumber(e.target.value); smsQueuedRef.current = false; setSmsQueued(false); markQueueActivity(); }}
                     onKeyDown={(e) => {
                       if (!guestContactEnterShouldSend({
                         key: e.key,
@@ -5444,7 +5476,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   <input
                     type="email"
                     value={emailAddress}
-                    onChange={(e) => { setEmailAddress(e.target.value); setEmailQueued(false); markQueueActivity(); }}
+                    onChange={(e) => { setEmailAddress(e.target.value); emailQueuedRef.current = false; setEmailQueued(false); markQueueActivity(); }}
                     onKeyDown={(e) => {
                       if (!guestContactEnterShouldSend({
                         key: e.key,

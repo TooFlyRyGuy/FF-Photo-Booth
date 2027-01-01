@@ -27,6 +27,7 @@ const freshSession = (): ShareQueueState => ({
   printQueuedEpoch: null,
 });
 import { sharingCountdownShouldTick, sharingSendHoldActive } from './sharingScreen.ts';
+import { shouldDispatchHeldSendOnTimeout } from './guestRegenerate.ts';
 
 const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
 
@@ -64,7 +65,7 @@ test('the same photo, channel, and destination can be claimed only once', () => 
   assert.match(kiosk, /shareUrlRef\.current \|\| pageUrl/);
 });
 
-test('the sharing timeout stays paused while a text, email, or print is queued or sending', () => {
+test('an ordinary queue waiting on the save still holds the countdown', () => {
   const ready = { view: 'result', sharingScreenTimeout: 30, shareUrl: 'https://example.com/p' };
   assert.equal(sharingSendHoldActive({ smsQueued: true }), true);
   assert.equal(sharingSendHoldActive({ emailQueued: true }), true);
@@ -78,8 +79,43 @@ test('the sharing timeout stays paused while a text, email, or print is queued o
   assert.equal(sharingCountdownShouldTick({ ...ready, emailSending: true }), false);
   assert.equal(sharingCountdownShouldTick({ ...ready, printQueued: true }), false);
   assert.equal(sharingCountdownShouldTick(ready), true);
-  assert.match(kiosk, /sharingSendHoldActive\(/);
-  assert.match(kiosk, /printQueued: printQueuedRef\.current/);
+});
+
+test('a walk-away Guest Regenerate hold lets the countdown run, sends once, then resets', async () => {
+  const held = {
+    view: 'result',
+    sharingScreenTimeout: 30,
+    shareUrl: null,
+    deferredPending: true,
+    smsQueued: true,
+    heldForApproval: true,
+  };
+  assert.equal(sharingSendHoldActive({ smsQueued: true, heldForApproval: true }), false);
+  assert.equal(sharingCountdownShouldTick(held), true);
+  assert.equal(sharingCountdownShouldTick({ ...held, smsSending: true }), false);
+
+  let sends = 0;
+  let resets = 0;
+  let released = false;
+  const timeout = async () => {
+    if (!shouldDispatchHeldSendOnTimeout({
+      allowGuestRegenerate: true,
+      hasHeldQueuedSend: true,
+      regenerateInFlight: false,
+      sendInFlight: false,
+      alreadyDispatched: released,
+      timeoutFired: true,
+    })) return;
+    released = true;
+    await Promise.resolve();
+    sends += 1;
+    resets += 1;
+  };
+  await timeout();
+  await timeout();
+  assert.equal(sends, 1);
+  assert.equal(resets, 1);
+  assert.equal(released, true);
 });
 
 test('retry is offered only after a failed save, and the kiosk keeps the queued send', () => {

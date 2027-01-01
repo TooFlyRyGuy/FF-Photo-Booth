@@ -200,14 +200,14 @@ test('sharing email Enter uses the same disabled guard as SEND', () => {
 test('every guest phone and email input submits SEND on Enter with the matching guard', () => {
   const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
 
-  const processingSms = between(kiosk, 'onChange={(e) => { setPhoneNumber(e.target.value); setSmsQueued(false); markQueueActivity(); }}', 'placeholder="(555) 123-4567"');
+  const processingSms = between(kiosk, 'onChange={(e) => { setPhoneNumber(e.target.value); smsQueuedRef.current = false; setSmsQueued(false); markQueueActivity(); }}', 'placeholder="(555) 123-4567"');
   assert.match(processingSms, /onKeyDown=/);
   assert.match(processingSms, /guestContactEnterShouldSend/);
   assert.match(processingSms, /guestSmsQueueSendDisabled\(\{ phone: phoneNumber, smsQueued, smsSending \}\)/);
   assert.match(processingSms, /e\.preventDefault\(\)/);
   assert.match(processingSms, /queueShareOnSession\(readShareQueue\(\), 'sms'\)/);
 
-  const processingEmail = between(kiosk, 'onChange={(e) => { setEmailAddress(e.target.value); setEmailQueued(false); markQueueActivity(); }}', 'placeholder="your@email.com"');
+  const processingEmail = between(kiosk, 'onChange={(e) => { setEmailAddress(e.target.value); emailQueuedRef.current = false; setEmailQueued(false); markQueueActivity(); }}', 'placeholder="your@email.com"');
   assert.match(processingEmail, /onKeyDown=/);
   assert.match(processingEmail, /guestContactEnterShouldSend/);
   assert.match(processingEmail, /guestEmailQueueSendDisabled\(\{ email: emailAddress, emailQueued, emailSending \}\)/);

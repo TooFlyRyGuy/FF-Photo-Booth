@@ -192,6 +192,13 @@ test('countdown stays paused while a queued send or print is still waiting', () 
   assert.equal(sharingCountdownShouldTick({ ...ready, smsQueued: true }), false);
   assert.equal(sharingCountdownShouldTick({ ...ready, emailSending: true }), false);
   assert.equal(sharingCountdownShouldTick({ ...ready, printQueued: true }), false);
+  assert.equal(sharingCountdownShouldTick({
+    ...ready,
+    shareUrl: null,
+    deferredPending: true,
+    smsQueued: true,
+    heldForApproval: true,
+  }), true);
 });
 
 test('countdown ticks for a deferred unapproved photo that has no share link yet', () => {

@@ -67,9 +67,15 @@ export function sharingCountdownShouldTick(input: {
   emailSending?: boolean;
   /** A print tap waiting for the saved photo record. */
   printQueued?: boolean;
+  /**
+   * Guest Regenerate held this SMS or email for Approve & Send. The walk-away
+   * countdown still runs so timeout can save the photo and send once.
+   */
+  heldForApproval?: boolean;
 }): boolean {
   if (!showSharingCountdown(input)) return false;
-  // A queued or in-flight send must finish before the kiosk can reset.
+  // An ordinary queue waiting on the background save holds the countdown.
+  // A Guest Regenerate message held for approval does not: timeout has to send it.
   if (sharingSendHoldActive(input)) return false;
   // Normally wait for the share link, but a guest who already downloaded the photo
   // can still be counted down even if the link never arrives (for example the save failed).
@@ -89,8 +95,12 @@ export function sharingSendHoldActive(input: {
   smsSending?: boolean;
   emailSending?: boolean;
   printQueued?: boolean;
+  /** Held Guest Regenerate queues do not pause the walk-away countdown. */
+  heldForApproval?: boolean;
 }): boolean {
-  return !!(input.smsQueued || input.emailQueued || input.smsSending || input.emailSending || input.printQueued);
+  if (input.smsSending || input.emailSending || input.printQueued) return true;
+  if (input.heldForApproval) return false;
+  return !!(input.smsQueued || input.emailQueued);
 }
 
 /** Seconds the Thank You screen stays visible before returning to start. */
