@@ -37,6 +37,8 @@ import {
   shareSendReady,
   shouldQueueShareSendUntilReady,
   claimShareSend,
+  shareSessionStillCurrent,
+  queuedShareStillCurrent,
 } from '../lib/kioskSend';
 import { enqueuePrintJob, resolvePrintableImageUrl } from '../services/printStationService';
 import { CARD_AI_ASPECT, buildCardPrompt, cardCreditCost, cardValuesFromAnswers, clampFieldAnswer, creditMultiplierForModes, getCardLayout, isCardPrompt } from '../lib/cardLayout';
@@ -338,6 +340,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const [photoSaveRetrying, setPhotoSaveRetrying] = useState(false);
   const [printQueued, setPrintQueued] = useState(false);
   const printQueuedRef = useRef(false);
+  const queuedSendEpochRef = useRef<number | null>(null);
+  const printQueuedEpochRef = useRef<number | null>(null);
   const pendingPrintCopiesRef = useRef(1);
   const photoSaveFailedRef = useRef(false);
   const photoSaveInFlightRef = useRef(false);
@@ -1095,6 +1099,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     setGeneratedImageId(null);
     setPrintQueued(false);
     printQueuedRef.current = false;
+    queuedSendEpochRef.current = null;
+    printQueuedEpochRef.current = null;
     setPhotoSaveFailed(false);
     photoSaveFailedRef.current = false;
     setPhotoSaveRetrying(false);
@@ -2407,20 +2413,36 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       setView('result');
     }
 
+    // Retry reuses anything that already landed, so a second save does not upload or insert again.
+    const regularSaveProgress = {
+      bucketUrl: '',
+      bucketPath: '',
+      overlayUrl: '',
+      overlayPath: '',
+      originalUrl: '',
+      originalPath: '',
+      photoRecordId: null as string | null,
+      generatedImageId: null as string | null,
+      printableUrl: null as string | null,
+      compositedHttpsUrl: null as string | null,
+      galleryStarted: false,
+      deviceUsageCounted: false,
+    };
+
     const saveRegularPhotoInBackground = async () => {
-      let bucketUrl = cleanImage;
-      let bucketPath = '';
-      let photoRecordId: string | null = null;
-      let compositedHttpsUrl: string | null = null;
+      let bucketUrl = regularSaveProgress.bucketUrl || cleanImage;
+      let bucketPath = regularSaveProgress.bucketPath;
+      let photoRecordId: string | null = regularSaveProgress.photoRecordId;
+      let compositedHttpsUrl: string | null = regularSaveProgress.compositedHttpsUrl;
       const compositeDiffers = finalComposite !== cleanImage;
       // Same rule as AI photos: skip-clean still stores the final photo when no overlay was applied.
       const archivePlan = photoArchiveUploadPlan({ shouldSkipClean, compositeDiffers });
-      let overlayPath = '';
-      let overlayStoredUrl = compositeDiffers ? finalComposite : bucketUrl;
-      let originalPath = '';
-      let originalUrl = '';
+      let overlayPath = regularSaveProgress.overlayPath;
+      let overlayStoredUrl = regularSaveProgress.overlayUrl || (compositeDiffers ? finalComposite : bucketUrl);
+      let originalPath = regularSaveProgress.originalPath;
+      let originalUrl = regularSaveProgress.originalUrl;
 
-      if (archivePlan.uploadClean) {
+      if (archivePlan.uploadClean && !regularSaveProgress.bucketPath) {
         const bucketResult = await retryAsync(() => uploadGeneratedPhoto(cleanImage, event.id), {
           isSuccess: (r) => !r.error,
           onRetry: (n, why) => console.warn(`Regular photo upload failed (attempt ${n}), retrying:`, why),
@@ -2430,14 +2452,18 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         } else {
           bucketUrl = bucketResult.url;
           bucketPath = bucketResult.path;
+          regularSaveProgress.bucketUrl = bucketUrl;
+          regularSaveProgress.bucketPath = bucketPath;
           if (!compositeDiffers) {
             overlayStoredUrl = bucketUrl;
             overlayPath = bucketPath;
+            regularSaveProgress.overlayUrl = overlayStoredUrl;
+            regularSaveProgress.overlayPath = overlayPath;
           }
         }
       }
 
-      if (archivePlan.uploadFinal) {
+      if (archivePlan.uploadFinal && !regularSaveProgress.overlayPath) {
         const overlayResult = await retryAsync(() => uploadGeneratedPhoto(finalComposite, event.id), {
           isSuccess: (r) => !r.error,
           onRetry: (n, why) => console.warn(`Regular photo overlay upload failed (attempt ${n}), retrying:`, why),
@@ -2448,10 +2474,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           overlayStoredUrl = overlayResult.url;
           overlayPath = overlayResult.path;
           compositedHttpsUrl = overlayResult.url;
+          regularSaveProgress.overlayUrl = overlayStoredUrl;
+          regularSaveProgress.overlayPath = overlayPath;
+          regularSaveProgress.compositedHttpsUrl = compositedHttpsUrl;
           if (archivePlan.finalSharesCleanObject) {
             // No separate clean copy: this single stored object is also the main photo.
             bucketUrl = overlayResult.url;
             bucketPath = overlayResult.path;
+            regularSaveProgress.bucketUrl = bucketUrl;
+            regularSaveProgress.bucketPath = bucketPath;
           }
         }
       }
@@ -2465,7 +2496,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         // The clean Regular Photo file is already the camera original — do not upload it twice.
         originalPath = originalPlan.path;
         originalUrl = originalPlan.url;
-      } else {
+        regularSaveProgress.originalPath = originalPath;
+        regularSaveProgress.originalUrl = originalUrl;
+      } else if (!regularSaveProgress.originalUrl) {
         try {
           const originalSource = capturedImageBlob || capturedImage;
           if (!originalSource) {
@@ -2477,6 +2510,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             } else {
               originalUrl = originalResult.url;
               originalPath = originalResult.path;
+              regularSaveProgress.originalUrl = originalUrl;
+              regularSaveProgress.originalPath = originalPath;
             }
           }
         } catch (originalErr) {
@@ -2484,7 +2519,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
       }
 
-      photoRecordId = await retryAsync(() => saveEventPhotoRecord(
+      if (!photoRecordId) photoRecordId = await retryAsync(() => saveEventPhotoRecord(
         event.id,
         recordPromptId as string,
         shouldSkipClean ? overlayPath : bucketPath,
@@ -2498,6 +2533,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         },
         retentionDays
       ), { isSuccess: (id) => !!id });
+      if (photoRecordId) regularSaveProgress.photoRecordId = photoRecordId;
       if (isCurrentPhoto()) setBucketPhotoId(photoRecordId);
 
       const localShareUrl = overlayStoredUrl || bucketUrl;
@@ -2522,8 +2558,8 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
       }
 
-      let printableUrl: string | null = null;
-      if (printSettings.printEnabled) {
+      let printableUrl: string | null = regularSaveProgress.printableUrl;
+      if (printSettings.printEnabled && !printableUrl) {
         try {
           printableUrl = await retryAsync(() => resolvePrintableImageUrl({
             printEnabled: true,
@@ -2538,12 +2574,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         } catch (printPrepErr) {
           console.error('Regular Photo: could not prepare the photo for printing:', printPrepErr);
         }
+        if (printableUrl) regularSaveProgress.printableUrl = printableUrl;
       }
 
       // The record SMS, email and print use. It needs a prompt assigned to the event (see lib/regularPhoto.ts).
       // With no prompt on the event, the record is saved without one, which works once the staged SQL is applied.
-      let imageId: string | null = null;
-      {
+      let imageId: string | null = regularSaveProgress.generatedImageId;
+      if (!imageId) {
         try {
           imageId = await retryAsync(() => saveGeneratedImage(
             event.id,
@@ -2559,6 +2596,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           console.error('Regular photo record could not be saved after retries:', recordErr);
         }
       }
+      if (imageId) regularSaveProgress.generatedImageId = imageId;
 
       if (!imageId) {
         if (isCurrentPhoto()) {
@@ -2580,9 +2618,12 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       }
 
       // Gallery uploads, same as AI photos. No credits are reserved or used.
+      // A retry must not upload the same photo to the gallery again.
       const backgroundPromises: Promise<any>[] = [];
+      const startGallery = !regularSaveProgress.galleryStarted;
+      if (startGallery) regularSaveProgress.galleryStarted = true;
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      if (event.smugmugGalleryKey) {
+      if (startGallery && event.smugmugGalleryKey) {
         backgroundPromises.push(
           (async () => {
             const compressedImage = await compressForUpload(finalComposite, 1920, 0.85, false);
@@ -2606,7 +2647,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             .catch((smugmugErr) => console.error('SmugMug upload failed for regular photo:', smugmugErr))
         );
       }
-      if (event.uploadOriginalsToGallery && event.smugmugGalleryKey) {
+      if (startGallery && event.uploadOriginalsToGallery && event.smugmugGalleryKey) {
         backgroundPromises.push(
           (async () => {
             const compressedOriginal = await compressForUpload(capturedImage);
@@ -2619,7 +2660,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           })().catch((err) => console.error('SmugMug upload failed for regular photo original:', err))
         );
       }
-      if (userSettings?.dropboxEnabled && userSettings?.dropboxAccessToken) {
+      if (startGallery && userSettings?.dropboxEnabled && userSettings?.dropboxAccessToken) {
         backgroundPromises.push(
           uploadImageToDropbox({
             userId: event.userId as string,
@@ -2643,9 +2684,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       }
       if (backgroundPromises.length > 0) void Promise.allSettled(backgroundPromises);
 
-      if (event.limitPhotosPerDevice) {
+      if (event.limitPhotosPerDevice && !regularSaveProgress.deviceUsageCounted) {
         try {
           const incResult = await incrementDeviceUsage(event.id);
+          regularSaveProgress.deviceUsageCounted = true;
           if (isCurrentPhoto()) setDeviceLimitRemaining(incResult.remaining);
         } catch (err) {
           console.error('Failed to increment device usage:', err);
@@ -2817,6 +2859,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
   // --- SMS LOGIC ---
   const queueShareSend = (channel: 'sms' | 'email') => {
+    queuedSendEpochRef.current = deliveryEpochRef.current;
     if (channel === 'sms') {
       smsQueuedRef.current = true;
       setSmsQueued(true);
@@ -2831,7 +2874,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const handleSendSms = async () => {
     if (phoneNumber.length < 10) return;
     if (smsInFlightRef.current || smsQueuedRef.current) return;
+    const epochAtSend = deliveryEpochRef.current;
     const saved = await commitPendingPhotoIfNeeded();
+    if (!shareSessionStillCurrent(epochAtSend, deliveryEpochRef.current)) return;
     maybeAutoPrintAfterCommit(saved);
     const pageUrl = saved?.shareUrl || shareUrlRef.current || shareUrl;
     const imageId = saved?.generatedImageId || generatedImageIdRef.current || generatedImageId;
@@ -2846,7 +2891,6 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     }
 
     const phone = phoneNumber;
-    const epochAtSend = deliveryEpochRef.current;
     if (!claimShareSend(autoSendStartedRef.current, `${imageId}:sms:${phone}`)) return;
     smsInFlightRef.current = true;
     setSmsQueued(false);
@@ -2876,7 +2920,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   };
 
   const handleSendWhatsApp = async () => {
+    const epochAtSend = deliveryEpochRef.current;
     const saved = await commitPendingPhotoIfNeeded();
+    if (!shareSessionStillCurrent(epochAtSend, deliveryEpochRef.current)) return;
     maybeAutoPrintAfterCommit(saved);
     const pageUrl = saved?.shareUrl || shareUrlRef.current || shareUrl;
     if (!isShareableHttpsUrl(pageUrl)) return;
@@ -2894,7 +2940,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const handleSendEmail = async () => {
     if (!isValidGuestEmail(emailAddress)) return;
     if (emailInFlightRef.current || emailQueuedRef.current) return;
+    const epochAtSend = deliveryEpochRef.current;
     const saved = await commitPendingPhotoIfNeeded();
+    if (!shareSessionStillCurrent(epochAtSend, deliveryEpochRef.current)) return;
     maybeAutoPrintAfterCommit(saved);
     const pageUrl = saved?.shareUrl || shareUrlRef.current || shareUrl;
     const imageId = saved?.generatedImageId || generatedImageIdRef.current || generatedImageId;
@@ -2907,7 +2955,6 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     }
 
     const email = emailAddress.trim();
-    const epochAtSend = deliveryEpochRef.current;
     if (!claimShareSend(autoSendStartedRef.current, `${imageId}:email:${email}`)) return;
     emailInFlightRef.current = true;
     setEmailQueued(false);
@@ -3556,10 +3603,17 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   // A print tap that landed before the photo record existed goes out once the id is ready.
   useEffect(() => {
     if (!printQueued) return;
+    if (!queuedShareStillCurrent(printQueuedEpochRef.current, deliveryEpochRef.current)) {
+      printQueuedRef.current = false;
+      printQueuedEpochRef.current = null;
+      setPrintQueued(false);
+      return;
+    }
     const id = generatedImageIdRef.current || generatedImageId;
     if (!id) return;
     if (copiesSentRef.current > 0) {
       printQueuedRef.current = false;
+      printQueuedEpochRef.current = null;
       setPrintQueued(false);
       return;
     }
@@ -3673,6 +3727,16 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   useEffect(() => {
     const pageUrl = shareUrlRef.current || shareUrl;
     const imageId = generatedImageIdRef.current || generatedImageId;
+    if ((smsQueued || emailQueued) && !queuedShareStillCurrent(queuedSendEpochRef.current, deliveryEpochRef.current)) {
+      smsQueuedRef.current = false;
+      emailQueuedRef.current = false;
+      queuedSendEpochRef.current = null;
+      setSmsQueued(false);
+      setEmailQueued(false);
+      setSmsSending(false);
+      setEmailSending(false);
+      return;
+    }
     if (!shareSendReady(pageUrl, imageId) || !pageUrl || !imageId) return;
     if (view !== 'processing' && view !== 'result') return;
     if (shouldHoldQueuedSendForApproval(event.allowGuestRegenerate) && !queuedSendReleased) return;
@@ -3764,11 +3828,17 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         } else if (channel === 'sms') {
           autoSendStartedRef.current.delete(`${imageId}:sms:${destination}`);
           failures.push(t('kiosk.smsFailed'));
-          if (shouldHoldQueuedSendForApproval(event.allowGuestRegenerate)) setSmsQueued(true);
+          if (shouldHoldQueuedSendForApproval(event.allowGuestRegenerate)) {
+            queuedSendEpochRef.current = deliveryEpochRef.current;
+            setSmsQueued(true);
+          }
         } else {
           autoSendStartedRef.current.delete(`${imageId}:email:${destination}`);
           failures.push(t('kiosk.emailFailed'));
-          if (shouldHoldQueuedSendForApproval(event.allowGuestRegenerate)) setEmailQueued(true);
+          if (shouldHoldQueuedSendForApproval(event.allowGuestRegenerate)) {
+            queuedSendEpochRef.current = deliveryEpochRef.current;
+            setEmailQueued(true);
+          }
         }
       }
 
@@ -3821,16 +3891,20 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const handlePrint = async (copies: number, imageId?: string) => {
     const settings = readEventPrintSettings(event);
     if (!settings.printEnabled) return;
+    const epochAtPrint = deliveryEpochRef.current;
     let id = imageId || generatedImageIdRef.current || generatedImageId;
     if (!id && shouldDeferPhotoSave(event.allowGuestRegenerate)) {
       const saved = await commitPendingPhotoIfNeeded();
+      if (!shareSessionStillCurrent(epochAtPrint, deliveryEpochRef.current)) return;
       id = saved?.generatedImageId || generatedImageIdRef.current;
     }
+    if (!shareSessionStillCurrent(epochAtPrint, deliveryEpochRef.current)) return;
     if (!id) {
       // Save is still running: keep the tap and print once the record exists.
       if (!photoSaveFailedRef.current) {
         pendingPrintCopiesRef.current = copies;
         printQueuedRef.current = true;
+        printQueuedEpochRef.current = epochAtPrint;
         setPrintQueued(true);
         setPrintFeedback('sending');
         setPrintFeedbackText('');
@@ -3842,6 +3916,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     }
     if (printQueuedRef.current) {
       printQueuedRef.current = false;
+      printQueuedEpochRef.current = null;
       setPrintQueued(false);
     }
 
@@ -5286,6 +5361,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                         composing: e.nativeEvent.isComposing,
                       })) return;
                       e.preventDefault();
+                      queuedSendEpochRef.current = deliveryEpochRef.current;
                       setSmsQueued(true);
                     }}
                     placeholder="(555) 123-4567"
@@ -5300,7 +5376,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   />
                   <button
                     type="button"
-                    onClick={() => { setSmsQueued(true); }}
+                    onClick={() => { queuedSendEpochRef.current = deliveryEpochRef.current; setSmsQueued(true); }}
                     disabled={smsQueued || smsSending || phoneNumber.length < 10}
                     aria-label={t('kiosk.sendSms')}
                     className="shrink-0 bg-slate-900 text-white font-bold text-sm px-4 py-3 rounded-xl hover:bg-slate-800 active:bg-slate-800 transition-colors flex items-center justify-center gap-2 disabled:opacity-50 min-h-[44px]"
@@ -5332,6 +5408,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                         composing: e.nativeEvent.isComposing,
                       })) return;
                       e.preventDefault();
+                      queuedSendEpochRef.current = deliveryEpochRef.current;
                       setEmailQueued(true);
                     }}
                     placeholder="your@email.com"
@@ -5348,7 +5425,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
                   />
                   <button
                     type="button"
-                    onClick={() => { setEmailQueued(true); }}
+                    onClick={() => { queuedSendEpochRef.current = deliveryEpochRef.current; setEmailQueued(true); }}
                     disabled={emailQueued || emailSending || !isValidGuestEmail(emailAddress)}
                     aria-label={t('kiosk.sendViaEmail')}
                     className="shrink-0 bg-blue-600 text-white font-bold text-sm px-4 py-3 rounded-xl hover:bg-blue-700 active:bg-blue-700 transition-colors flex items-center justify-center gap-2 disabled:opacity-50 min-h-[44px]"
@@ -5512,7 +5589,9 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             disabled={regenerateInFlight || (!shareLinkReady && !deferredUnsaved)}
             className="w-full bg-green-600 text-white font-bold text-sm md:text-lg lg:text-xl py-3 md:py-4 lg:py-5 rounded-xl hover:bg-green-700 active:bg-green-700 transition-colors flex items-center justify-center gap-2 md:gap-3 disabled:opacity-50 min-h-[44px]"
         >
-            {!shareLinkReady && !deferredUnsaved ? (
+            {photoSaveFailed && !shareLinkReady ? (
+              t('kiosk.photoSaveFailed')
+            ) : !shareLinkReady && !deferredUnsaved ? (
               <>
                 <span className="h-5 w-5 rounded-full border-2 border-white/40 border-t-white animate-spin" aria-hidden="true" />
                 {t('kiosk.preparingLink')}

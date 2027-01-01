@@ -106,6 +106,16 @@ export function canRetryPhotoSave(input: { saveFailed: boolean; saveInFlight: bo
   return input.saveFailed && !input.saveInFlight;
 }
 
+/** Start Over, a new capture, or the next guest bumps the epoch. A finished await must not act on the new session. */
+export function shareSessionStillCurrent(epochAtAction: number, currentEpoch: number): boolean {
+  return epochAtAction === currentEpoch;
+}
+
+/** A queued send or print belongs only to the session that queued it. */
+export function queuedShareStillCurrent(queuedEpoch: number | null, currentEpoch: number): boolean {
+  return queuedEpoch !== null && queuedEpoch === currentEpoch;
+}
+
 /**
  * Enter in a guest phone or email field should run the same SEND action as the
  * matching button, but only when that button is enabled.

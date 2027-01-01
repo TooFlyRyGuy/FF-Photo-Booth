@@ -83,8 +83,8 @@ test('sharing and processing send buttons each trigger only their own channel', 
   assert.doesNotMatch(emailButton, /smsSending/);
   assert.doesNotMatch(emailButton, /isSending/);
 
-  const processingEmail = between(kiosk, 'onClick={() => { setEmailQueued(true); }}', "t('kiosk.invalidEmail')");
-  assert.match(kiosk, /<button\s+type="button"\s+onClick=\{\(\) => \{ setEmailQueued\(true\); \}\}/);
+  const processingEmail = between(kiosk, 'onClick={() => { queuedSendEpochRef.current = deliveryEpochRef.current; setEmailQueued(true); }}', "t('kiosk.invalidEmail')");
+  assert.match(kiosk, /onClick=\{\(\) => \{ queuedSendEpochRef\.current = deliveryEpochRef\.current; setEmailQueued\(true\); \}\}/);
   assert.doesNotMatch(processingEmail, /setSmsQueued/);
   assert.doesNotMatch(processingEmail, /setSmsSending/);
   assert.doesNotMatch(processingEmail, /handleSendSms/);
