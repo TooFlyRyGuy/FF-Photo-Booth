@@ -70,6 +70,7 @@ import {
   shouldDeferPhotoSave,
   shouldHideRegenerateAfterCommit,
   shouldSaveAbandonedRegeneratePhoto,
+  runDeferredTimeoutSave,
   type DeferredSaveStatus,
   type SavedPhotoIds,
 } from '../lib/deferredPhotoSave';
@@ -3181,12 +3182,35 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
     ) {
       if (timeoutSaveInFlightRef.current) return;
       timeoutSaveInFlightRef.current = true;
-      void commitPendingPhotoIfNeeded().then((saved) => {
-        maybeAutoPrintAfterCommit(saved);
-        continueTimeout();
-      }).catch(() => {
-        continueTimeout();
-      });
+      void (async () => {
+        try {
+          const outcome = await runDeferredTimeoutSave({
+            save: () => commitPendingPhotoIfNeeded(),
+            smsQueued: smsQueuedRef.current,
+            emailQueued: emailQueuedRef.current,
+          });
+          if (outcome.saved) {
+            maybeAutoPrintAfterCommit(outcome.saved);
+            continueTimeout();
+            return;
+          }
+          photoSaveFailedRef.current = true;
+          setPhotoSaveFailed(true);
+          smsQueuedRef.current = false;
+          emailQueuedRef.current = false;
+          queuedSendEpochRef.current = null;
+          setSmsQueued(false);
+          setEmailQueued(false);
+          setSmsSending(false);
+          setEmailSending(false);
+          if (outcome.droppedHeldSend) {
+            console.warn('Held Guest Regenerate send dropped because the timeout save failed.');
+          }
+          finishSharingScreenTimeout();
+        } finally {
+          timeoutSaveInFlightRef.current = false;
+        }
+      })();
       return;
     }
 

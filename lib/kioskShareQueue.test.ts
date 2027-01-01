@@ -28,6 +28,7 @@ const freshSession = (): ShareQueueState => ({
 });
 import { sharingCountdownShouldTick, sharingSendHoldActive } from './sharingScreen.ts';
 import { shouldDispatchHeldSendOnTimeout } from './guestRegenerate.ts';
+import { runDeferredTimeoutSave } from './deferredPhotoSave.ts';
 
 const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
 
@@ -94,28 +95,54 @@ test('a walk-away Guest Regenerate hold lets the countdown run, sends once, then
   assert.equal(sharingCountdownShouldTick(held), true);
   assert.equal(sharingCountdownShouldTick({ ...held, smsSending: true }), false);
 
-  let sends = 0;
-  let resets = 0;
-  let released = false;
-  const timeout = async () => {
-    if (!shouldDispatchHeldSendOnTimeout({
-      allowGuestRegenerate: true,
-      hasHeldQueuedSend: true,
-      regenerateInFlight: false,
-      sendInFlight: false,
-      alreadyDispatched: released,
-      timeoutFired: true,
-    })) return;
-    released = true;
-    await Promise.resolve();
-    sends += 1;
-    resets += 1;
-  };
-  await timeout();
-  await timeout();
-  assert.equal(sends, 1);
-  assert.equal(resets, 1);
-  assert.equal(released, true);
+  const outcome = await runDeferredTimeoutSave({
+    save: async () => ({ shareUrl: 'https://photo.example/1', generatedImageId: 'img-1', photoRecordId: 'p-1' }),
+    smsQueued: true,
+    emailQueued: false,
+    sleep: async () => {},
+  });
+  assert.equal(outcome.saved?.generatedImageId, 'img-1');
+  assert.equal(outcome.smsQueued, true);
+  assert.equal(outcome.reset, false);
+  assert.equal(outcome.timeoutSaveInFlight, false);
+  assert.equal(shouldDispatchHeldSendOnTimeout({
+    allowGuestRegenerate: true,
+    hasHeldQueuedSend: outcome.smsQueued,
+    regenerateInFlight: false,
+    sendInFlight: false,
+    alreadyDispatched: false,
+    timeoutFired: true,
+  }), true);
+  assert.equal(shouldDispatchHeldSendOnTimeout({
+    allowGuestRegenerate: true,
+    hasHeldQueuedSend: outcome.smsQueued,
+    regenerateInFlight: false,
+    sendInFlight: false,
+    alreadyDispatched: true,
+    timeoutFired: true,
+  }), false);
+});
+
+test('a failed Guest Regenerate timeout save clears the held queue and resets', async () => {
+  let calls = 0;
+  const outcome = await runDeferredTimeoutSave({
+    save: async () => {
+      calls += 1;
+      return null;
+    },
+    smsQueued: true,
+    emailQueued: true,
+    sleep: async () => {},
+  });
+  assert.equal(calls, 3);
+  assert.equal(outcome.saved, null);
+  assert.equal(outcome.smsQueued, false);
+  assert.equal(outcome.emailQueued, false);
+  assert.equal(outcome.photoSaveFailed, true);
+  assert.equal(outcome.timeoutSaveInFlight, false);
+  assert.equal(outcome.reset, true);
+  assert.equal(outcome.droppedHeldSend, true);
+  assert.equal(outcome.attempts, 3);
 });
 
 test('retry is offered only after a failed save, and the kiosk keeps the queued send', () => {

@@ -8,6 +8,8 @@
  * walk-away timeout), or when the guest regenerates and leaves that try.
  */
 
+import { retryAsync } from './retry.ts';
+
 export type DeferredSaveStatus = 'none' | 'pending' | 'committing' | 'committed' | 'discarded';
 
 export type CommitTrigger =
@@ -415,6 +417,71 @@ export function onWalkAwayTimeout(session: DeferredPhotoSession): DeferredPhotoS
     next = dispatch(next, 'timeout');
   }
   return next;
+}
+
+export const TIMEOUT_SAVE_ATTEMPTS = 3;
+
+export type TimeoutSaveOutcome = {
+  saved: SavedPhotoIds | null;
+  smsQueued: boolean;
+  emailQueued: boolean;
+  timeoutSaveInFlight: boolean;
+  photoSaveFailed: boolean;
+  reset: boolean;
+  droppedHeldSend: boolean;
+  attempts: number;
+};
+
+/**
+ * Guest Regenerate walk-away save. Retries the deferred save with the usual
+ * backoff. A save that still fails drops the held SMS and email and asks the
+ * kiosk to finish the timeout reset, so the booth cannot stick on that guest.
+ */
+export async function runDeferredTimeoutSave(input: {
+  save: () => Promise<SavedPhotoIds | null>;
+  smsQueued: boolean;
+  emailQueued: boolean;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<TimeoutSaveOutcome> {
+  let attempts = 0;
+  let saved: SavedPhotoIds | null = null;
+  try {
+    saved = await retryAsync(async () => {
+      attempts += 1;
+      return input.save();
+    }, {
+      attempts: TIMEOUT_SAVE_ATTEMPTS,
+      isSuccess: (value) => !!(value?.shareUrl && value.generatedImageId),
+      sleep: input.sleep,
+    });
+  } catch {
+    saved = null;
+  }
+
+  if (saved?.shareUrl && saved.generatedImageId) {
+    return {
+      saved,
+      smsQueued: input.smsQueued,
+      emailQueued: input.emailQueued,
+      timeoutSaveInFlight: false,
+      photoSaveFailed: false,
+      reset: false,
+      droppedHeldSend: false,
+      attempts,
+    };
+  }
+
+  const droppedHeldSend = input.smsQueued || input.emailQueued;
+  return {
+    saved: null,
+    smsQueued: false,
+    emailQueued: false,
+    timeoutSaveInFlight: false,
+    photoSaveFailed: true,
+    reset: true,
+    droppedHeldSend,
+    attempts,
+  };
 }
 
 export function savedIdsForReuse(session: DeferredPhotoSession): SavedPhotoIds | null {
