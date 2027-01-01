@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { photoArchiveUploadPlan } from './photoArchivePlan.ts';
+import { eventPhotoInsertReady, photoArchiveUploadPlan } from './photoArchivePlan.ts';
 
 const kiosk = readFileSync(new URL('../components/KioskMode.tsx', import.meta.url), 'utf8');
 
@@ -51,11 +51,67 @@ test('every combination uploads the final photo at least once', () => {
   }
 });
 
+test('a framed photo row waits until the overlay object is stored', () => {
+  assert.equal(eventPhotoInsertReady({
+    uploadFinal: true,
+    overlayPath: '',
+    overlayUrl: 'data:image/jpeg;base64,abc',
+  }), false);
+  assert.equal(eventPhotoInsertReady({
+    uploadFinal: true,
+    overlayPath: 'event-1/photo-overlay.jpg',
+    overlayUrl: 'data:image/jpeg;base64,abc',
+  }), false);
+  assert.equal(eventPhotoInsertReady({
+    uploadFinal: true,
+    overlayPath: '',
+    overlayUrl: 'https://cdn.example/event-1/photo-overlay.jpg',
+  }), false);
+  assert.equal(eventPhotoInsertReady({
+    uploadFinal: true,
+    overlayPath: 'event-1/photo-overlay.jpg',
+    overlayUrl: 'https://cdn.example/event-1/photo-overlay.jpg',
+  }), true);
+  // No separate overlay copy: the clean object is the final photo.
+  assert.equal(eventPhotoInsertReady({
+    uploadFinal: false,
+    overlayPath: '',
+    overlayUrl: '',
+  }), true);
+});
+
+test('a retry inserts the photo row only after the overlay upload succeeds', () => {
+  const rows: Array<{ overlay_storage_path: string; overlay_public_url: string }> = [];
+  const saveAttempt = (overlayOk: boolean) => {
+    const overlayPath = overlayOk ? 'event-1/id-overlay.jpg' : '';
+    const overlayUrl = overlayOk
+      ? 'https://cdn.example/event-1/id-overlay.jpg'
+      : 'data:image/jpeg;base64,xx';
+    if (!eventPhotoInsertReady({ uploadFinal: true, overlayPath, overlayUrl })) return null;
+    if (rows.length === 0) {
+      rows.push({ overlay_storage_path: overlayPath, overlay_public_url: overlayUrl });
+    }
+    return rows[0];
+  };
+
+  assert.equal(saveAttempt(false), null);
+  assert.equal(rows.length, 0);
+  const saved = saveAttempt(true);
+  assert.equal(rows.length, 1);
+  assert.equal(saved?.overlay_storage_path, 'event-1/id-overlay.jpg');
+  assert.equal(saved?.overlay_public_url, 'https://cdn.example/event-1/id-overlay.jpg');
+});
+
 test('AI and Regular Photo save paths both use the shared upload plan', () => {
-  assert.match(kiosk, /import \{ photoArchiveUploadPlan \} from '\.\.\/lib\/photoArchivePlan';/);
+  assert.match(kiosk, /import \{ eventPhotoInsertReady, photoArchiveUploadPlan \} from '\.\.\/lib\/photoArchivePlan';/);
   assert.equal((kiosk.match(/photoArchiveUploadPlan\(\{ shouldSkipClean, compositeDiffers \}\)/g) || []).length, 2);
   assert.equal((kiosk.match(/if \(archivePlan\.uploadClean(?: && !regularSaveProgress\.bucketPath)?\) \{/g) || []).length, 2);
   assert.equal((kiosk.match(/if \(archivePlan\.uploadFinal(?: && !regularSaveProgress\.overlayPath)?\) \{/g) || []).length, 2);
   assert.equal((kiosk.match(/if \(archivePlan\.finalSharesCleanObject\) \{/g) || []).length, 2);
   assert.equal(kiosk.includes('if (compositeDiffers) {\n'), false);
+  const aiSave = kiosk.slice(kiosk.indexOf('const savePhotoInBackground'), kiosk.indexOf('const startGalleryUploads'));
+  const regularSave = kiosk.slice(kiosk.indexOf('const saveRegularPhotoInBackground'), kiosk.indexOf('const restoreAfterFailedRegenerate'));
+  assert.ok(aiSave.indexOf('eventPhotoInsertReady(') < aiSave.indexOf('saveEventPhotoRecord('));
+  assert.ok(regularSave.indexOf('eventPhotoInsertReady(') < regularSave.indexOf('saveEventPhotoRecord('));
+  assert.match(aiSave, /if \(!eventPhotoInsertReady\([\s\S]*?return null;/);
 });

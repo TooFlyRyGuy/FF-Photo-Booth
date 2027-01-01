@@ -128,7 +128,7 @@ import {
   regularPhotoRoute,
 } from '../lib/regularPhoto';
 import { regularPhotoOriginalArchive } from '../lib/originalPhotoArchive';
-import { photoArchiveUploadPlan } from '../lib/photoArchivePlan';
+import { eventPhotoInsertReady, photoArchiveUploadPlan } from '../lib/photoArchivePlan';
 
 /** Turn the captured camera blob into a data URL so it can be composited and uploaded like an AI photo. */
 const blobToDataUrl = (blob: Blob): Promise<string> => new Promise((resolve, reject) => {
@@ -2024,6 +2024,17 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           await persistSaveCheckpoint();
         }
 
+        // Anon cannot UPDATE event_photos, so do not insert until the overlay
+        // object exists. A retry can then insert the row with the frame attached.
+        if (!eventPhotoInsertReady({
+          uploadFinal: archivePlan.uploadFinal,
+          overlayPath,
+          overlayUrl,
+        })) {
+          console.error('Overlay photo is not stored yet; skipping the event_photos insert so a retry can attach the frame');
+          return null;
+        }
+
         // 4. One record holds all three versions for the future gallery app.
         if (!photoRecordId) {
           const existingPath = shouldSkipClean ? overlayPath : bucketPath;
@@ -2599,6 +2610,15 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         } catch (originalErr) {
           console.warn('Regular Photo original could not be archived:', originalErr);
         }
+      }
+
+      if (!eventPhotoInsertReady({
+        uploadFinal: archivePlan.uploadFinal,
+        overlayPath,
+        overlayUrl: overlayStoredUrl,
+      })) {
+        console.error('Regular Photo overlay is not stored yet; skipping the event_photos insert so a retry can attach the frame');
+        return;
       }
 
       if (!photoRecordId) photoRecordId = await retryAsync(() => saveEventPhotoRecord(
