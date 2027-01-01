@@ -211,3 +211,26 @@ export function guestContactEnterShouldSend(input: {
   if (input.repeat || input.composing) return false;
   return !input.sendDisabled;
 }
+
+/**
+ * Send to Another empties the phone or email so the next person can type a
+ * new destination. A queued send still reads the typed value, so that field
+ * stays until the queue fires. An in-flight send already captured its
+ * destination, so clearing the field does not change it.
+ */
+export function sendAnotherClearsContact(input: { queued: boolean }): boolean {
+  return !input.queued;
+}
+
+/** After Send to Another, focus the channel that just succeeded when it is still available. */
+export function sendAnotherFocusChannel(input: {
+  smsSent: boolean;
+  emailSent: boolean;
+  smsAvailable: boolean;
+  emailAvailable: boolean;
+}): 'sms' | 'email' | null {
+  if (input.emailSent && !input.smsSent && input.emailAvailable) return 'email';
+  if (input.smsAvailable) return 'sms';
+  if (input.emailAvailable) return 'email';
+  return null;
+}
