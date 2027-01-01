@@ -652,8 +652,8 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       galleryEnabled: false,
       showAccountPromo: true,
       smsEnabled: true,
-      // Save the new default explicitly so the old Postgres column default is never used.
-      smsMessage: DEFAULT_SMS_MESSAGE,
+      // Leave smsMessage unset so a new event stores null and the send function default applies.
+      smsMessage: undefined,
       whatsappEnabled: false,
       emailEnabled: false,
       emailSubject: '',
