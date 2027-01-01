@@ -1506,19 +1506,32 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
   const holdBackgroundPhotoSave = (epoch: number, run: () => Promise<unknown>) => {
     const wrapped = async () => {
       photoSaveInFlightRef.current = true;
+      // Whole-save retries after the first attempt. Inner retryAsync already waits
+      // 400ms then 800ms per step, so these stay short enough for the 30s share timeout.
+      const retryDelaysMs = [1000, 2000, 4000];
+      let result: unknown = null;
       try {
-        const result = await run();
-        if (deliveryEpochRef.current !== epoch) return result;
-        if (shareSendReady(shareUrlRef.current, generatedImageIdRef.current)) {
-          markPhotoSaveReady();
-        } else {
-          markPhotoSaveFailed();
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          if (deliveryEpochRef.current !== epoch) return result;
+          if (attempt > 0) {
+            await new Promise<void>((resolve) => setTimeout(resolve, retryDelaysMs[attempt - 1]));
+            if (deliveryEpochRef.current !== epoch) return result;
+          }
+          try {
+            result = await run();
+          } catch (saveErr) {
+            console.error('Background photo save failed:', saveErr);
+            result = null;
+          }
+          if (deliveryEpochRef.current !== epoch) return result;
+          if (shareSendReady(shareUrlRef.current, generatedImageIdRef.current)) {
+            markPhotoSaveReady();
+            setErrorMsg((current) => (current === t('kiosk.photoSaveFailed') ? '' : current));
+            return result;
+          }
         }
-        return result;
-      } catch (saveErr) {
-        console.error('Background photo save failed:', saveErr);
         if (deliveryEpochRef.current === epoch) markPhotoSaveFailed();
-        return null;
+        return result;
       } finally {
         if (deliveryEpochRef.current === epoch) {
           photoSaveInFlightRef.current = false;
@@ -1740,7 +1753,17 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       const autoPrint = shouldAutoPrint(printSettings);
       const deferPhotoSave = shouldDeferPhotoSave(event.allowGuestRegenerate);
       const saveCheckpoint = { persistId: abandonedRegenerateRecordId(event.id) as string | null, progress: {} as AbandonedSaveProgress };
+      // Survives whole-save retries of this photo; a new generate() call starts empty.
+      let firstCleanUpload: { url: string; path: string } | null = null;
+      let firstOverlayUpload: { url: string; path: string } | null = null;
+      let firstOriginalUpload: { url: string; path: string } | null = null;
+      let backgroundGalleryStarted = false;
+      let backgroundAutoPrintStarted = false;
+      let backgroundDeviceUsageCounted = false;
       let generationReservationId: string | null = null;
+      // Original camera photo: start once per photo so retries join the same upload
+      // instead of colliding on the stable `<id>-original.jpg` object.
+      let originalArchivePromise: Promise<{ path: string; url: string }> | null = null;
 
       // Every returned AI image is charged once from each credit source it draws on,
       // whether or not the photo is later saved, shared, or discarded.
@@ -1873,40 +1896,51 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
         // Original camera photo: start immediately so it overlaps the gallery uploads.
         // Failures stay warnings — the AI photo record still saves.
-        const originalArchivePromise = (async (): Promise<{ path: string; url: string }> => {
-          try {
-            if (saveCheckpoint.progress.originalPublicUrl) {
-              return {
-                path: saveCheckpoint.progress.originalStoragePath || '',
-                url: saveCheckpoint.progress.originalPublicUrl,
-              };
-            }
-            const originalSource = capturedImageBlob || capturedImage;
-            if (!originalSource) {
-              console.warn('Original photo archive skipped: no captured photo');
+        if (!originalArchivePromise) {
+          originalArchivePromise = (async (): Promise<{ path: string; url: string }> => {
+            try {
+              if (firstOriginalUpload) return firstOriginalUpload;
+              if (saveCheckpoint.progress.originalPublicUrl) {
+                return {
+                  path: saveCheckpoint.progress.originalStoragePath || '',
+                  url: saveCheckpoint.progress.originalPublicUrl,
+                };
+              }
+              const originalSource = capturedImageBlob || capturedImage;
+              if (!originalSource) {
+                console.warn('Original photo archive skipped: no captured photo');
+                return { path: '', url: '' };
+              }
+              const originalResult = await uploadOriginalPhoto(
+                originalSource,
+                event.id,
+                saveCheckpoint.persistId ? stableAbandonedPhotoFileName(saveCheckpoint.persistId, 'original') : undefined,
+                saveCheckpoint.persistId ? { upsert: true } : undefined,
+              );
+              if (originalResult.error) {
+                console.warn('Original photo archive upload failed:', originalResult.error);
+                return { path: '', url: '' };
+              }
+              console.log('✅ Uploaded original camera photo to event-photos bucket:', originalResult.url);
+              firstOriginalUpload = { path: originalResult.path, url: originalResult.url };
+              return firstOriginalUpload;
+            } catch (originalErr) {
+              console.warn('Original photo could not be archived:', originalErr);
               return { path: '', url: '' };
             }
-            const originalResult = await uploadOriginalPhoto(
-              originalSource,
-              event.id,
-              saveCheckpoint.persistId ? stableAbandonedPhotoFileName(saveCheckpoint.persistId, 'original') : undefined,
-              saveCheckpoint.persistId ? { upsert: true } : undefined,
-            );
-            if (originalResult.error) {
-              console.warn('Original photo archive upload failed:', originalResult.error);
-              return { path: '', url: '' };
-            }
-            console.log('✅ Uploaded original camera photo to event-photos bucket:', originalResult.url);
-            return { path: originalResult.path, url: originalResult.url };
-          } catch (originalErr) {
-            console.warn('Original photo could not be archived:', originalErr);
-            return { path: '', url: '' };
-          }
-        })();
+          })();
+        }
 
         // 1. Archive the bare AI generation (no overlay).
         if (archivePlan.uploadClean) {
-          if (saveCheckpoint.progress.publicUrl) {
+          if (firstCleanUpload) {
+            bucketUrl = firstCleanUpload.url;
+            bucketPath = firstCleanUpload.path;
+            if (!compositeDiffers) {
+              overlayUrl = bucketUrl;
+              overlayPath = bucketPath;
+            }
+          } else if (saveCheckpoint.progress.publicUrl) {
             bucketUrl = saveCheckpoint.progress.publicUrl;
             bucketPath = saveCheckpoint.progress.storagePath || bucketPath;
           } else {
@@ -1919,6 +1953,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           } else {
             bucketUrl = bucketResult.url;
             bucketPath = bucketResult.path;
+            firstCleanUpload = { url: bucketUrl, path: bucketPath };
             if (!compositeDiffers) {
               overlayUrl = bucketUrl;
               overlayPath = bucketPath;
@@ -1930,14 +1965,26 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
         // 2. Archive the overlaid version (the guest share copy) for every photo.
         if (archivePlan.uploadFinal) {
-          if (saveCheckpoint.progress.publicUrl) {
+          if (firstOverlayUpload) {
+            overlayUrl = firstOverlayUpload.url;
+            overlayPath = firstOverlayUpload.path;
+            compositedHttpsUrl = overlayUrl;
+            // No separate clean copy: this single stored object is also the main photo.
+            if (archivePlan.finalSharesCleanObject) bucketUrl = overlayUrl;
+            if (archivePlan.finalSharesCleanObject) bucketPath = overlayPath;
+          } else if (saveCheckpoint.progress.publicUrl) {
             overlayUrl = saveCheckpoint.progress.publicUrl;
             overlayPath = saveCheckpoint.progress.storagePath || overlayPath;
             compositedHttpsUrl = overlayUrl;
             bucketUrl = overlayUrl;
             bucketPath = overlayPath;
           } else {
-          const overlayResult = await retryAsync(() => uploadGeneratedPhoto(finalComposite, event.id, saveCheckpoint.persistId ? stableAbandonedPhotoFileName(saveCheckpoint.persistId, 'final') : undefined, saveCheckpoint.persistId ? { upsert: true } : undefined), {
+          const overlayFileName = saveCheckpoint.persistId
+            ? (archivePlan.uploadClean
+              ? stableAbandonedPhotoFileName(saveCheckpoint.persistId, 'final').replace(/-final\.jpg$/, '-overlay.jpg')
+              : stableAbandonedPhotoFileName(saveCheckpoint.persistId, 'final'))
+            : undefined;
+          const overlayResult = await retryAsync(() => uploadGeneratedPhoto(finalComposite, event.id, overlayFileName, saveCheckpoint.persistId ? { upsert: true } : undefined), {
             isSuccess: (r) => !r.error,
             onRetry: (n, why) => console.warn(`Overlay photo upload failed (attempt ${n}), retrying:`, why),
           });
@@ -1947,6 +1994,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             overlayUrl = overlayResult.url;
             overlayPath = overlayResult.path;
             compositedHttpsUrl = overlayResult.url;
+            firstOverlayUpload = { url: overlayUrl, path: overlayPath };
             if (archivePlan.finalSharesCleanObject) {
               // No separate clean copy: this single stored object is also the main photo.
               bucketUrl = overlayResult.url;
@@ -1967,7 +2015,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         // 3. Link the guest's original camera photo (best effort; a failed original never blocks the AI save).
         const archivedOriginal = saveCheckpoint.progress.originalPublicUrl
           ? { path: saveCheckpoint.progress.originalStoragePath || '', url: saveCheckpoint.progress.originalPublicUrl }
-          : await originalArchivePromise;
+          : await (originalArchivePromise ?? Promise.resolve({ path: '', url: '' }));
         originalPath = archivedOriginal.path;
         originalUrl = archivedOriginal.url;
         if (originalUrl) {
@@ -2083,7 +2131,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             saveCheckpoint.progress.reservationFinished = true;
           }
           if (isCurrentPhoto()) {
-            setErrorMsg(t('kiosk.photoSaveFailed'));
+            if (deferPhotoSave) setErrorMsg(t('kiosk.photoSaveFailed'));
             if (autoPrint && !deferPhotoSave) {
               setPrintFeedback('error');
               setPrintFeedbackText(t('kiosk.printNotReady'));
@@ -2098,7 +2146,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           setGeneratedImageId(imageId);
           generatedImageIdRef.current = imageId;
           if (autoPrint && !deferPhotoSave && printableUrl) {
-            void handlePrintRef.current(1, imageId);
+            if (!backgroundAutoPrintStarted) {
+              backgroundAutoPrintStarted = true;
+              void handlePrintRef.current(1, imageId);
+            }
           } else if (autoPrint && !deferPhotoSave && !printableUrl) {
             setPrintFeedback('error');
             setPrintFeedbackText(t('kiosk.printNotReady'));
@@ -2106,7 +2157,13 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         }
 
         // Background uploads (SmugMug, Dropbox) - same as before, they start once the photo is saved.
-        startGalleryUploads(photoRecordId, bucketUrl);
+        // Guest Regenerate keeps the existing start-on-every-commit behavior.
+        if (deferPhotoSave) {
+          startGalleryUploads(photoRecordId, bucketUrl);
+        } else if (!backgroundGalleryStarted) {
+          backgroundGalleryStarted = true;
+          startGalleryUploads(photoRecordId, bucketUrl);
+        }
 
         if (saveCheckpoint.persistId && abandonedCreditWasConsumed(saveCheckpoint.persistId)) {
           saveCheckpoint.progress.creditConsumed = true;
@@ -2153,9 +2210,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
           console.error('Failed to check credits for warning:', err);
         }
 
-        if (event.limitPhotosPerDevice) {
+        if (event.limitPhotosPerDevice && !backgroundDeviceUsageCounted) {
           try {
             const incResult = await incrementDeviceUsage(event.id);
+            backgroundDeviceUsageCounted = true;
             if (isCurrentPhoto()) setDeviceLimitRemaining(incResult.remaining);
           } catch (err) {
             console.error('Failed to increment device usage:', err);
@@ -2345,7 +2403,6 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
             reservationSettled = true;
             await finishEventCreditReservation(backgroundReservationId, true).catch(() => false);
           }
-          if (isCurrentPhoto()) markPhotoSaveFailed();
           return null;
         }));
       }
@@ -2450,6 +2507,7 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
       printableUrl: null as string | null,
       compositedHttpsUrl: null as string | null,
       galleryStarted: false,
+      autoPrintStarted: false,
       deviceUsageCounted: false,
     };
 
@@ -2624,7 +2682,6 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
       if (!imageId) {
         if (isCurrentPhoto()) {
-          setErrorMsg(t('kiosk.photoSaveFailed'));
           if (autoPrint) {
             setPrintFeedback('error');
             setPrintFeedbackText(t('kiosk.printNotReady'));
@@ -2634,7 +2691,10 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
         setGeneratedImageId(imageId);
         generatedImageIdRef.current = imageId;
         if (autoPrint && printableUrl) {
-          void handlePrintRef.current(1, imageId);
+          if (!regularSaveProgress.autoPrintStarted) {
+            regularSaveProgress.autoPrintStarted = true;
+            void handlePrintRef.current(1, imageId);
+          }
         } else if (autoPrint && !printableUrl) {
           setPrintFeedback('error');
           setPrintFeedbackText(t('kiosk.printNotReady'));
@@ -2721,7 +2781,6 @@ const KioskMode: React.FC<KioskProps> = ({ event, onExit, onLoaded }) => {
 
     void holdBackgroundPhotoSave(sendEpoch, () => saveRegularPhotoInBackground().catch((saveErr) => {
       console.error('Regular Photo background save failed:', saveErr);
-      if (isCurrentPhoto()) markPhotoSaveFailed();
       return null;
     }));
   };

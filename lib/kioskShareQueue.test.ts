@@ -328,4 +328,37 @@ test('a Regular Photo retry reuses uploads and the inserted photo row', () => {
   assert.match(regular, /archivePlan\.uploadClean && !regularSaveProgress\.bucketPath/);
   assert.match(regular, /if \(!photoRecordId\) photoRecordId = await retryAsync/);
   assert.match(regular, /if \(!imageId\)/);
+  assert.match(regular, /autoPrintStarted: false/);
+  assert.match(regular, /if \(!regularSaveProgress\.autoPrintStarted\)/);
+});
+
+test('clean and overlay uploads use distinct storage names when both are stored', () => {
+  const save = kiosk.slice(kiosk.indexOf('const savePhotoInBackground'), kiosk.indexOf('const startGalleryUploads'));
+  assert.match(save, /stableAbandonedPhotoFileName\(saveCheckpoint\.persistId, 'final'\)/);
+  assert.match(save, /replace\(\/-final\\\.jpg\$\/, '-overlay\.jpg'\)/);
+  assert.match(save, /archivePlan\.uploadClean/);
+  assert.match(save, /uploadGeneratedPhoto\(finalComposite, event\.id, overlayFileName/);
+  assert.match(save, /const localShareUrl = overlayUrl \|\| bucketUrl;/);
+  assert.match(save, /existingHttpsUrl: cardPrintSheet \? null : compositedHttpsUrl/);
+});
+
+test('the background save wrapper retries the whole save and is the only immediate-save error banner', () => {
+  const hold = kiosk.slice(kiosk.indexOf('const holdBackgroundPhotoSave'), kiosk.indexOf('const retryPhotoSave'));
+  assert.match(hold, /attempt < 4/);
+  assert.match(hold, /\[1000, 2000, 4000\]/);
+  assert.match(hold, /deliveryEpochRef\.current !== epoch/);
+  assert.match(hold, /shareSendReady\(shareUrlRef\.current, generatedImageIdRef\.current\)/);
+  assert.match(hold, /markPhotoSaveReady\(\)/);
+  assert.match(hold, /markPhotoSaveFailed\(\)/);
+  assert.match(hold, /photoSaveInFlightRef\.current = true/);
+  const gen = kiosk.slice(kiosk.indexOf('const handleGenerate'), kiosk.indexOf('const handleRegularPhoto'));
+  assert.match(gen, /if \(deferPhotoSave\) setErrorMsg\(t\('kiosk\.photoSaveFailed'\)\)/);
+  assert.match(gen, /firstCleanUpload/);
+  assert.match(gen, /backgroundGalleryStarted/);
+  assert.match(gen, /backgroundAutoPrintStarted/);
+  const immediateCatch = gen.slice(gen.indexOf('void holdBackgroundPhotoSave(sendEpoch, () => savePhotoInBackground()'));
+  assert.equal(immediateCatch.includes('markPhotoSaveFailed()'), false);
+  const regular = kiosk.slice(kiosk.indexOf('const handleRegularPhoto'), kiosk.indexOf('const restoreAfterFailedRegenerate'));
+  assert.equal(regular.includes("setErrorMsg(t('kiosk.photoSaveFailed'))"), false);
+  assert.equal(regular.includes('markPhotoSaveFailed()'), false);
 });
