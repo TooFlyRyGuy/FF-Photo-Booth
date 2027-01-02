@@ -136,7 +136,7 @@ powercfg /change monitor-timeout-ac 15`}
           <StepList
             items={[
               'The window opens. Nothing to type for the server connection; it is built in.',
-              'If a DNP printer is installed, Print mode is "Windows printer" with the DNP selected. Otherwise it starts in "Dry run" (saves PDFs).',
+              'If a DNP printer is installed, Print mode is "Windows printer" with the DNP selected. Otherwise it starts in "Dry run (PDF)" mode.',
               'Click Save.',
             ]}
           />
@@ -208,8 +208,8 @@ powercfg /change monitor-timeout-ac 15`}
             <div>
               <dt className="font-semibold text-black">Nothing prints</dt>
               <dd className="text-slate-700 mt-1">
-                Check that the event dropdown matches the booth event, and that Print mode is "Windows printer"
-                rather than "Dry run". Re-plug USB in the same port or swap the cable. Check media, ribbon, and the error light.
+                Check that the event dropdown matches the booth event, and that Print mode is "Windows printer",
+                not "Dry run (PDF)". Re-plug USB in the same port or swap the cable. Check media, ribbon, and the error light.
               </dd>
             </div>
             <div>

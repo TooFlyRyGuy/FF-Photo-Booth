@@ -10,11 +10,12 @@ import {
 
 interface PrintStationDownloadCardProps {
   onOpenPairing?: () => void;
+  id?: string;
 }
 
-const PrintStationDownloadCard: React.FC<PrintStationDownloadCardProps> = ({ onOpenPairing }) => {
+const PrintStationDownloadCard: React.FC<PrintStationDownloadCardProps> = ({ onOpenPairing, id }) => {
   return (
-    <section className="bg-white p-5 sm:p-6 rounded-xl border-2 border-slate-300">
+    <section id={id} className="bg-white p-5 sm:p-6 rounded-xl border-2 border-slate-300">
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="flex items-start gap-3 min-w-0">
           <div className="flex-shrink-0 p-2 bg-green-700/10 text-green-800 rounded-lg">

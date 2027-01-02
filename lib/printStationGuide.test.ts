@@ -44,3 +44,10 @@ test('App opens the public print station guide without waiting on a login check'
   assert.equal(guideBlock.includes('await readSession()'), false, 'print station guide must not wait on readSession()');
   assert.match(src, /if \(isLibraryMode \|\| isPrintStationGuide\)/);
 });
+
+test('setup guide uses the Print Station app label Dry run (PDF)', () => {
+  const guide = readFileSync(new URL('../components/PrintStationGuide.tsx', import.meta.url), 'utf8');
+  assert.match(guide, /Dry run \(PDF\)/);
+  assert.equal(guide.includes('"Dry run"'), false);
+  assert.equal((guide.match(/Dry run \(PDF\)/g) || []).length >= 2, true);
+});
