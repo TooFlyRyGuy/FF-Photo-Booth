@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { Event } from './types';
-import { Check, ArrowRight, Camera, Smartphone } from 'lucide-react';
+import { Check, ArrowRight, Camera, Smartphone, Printer } from 'lucide-react';
 import { getEventByPasscode, clearUserCache, redeemAccessCode, getDeviceToken, getUserSettings } from './services/backendService';
 import { supabase } from './lib/supabase';
 import { User } from '@supabase/supabase-js';
 import { I18nProvider, LanguageCode } from './lib/i18n';
 import { withTimeout } from './lib/withTimeout';
 import { readPublicKioskParams } from './lib/kioskEntry';
+import { isPrintStationGuidePath, PRINT_STATION_GUIDE_PATH } from './src/config/printStation';
 
 const AUTH_STARTUP_TIMEOUT_MS = 12000;
 const KIOSK_LOAD_TIMEOUT_MS = 15000;
@@ -18,8 +19,9 @@ const Login = lazy(() => import('./components/Login'));
 const Signup = lazy(() => import('./components/Signup'));
 const MarketingPage = lazy(() => import('./components/MarketingPage'));
 const PublicLibrary = lazy(() => import('./components/PublicLibrary'));
+const PrintStationGuide = lazy(() => import('./components/PrintStationGuide'));
 
-type ViewState = 'landing' | 'login' | 'signup' | 'admin' | 'kiosk' | 'marketing' | 'library' | 'loading' | 'access-denied';
+type ViewState = 'landing' | 'login' | 'signup' | 'admin' | 'kiosk' | 'marketing' | 'library' | 'print-station' | 'loading' | 'access-denied';
 
 const LoadingSpinner: React.FC<{ message?: string }> = ({ message = 'Loading...' }) => (
   <div className="h-screen w-full bg-gradient-to-br from-slate-100 via-slate-50 to-slate-100 flex items-center justify-center">
@@ -156,6 +158,7 @@ const AppContent: React.FC<AppContentProps> = ({
     const libraryView = urlParams.get('library');
     const isKioskMode = !!kioskPasscode || !!accessToken;
     const isLibraryMode = !!libraryView;
+    const isPrintStationGuide = isPrintStationGuidePath(window.location.pathname);
 
     console.log('[App] Init - kiosk passcode:', kioskPasscode, 'marketingView:', marketingView, 'libraryView:', libraryView);
 
@@ -286,6 +289,13 @@ const AppContent: React.FC<AppContentProps> = ({
           return;
         }
 
+        // Public setup guide: staff can open this without signing in.
+        if (isPrintStationGuide) {
+          setView('print-station');
+          attachSessionUserInBackground();
+          return;
+        }
+
         const session = await readSession();
         console.log('[App] Session state:', session?.user ? 'logged in' : 'logged out');
 
@@ -349,7 +359,10 @@ const AppContent: React.FC<AppContentProps> = ({
         return;
       }
 
-      if (isLibraryMode) {
+      if (isLibraryMode || isPrintStationGuide) {
+        if (session?.user) {
+          setUser(session.user);
+        }
         return;
       }
 
@@ -378,6 +391,15 @@ const AppContent: React.FC<AppContentProps> = ({
       subscription.unsubscribe();
     };
   }, []);
+
+  // PUBLIC PRINT STATION GUIDE
+  if (view === 'print-station') {
+    return (
+      <Suspense fallback={<LoadingSpinner message="Loading setup guide..." />}>
+        <PrintStationGuide />
+      </Suspense>
+    );
+  }
 
   // PUBLIC LIBRARY
   if (view === 'library') {
@@ -614,6 +636,20 @@ const AppContent: React.FC<AppContentProps> = ({
                 <div>
                   <div className="font-semibold text-sm sm:text-base text-black">Pro Analytics</div>
                   <div className="text-xs sm:text-sm text-slate-600">Track engagement & performance</div>
+                </div>
+              </div>
+              <div className="flex items-start gap-3 sm:col-span-2">
+                <div className="flex-shrink-0 w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-green-700/10 flex items-center justify-center">
+                  <Printer size={14} className="sm:w-4 sm:h-4 text-green-800" />
+                </div>
+                <div>
+                  <div className="font-semibold text-sm sm:text-base text-black">Instant Prints</div>
+                  <div className="text-xs sm:text-sm text-slate-600">
+                    Connect a DNP printer with our free Windows Print Station app.{' '}
+                    <a href={PRINT_STATION_GUIDE_PATH} className="text-green-800 font-medium hover:underline">
+                      Setup guide
+                    </a>
+                  </div>
                 </div>
               </div>
             </div>

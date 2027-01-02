@@ -30,6 +30,7 @@ import { CollapsibleSection } from './CollapsibleSection';
 import { AddOnShowcase } from './AddOnShowcase';
 import HelpCenter from './HelpCenter';
 import PrintStations from './PrintStations';
+import PrintStationDownloadCard from './PrintStationDownloadCard';
 import OnboardingTutorial from './OnboardingTutorial';
 import PromptEditor from './PromptEditor';
 import { User } from '@supabase/supabase-js';
@@ -115,6 +116,13 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const loadGenerationRef = useRef(0);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('printStations') === '1') {
+      setActiveTab('print_stations');
+    }
+  }, []);
 
   // Event Editor State
   const [editingEvent, setEditingEvent] = useState<Partial<Event>>({});
@@ -1397,6 +1405,8 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
                 </div>
               </div>
             </div>
+
+            <PrintStationDownloadCard onOpenPairing={() => setActiveTab('print_stations')} />
 
             {/* Chart */}
             <div className="bg-white p-6 rounded-xl border-2 border-slate-300 h-80">
