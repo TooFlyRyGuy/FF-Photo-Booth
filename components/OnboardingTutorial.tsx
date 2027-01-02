@@ -24,6 +24,7 @@ const OnboardingTutorial: React.FC<OnboardingTutorialProps> = ({ onComplete, onO
   const [spotlightStyle, setSpotlightStyle] = useState<React.CSSProperties>({});
   const [isVisible, setIsVisible] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
+  const [hideArrow, setHideArrow] = useState(false);
   const tooltipRef = useRef<HTMLDivElement>(null);
 
   const steps: TutorialStep[] = [
@@ -32,8 +33,8 @@ const OnboardingTutorial: React.FC<OnboardingTutorialProps> = ({ onComplete, onO
       title: 'Start Here! Create Your First Event',
       description: 'This is where it all begins. Click "New Event" to set up your first AI photo booth event. You\'ll configure the event name, date, location, and AI prompt styles.',
       icon: <Calendar size={24} />,
-      position: 'bottom',
-      arrowDirection: 'up',
+      position: 'left',
+      arrowDirection: 'right',
     },
     {
       targetId: 'onboarding-events-nav',
@@ -82,18 +83,45 @@ const OnboardingTutorial: React.FC<OnboardingTutorialProps> = ({ onComplete, onO
     }
   }, [currentStep]);
 
+  const measureTooltipHeight = () => {
+    const node = tooltipRef.current;
+    if (!node) return 220;
+    const measured = node.getBoundingClientRect().height || node.offsetHeight;
+    return measured > 0 ? measured : 220;
+  };
+
+  const clampTooltipTop = (top: number, tooltipHeight: number, viewportHeight: number) => {
+    const maxTop = Math.max(16, viewportHeight - tooltipHeight - 16);
+    return Math.max(16, Math.min(top, maxTop));
+  };
+
   const positionTooltip = useCallback(() => {
     const step = steps[currentStep];
     const target = document.getElementById(step.targetId);
-    if (!target) return;
-
-    target.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
-    const rect = target.getBoundingClientRect();
     const padding = 12;
     const viewportWidth = window.innerWidth;
     const viewportHeight = window.innerHeight;
     const isMobile = viewportWidth < 768;
     const tooltipWidth = isMobile ? Math.min(300, viewportWidth - 32) : 340;
+    const isOverviewStep = currentStep === 0;
+    const tooltipHeight = measureTooltipHeight();
+
+    if (!target) {
+      setHideArrow(true);
+      setSpotlightStyle({ top: 0, left: 0, width: 0, height: 0 });
+      setTooltipStyle({
+        position: 'fixed',
+        top: clampTooltipTop(80, tooltipHeight, viewportHeight),
+        left: Math.max(16, (viewportWidth - tooltipWidth) / 2),
+        width: tooltipWidth,
+        zIndex: 10002,
+      });
+      setArrowStyle({ display: 'none' });
+      return;
+    }
+
+    target.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
+    const rect = target.getBoundingClientRect();
 
     setSpotlightStyle({
       top: rect.top - 6,
@@ -106,7 +134,9 @@ const OnboardingTutorial: React.FC<OnboardingTutorialProps> = ({ onComplete, onO
     let top = 0;
     let left = 0;
 
-    const effectivePosition = (isMobile && sidebarTargets.has(step.targetId)) ? 'bottom' : step.position;
+    const effectivePosition = (isMobile && (sidebarTargets.has(step.targetId) || (isOverviewStep && step.position === 'left')))
+      ? 'bottom'
+      : step.position;
 
     switch (effectivePosition) {
       case 'bottom':
@@ -122,7 +152,7 @@ const OnboardingTutorial: React.FC<OnboardingTutorialProps> = ({ onComplete, onO
         left = rect.right + padding + 12;
         break;
       case 'left':
-        top = rect.top + rect.height / 2 - 80;
+        top = isOverviewStep ? rect.top : rect.top + rect.height / 2 - 80;
         left = rect.left - padding - tooltipWidth - 12;
         break;
     }
@@ -131,11 +161,41 @@ const OnboardingTutorial: React.FC<OnboardingTutorialProps> = ({ onComplete, onO
       left = viewportWidth - tooltipWidth - 16;
     }
     if (left < 16) left = 16;
-    if (top < 16) top = 16;
-    if (top + 200 > viewportHeight - 16) {
-      top = viewportHeight - 220;
+    top = clampTooltipTop(top, tooltipHeight, viewportHeight);
+
+    let movedForCard = false;
+    if (isOverviewStep) {
+      const printStationCard = document.getElementById('onboarding-print-station-card');
+      if (printStationCard) {
+        const cardRect = printStationCard.getBoundingClientRect();
+        const overlapsCard = !(
+          left + tooltipWidth <= cardRect.left
+          || left >= cardRect.right
+          || top + tooltipHeight <= cardRect.top
+          || top >= cardRect.bottom
+        );
+        if (overlapsCard) {
+          movedForCard = true;
+          const aboveCard = cardRect.top - tooltipHeight - padding;
+          const belowCard = cardRect.bottom + padding;
+          const maxTop = Math.max(16, viewportHeight - tooltipHeight - 16);
+          left = Math.min(
+            Math.max(16, rect.right - tooltipWidth),
+            viewportWidth - tooltipWidth - 16,
+          );
+          if (aboveCard >= 16) {
+            top = aboveCard;
+          } else if (belowCard <= maxTop) {
+            top = belowCard;
+          } else {
+            top = maxTop;
+          }
+        }
+      }
     }
 
+    top = clampTooltipTop(top, tooltipHeight, viewportHeight);
+    setHideArrow(movedForCard);
     setTooltipStyle({
       position: 'fixed',
       top,
@@ -144,9 +204,16 @@ const OnboardingTutorial: React.FC<OnboardingTutorialProps> = ({ onComplete, onO
       zIndex: 10002,
     });
 
+    if (movedForCard) {
+      setArrowStyle({ display: 'none' });
+      return;
+    }
+
     let arrowTop = 0;
     let arrowLeft = 0;
-    const effectiveArrow = (isMobile && sidebarTargets.has(step.targetId)) ? 'up' : step.arrowDirection;
+    const effectiveArrow = (isMobile && (sidebarTargets.has(step.targetId) || (isOverviewStep && step.position === 'left')))
+      ? 'up'
+      : step.arrowDirection;
     switch (effectiveArrow) {
       case 'up':
         arrowTop = rect.bottom + 2;
@@ -181,11 +248,13 @@ const OnboardingTutorial: React.FC<OnboardingTutorialProps> = ({ onComplete, onO
 
   useEffect(() => {
     positionTooltip();
+    const frame = window.requestAnimationFrame(() => positionTooltip());
     const repositionTimer = setTimeout(() => positionTooltip(), 100);
     const handleResize = () => positionTooltip();
     window.addEventListener('resize', handleResize);
     window.addEventListener('scroll', handleResize, true);
     return () => {
+      window.cancelAnimationFrame(frame);
       clearTimeout(repositionTimer);
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('scroll', handleResize, true);
@@ -219,7 +288,9 @@ const OnboardingTutorial: React.FC<OnboardingTutorialProps> = ({ onComplete, onO
   const ArrowIcon = () => {
     const arrowClass = 'text-green-500 drop-shadow-lg';
     const isMobile = window.innerWidth < 768;
-    const direction = (isMobile && sidebarTargets.has(step.targetId)) ? 'up' : step.arrowDirection;
+    const direction = (isMobile && (sidebarTargets.has(step.targetId) || (currentStep === 0 && step.position === 'left')))
+      ? 'up'
+      : step.arrowDirection;
     switch (direction) {
       case 'up':
         return <ArrowDown size={20} className={`${arrowClass} rotate-180`} />;
@@ -259,12 +330,14 @@ const OnboardingTutorial: React.FC<OnboardingTutorialProps> = ({ onComplete, onO
       />
 
       {/* Animated arrow */}
-      <div
-        style={arrowStyle}
-        className="animate-bounce"
-      >
-        <ArrowIcon />
-      </div>
+      {!hideArrow && (
+        <div
+          style={arrowStyle}
+          className="animate-bounce"
+        >
+          <ArrowIcon />
+        </div>
+      )}
 
       {/* Tooltip card */}
       <div

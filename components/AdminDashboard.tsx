@@ -1406,7 +1406,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
               </div>
             </div>
 
-            <PrintStationDownloadCard onOpenPairing={() => setActiveTab('print_stations')} />
+            <PrintStationDownloadCard id="onboarding-print-station-card" onOpenPairing={() => setActiveTab('print_stations')} />
 
             {/* Chart */}
             <div className="bg-white p-6 rounded-xl border-2 border-slate-300 h-80">
@@ -4689,7 +4689,7 @@ const AdminDashboard: React.FC<AdminProps> = ({ onLogout, onLaunchKiosk, user })
       )}
 
       {/* Onboarding Tutorial */}
-      {showOnboarding && (
+      {showOnboarding && activeTab === 'dashboard' && (
         <OnboardingTutorial
           onOpenSidebar={() => setMobileMenuOpen(true)}
           onComplete={async () => {
