@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Copy, Pause, Play, Printer, RefreshCw, Search, X } from 'lucide-react';
 import { Event } from '../types';
 import LoadingButton from './LoadingButton';
+import PrintStationDownloadCard from './PrintStationDownloadCard';
 import { formatLastSeen, stationPresence, STATION_QUIET_MS } from '../lib/printStation';
 import {
   PairingTicket,
@@ -269,11 +270,13 @@ const PrintStations: React.FC<PrintStationsProps> = ({ events }) => {
         </p>
       </header>
 
+      <PrintStationDownloadCard />
+
       {error && (
         <div className="p-4 bg-red-50 border-2 border-red-200 rounded-lg text-red-800 text-sm">{error}</div>
       )}
 
-      <section className="bg-white p-6 rounded-xl border-2 border-slate-300 space-y-4">
+      <section id="print-station-pairing" className="bg-white p-6 rounded-xl border-2 border-slate-300 space-y-4">
         <h3 className="text-lg font-bold text-black flex items-center gap-2">
           <Printer size={18} /> New pairing code
         </h3>
