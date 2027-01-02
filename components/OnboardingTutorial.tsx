@@ -83,20 +83,45 @@ const OnboardingTutorial: React.FC<OnboardingTutorialProps> = ({ onComplete, onO
     }
   }, [currentStep]);
 
+  const measureTooltipHeight = () => {
+    const node = tooltipRef.current;
+    if (!node) return 220;
+    const measured = node.getBoundingClientRect().height || node.offsetHeight;
+    return measured > 0 ? measured : 220;
+  };
+
+  const clampTooltipTop = (top: number, tooltipHeight: number, viewportHeight: number) => {
+    const maxTop = Math.max(16, viewportHeight - tooltipHeight - 16);
+    return Math.max(16, Math.min(top, maxTop));
+  };
+
   const positionTooltip = useCallback(() => {
     const step = steps[currentStep];
     const target = document.getElementById(step.targetId);
-    if (!target) return;
-
-    target.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
-    const rect = target.getBoundingClientRect();
     const padding = 12;
     const viewportWidth = window.innerWidth;
     const viewportHeight = window.innerHeight;
     const isMobile = viewportWidth < 768;
     const tooltipWidth = isMobile ? Math.min(300, viewportWidth - 32) : 340;
     const isOverviewStep = currentStep === 0;
-    const tooltipHeight = tooltipRef.current?.offsetHeight || 220;
+    const tooltipHeight = measureTooltipHeight();
+
+    if (!target) {
+      setHideArrow(true);
+      setSpotlightStyle({ top: 0, left: 0, width: 0, height: 0 });
+      setTooltipStyle({
+        position: 'fixed',
+        top: clampTooltipTop(80, tooltipHeight, viewportHeight),
+        left: Math.max(16, (viewportWidth - tooltipWidth) / 2),
+        width: tooltipWidth,
+        zIndex: 10002,
+      });
+      setArrowStyle({ display: 'none' });
+      return;
+    }
+
+    target.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
+    const rect = target.getBoundingClientRect();
 
     setSpotlightStyle({
       top: rect.top - 6,
@@ -136,14 +161,7 @@ const OnboardingTutorial: React.FC<OnboardingTutorialProps> = ({ onComplete, onO
       left = viewportWidth - tooltipWidth - 16;
     }
     if (left < 16) left = 16;
-    if (top < 16) top = 16;
-    if (isOverviewStep) {
-      if (top + tooltipHeight > viewportHeight - 16) {
-        top = Math.max(16, viewportHeight - tooltipHeight - 16);
-      }
-    } else if (top + 200 > viewportHeight - 16) {
-      top = viewportHeight - 220;
-    }
+    top = clampTooltipTop(top, tooltipHeight, viewportHeight);
 
     let movedForCard = false;
     if (isOverviewStep) {
@@ -160,21 +178,23 @@ const OnboardingTutorial: React.FC<OnboardingTutorialProps> = ({ onComplete, onO
           movedForCard = true;
           const aboveCard = cardRect.top - tooltipHeight - padding;
           const belowCard = cardRect.bottom + padding;
+          const maxTop = Math.max(16, viewportHeight - tooltipHeight - 16);
           left = Math.min(
             Math.max(16, rect.right - tooltipWidth),
             viewportWidth - tooltipWidth - 16,
           );
           if (aboveCard >= 16) {
             top = aboveCard;
-          } else {
-            // Prefer sitting just under the card. Do not jump to the top of the
-            // viewport, which covers the card on short screens such as 1024×768.
+          } else if (belowCard <= maxTop) {
             top = belowCard;
+          } else {
+            top = maxTop;
           }
         }
       }
     }
 
+    top = clampTooltipTop(top, tooltipHeight, viewportHeight);
     setHideArrow(movedForCard);
     setTooltipStyle({
       position: 'fixed',
@@ -228,11 +248,13 @@ const OnboardingTutorial: React.FC<OnboardingTutorialProps> = ({ onComplete, onO
 
   useEffect(() => {
     positionTooltip();
+    const frame = window.requestAnimationFrame(() => positionTooltip());
     const repositionTimer = setTimeout(() => positionTooltip(), 100);
     const handleResize = () => positionTooltip();
     window.addEventListener('resize', handleResize);
     window.addEventListener('scroll', handleResize, true);
     return () => {
+      window.cancelAnimationFrame(frame);
       clearTimeout(repositionTimer);
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('scroll', handleResize, true);
